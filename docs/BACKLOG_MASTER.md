@@ -17,7 +17,7 @@ file is the *what next*, and it fits on a screen.
 - **Tiers** are about order, not importance. T1 is what we do next.
 - An item that is **wrong data in front of users** jumps to T1 regardless of
   effort. An item that is **a claim we cannot support** is the same thing.
-- Next free ID: **B253**. (R-series: next free **R201**.) **Derive this from the table, do not trust this number:** it read B198 while B198 and B213 were both already taken, which is how two different items both became B197 on 11-17 (the 9/22 L5 leak, and the engine rework now renumbered **B214**). Verify before claiming an ID: `grep -oE "B[0-9]+" docs/BACKLOG_MASTER.md | sort -t B -k2 -n | tail -1`
+- Next free ID: **B254**. (R-series: next free **R201**.) **Derive this from the table, do not trust this number:** it read B198 while B198 and B213 were both already taken, which is how two different items both became B197 on 11-17 (the 9/22 L5 leak, and the engine rework now renumbered **B214**). Verify before claiming an ID: `grep -oE "B[0-9]+" docs/BACKLOG_MASTER.md | sort -t B -k2 -n | tail -1`
 
 ---
 
@@ -5694,3 +5694,30 @@ VERIFY: match the two tables on (game_date, sorted team pair) and compare
 home_team; check whether home_ml_close travelled with the team or the slot.
 Family: [[feedback_orientation_is_not_a_fact_at_a_neutral_site]],
 [[feedback_one_column_two_side_conventions]].
+
+### B252 — PARTIALLY FIXED 2026-11-28 — 17 of 27 NCAAB orientation flips
+`ncaab_game_context` established as the wrong table by two independent
+witnesses: `ncaab_game_results.game_id` encodes `{date}_{away}_{home}` (1,412
+match, 0 match the reverse) and `public_receipts.matchup`, a different writer,
+agrees with results on every case checked. Repaired the 17 rows where the
+price stayed in the home/away SLOT, so swapping `home_team`/`away_team` makes
+the whole 117-column row agree. `repair_ncaab_context_orientation.py`
+(read-only without `--apply`, snapshots first); patched 17/17, read-back
+confirmed. Snapshot `docs/repairs/ncaab_orientation_20261128T155933Z.json`.
+STILL OPEN: 5 rows where the price travelled WITH the team (swapping names
+would break a correct pairing — needs every side-keyed column judged) and 5
+with a NULL price. **AND THE UPSTREAM CAUSE IS UNFIXED** — the writer that
+inverts orientation has not been found, so new flips will keep appearing.
+VERIFY: `python repair_ncaab_context_orientation.py` (plan only).
+
+### B253 — OPEN — 58 writers are reachable from nothing, and they are the detectors
+`audit_unscheduled_writers.py` over 515 writers: 58 reachable from no workflow
+and not imported by anything that is. The list is disproportionately the
+audits that would catch the bugs this repo keeps hitting —
+`audit_dark_signals`, `audit_unfireable_signals`, `audit_receipt_grades`,
+`audit_signal_conditions_all_sports`, `audit_prop_lookback_leak`,
+`calibrate_signal_weights`, `calibrate_prop_signals`. Separately,
+`audit_context_column_fill.py` (the cross-sport schema contract audit) is in
+no workflow and no guard suite, and **exits 0 even with 58 findings**, so it
+cannot be wired as a detector without first giving it a severity split.
+This is the single best explanation for why the schema-drift class recurs.

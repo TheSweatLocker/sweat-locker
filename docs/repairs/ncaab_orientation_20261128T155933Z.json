@@ -1,0 +1,142 @@
+{
+  "since": "2026-11-01",
+  "captured_at": "20261128T155933Z",
+  "rows": [
+    {
+      "game_id": "121900856124ad773bef8181c1d657f8",
+      "game_date": "2026-11-25",
+      "home_team": "Texas A&M",
+      "away_team": "Xavier",
+      "home_ml_close": 140,
+      "away_ml_close": -166
+    },
+    {
+      "game_id": "1ee2fb83953abf7e64374cbf970ddd8f",
+      "game_date": "2026-11-22",
+      "home_team": "UAB",
+      "away_team": "Rhode Island",
+      "home_ml_close": -140,
+      "away_ml_close": 115
+    },
+    {
+      "game_id": "5269b87b9d1db58e870998a3d05f42eb",
+      "game_date": "2026-11-22",
+      "home_team": "Robert Morris",
+      "away_team": "New Mexico St.",
+      "home_ml_close": -125,
+      "away_ml_close": 105
+    },
+    {
+      "game_id": "5ec9f8cc223de8cb0d2128449c0ab77b",
+      "game_date": "2026-11-24",
+      "home_team": "Saint Louis",
+      "away_team": "Grand Canyon",
+      "home_ml_close": -130,
+      "away_ml_close": 110
+    },
+    {
+      "game_id": "61fabe838642d2eb1431fcee1cf2ec02",
+      "game_date": "2026-11-27",
+      "home_team": "Texas A&M",
+      "away_team": "Marquette",
+      "home_ml_close": -120,
+      "away_ml_close": 100
+    },
+    {
+      "game_id": "8c116bae5bbaa0e4fe66308c754c8637",
+      "game_date": "2026-11-21",
+      "home_team": "Cal Baptist",
+      "away_team": "Loyola Marymount",
+      "home_ml_close": -1200,
+      "away_ml_close": 725
+    },
+    {
+      "game_id": "9c6b98805955f109fb5038074601ddb3",
+      "game_date": "2026-11-22",
+      "home_team": "Mercyhurst",
+      "away_team": "Albany",
+      "home_ml_close": 100,
+      "away_ml_close": -125
+    },
+    {
+      "game_id": "9d284f0191ee2d4d218bd46e7cb2ea12",
+      "game_date": "2026-11-22",
+      "home_team": "Valparaiso",
+      "away_team": "Southern Miss",
+      "home_ml_close": 320,
+      "away_ml_close": -425
+    },
+    {
+      "game_id": "9df92a4f1ca806fe512c3849b181da90",
+      "game_date": "2026-11-22",
+      "home_team": "Duquesne",
+      "away_team": "Wyoming",
+      "home_ml_close": -185,
+      "away_ml_close": 150
+    },
+    {
+      "game_id": "a43c29f68105ec56703e2c7c29568490",
+      "game_date": "2026-11-22",
+      "home_team": "Virginia Tech",
+      "away_team": "Oklahoma St.",
+      "home_ml_close": 105,
+      "away_ml_close": -125
+    },
+    {
+      "game_id": "a873493a7ad136458cf98553f9c8a216",
+      "game_date": "2026-11-20",
+      "home_team": "Western Kentucky",
+      "away_team": "Richmond",
+      "home_ml_close": -118,
+      "away_ml_close": -105
+    },
+    {
+      "game_id": "a8fa96ce1e2424029c99737ae7278b45",
+      "game_date": "2026-11-22",
+      "home_team": "Nicholls",
+      "away_team": "Troy",
+      "home_ml_close": -245,
+      "away_ml_close": 200
+    },
+    {
+      "game_id": "b78c222249ee2a4cd1dacf48adf9dc50",
+      "game_date": "2026-11-25",
+      "home_team": "Utah St.",
+      "away_team": "SMU",
+      "home_ml_close": 145,
+      "away_ml_close": -178
+    },
+    {
+      "game_id": "d41c0bb8557bb274bce7d03b0dd33d3a",
+      "game_date": "2026-11-27",
+      "home_team": "North Texas",
+      "away_team": "North Dakota St.",
+      "home_ml_close": 202,
+      "away_ml_close": -250
+    },
+    {
+      "game_id": "dce1dc11a16440e70de006d164780ac2",
+      "game_date": "2026-11-22",
+      "home_team": "Western Kentucky",
+      "away_team": "George Washington",
+      "home_ml_close": -166,
+      "away_ml_close": 140
+    },
+    {
+      "game_id": "eded8145f35a188e673fde457a1eb00f",
+      "game_date": "2026-11-24",
+      "home_team": "Kent St.",
+      "away_team": "Wyoming",
+      "home_ml_close": -440,
+      "away_ml_close": 310
+    },
+    {
+      "game_id": "fb4e0baed91adfe2f7de6ca28ed533e8",
+      "game_date": "2026-11-11",
+      "home_team": "South Florida",
+      "away_team": "Saint Joseph's",
+      "home_ml_close": 225,
+      "away_ml_close": -285
+    }
+  ]
+}
