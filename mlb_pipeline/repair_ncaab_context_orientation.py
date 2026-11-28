@@ -18,14 +18,14 @@ results is right and context is wrong:
 WHY THIS ONLY TOUCHES TWO COLUMNS, AND ONLY SOME ROWS
 The 27 split into two opposite failure modes, and they need opposite fixes:
 
-  (b) 22 games -- the price STAYED IN THE SLOT. context and results carry
+  (b) 17 games -- the price STAYED IN THE SLOT. context and results carry
       IDENTICAL home_ml_close / away_ml_close values and differ only in which
       team name sits in home_team / away_team. So the slot data is right and
       the LABELS are wrong: swapping the two name columns makes the entire
       row -- every home_*/away_* pair in a 117-column table, not just ML --
       agree with results at once. That is this script.
 
-  (a) 2 games -- the price TRAVELLED WITH THE TEAM. Jacksonville St./Pacific
+  (a) 5 games -- the price TRAVELLED WITH THE TEAM. Jacksonville St./Pacific
       on 11-25: context has Pacific=-180/JSU=150 and results has
       Pacific=-185/JSU=150, so context's (team -> price) pairing is already
       CORRECT and only home/away is wrong. Swapping names here would BREAK a
@@ -33,12 +33,19 @@ The 27 split into two opposite failure modes, and they need opposite fixes:
       judged individually, because each one may have followed the team or the
       slot. NOT TOUCHED -- reported for Andy.
 
-  (c) 3 games -- a NULL price on one side, so nothing adjudicates them.
+  (c) 5 games -- a NULL price on one side, so nothing adjudicates them.
       NOT TOUCHED.
 
 A blanket swap would have corrupted (a) and guessed at (c). The mode is
 derived per row, never assumed
 ([[feedback_a_guards_blast_radius]], [[feedback_snapshot_before_the_mutation]]).
+
+RUN LOG. 2026-11-28 15:59Z --apply: patched 17, failed 0, read-back 17 of 17
+now agree. Snapshot docs/repairs/ncaab_orientation_20261128T155933Z.json.
+A plan-only rerun since then shows (b)=0, (a)=5, (c)=5, so the 17 are done and
+the 10 judgement cases remain. THESE COUNTS ARE A DATED MEASUREMENT, not a
+spec -- rerun plan-only rather than trusting them
+([[feedback_a_stub_can_outlive_its_blocker]]).
 
 SAFETY
   * --apply is required to write. Default prints the plan.
