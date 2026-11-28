@@ -1,0 +1,79 @@
+{
+  "_README": [
+    "Andy's PERSONAL parlay tickets. NOT a published surface and deliberately",
+    "not written to public_receipts -- these must never count in any surface",
+    "record (Sweat Card, The Sharp, the ledger, POTD). Graded by",
+    "mlb_pipeline/grade_personal_parlays.py.",
+    "",
+    "Each leg is {sport, game_date, team, price, read_conv}. The grader",
+    "resolves a leg by finding the results row that CONTAINS that team on that",
+    "date and comparing scores, so it never depends on home/away orientation",
+    "in the context table (see feedback_orientation_is_not_a_fact_at_a_neutral_site).",
+    "ML legs only -- every ticket here is a moneyline stack.",
+    "",
+    "`quoted_price` is what Andy was told. `close_price` is filled by the",
+    "grader if it differs, because the two have disagreed every night so far",
+    "(B235) and the payout should be judged at the price he could actually get."
+  ],
+  "tickets": [
+    {
+      "id": "2026-11-27-A",
+      "date": "2026-11-27",
+      "label": "3-leg no-lock-leg build (RECOMMENDED that night)",
+      "recommended": true,
+      "quoted_combined": "+141",
+      "legs": [
+        {"sport": "NCAAB", "game_date": "2026-11-27", "team": "Texas Tech", "quoted_price": -380, "close_price": -425, "read_conv": null},
+        {"sport": "NCAAB", "game_date": "2026-11-27", "team": "Pacific", "quoted_price": -275, "close_price": -285, "read_conv": null},
+        {"sport": "NCAAB", "game_date": "2026-11-27", "team": "North Texas", "quoted_price": -250, "close_price": -250, "read_conv": null}
+      ]
+    },
+    {
+      "id": "2026-11-27-B",
+      "date": "2026-11-27",
+      "label": "even-money build with a lock leg",
+      "recommended": false,
+      "quoted_combined": "-107",
+      "legs": [
+        {"sport": "NCAAB", "game_date": "2026-11-27", "team": "Washington St.", "quoted_price": -800, "close_price": -800, "read_conv": null},
+        {"sport": "NCAAB", "game_date": "2026-11-27", "team": "Texas Tech", "quoted_price": -380, "close_price": -425, "read_conv": null},
+        {"sport": "NCAAB", "game_date": "2026-11-27", "team": "Pacific", "quoted_price": -275, "close_price": -285, "read_conv": null}
+      ]
+    },
+    {
+      "id": "2026-11-27-C",
+      "date": "2026-11-27",
+      "label": "closest to exactly even money -- the build that chasing +100 forces",
+      "recommended": false,
+      "quoted_combined": "-101",
+      "legs": [
+        {"sport": "NCAAB", "game_date": "2026-11-27", "team": "Washington St.", "quoted_price": -800, "close_price": -800, "read_conv": null},
+        {"sport": "NCAAB", "game_date": "2026-11-27", "team": "Texas Tech", "quoted_price": -380, "close_price": -425, "read_conv": null},
+        {"sport": "NCAAB", "game_date": "2026-11-27", "team": "Gonzaga", "quoted_price": -250, "close_price": -265, "read_conv": null}
+      ]
+    },
+    {
+      "id": "2026-11-28-A",
+      "date": "2026-11-28",
+      "label": "2-leg read-backed even money (RECOMMENDED -- half the vig of any 3-legger)",
+      "recommended": true,
+      "quoted_combined": "-101",
+      "legs": [
+        {"sport": "NCAAB", "game_date": "2026-11-28", "team": "Southern Illinois", "quoted_price": -275, "read_conv": 72},
+        {"sport": "NCAAB", "game_date": "2026-11-28", "team": "Drexel", "quoted_price": -218, "read_conv": 66}
+      ]
+    },
+    {
+      "id": "2026-11-28-B",
+      "date": "2026-11-28",
+      "label": "3 legs inside the -300..-500 band (Andy's literal spec, zero read support)",
+      "recommended": false,
+      "quoted_combined": "+108",
+      "legs": [
+        {"sport": "NCAAB", "game_date": "2026-11-28", "team": "Marshall", "quoted_price": -375, "read_conv": null},
+        {"sport": "NCAAB", "game_date": "2026-11-28", "team": "McNeese", "quoted_price": -305, "read_conv": null},
+        {"sport": "NCAAB", "game_date": "2026-11-28", "team": "Army", "quoted_price": -425, "read_conv": null}
+      ]
+    }
+  ]
+}

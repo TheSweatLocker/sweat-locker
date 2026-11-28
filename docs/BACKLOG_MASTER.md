@@ -17,7 +17,7 @@ file is the *what next*, and it fits on a screen.
 - **Tiers** are about order, not importance. T1 is what we do next.
 - An item that is **wrong data in front of users** jumps to T1 regardless of
   effort. An item that is **a claim we cannot support** is the same thing.
-- Next free ID: **B252**. (R-series: next free **R201**.) **Derive this from the table, do not trust this number:** it read B198 while B198 and B213 were both already taken, which is how two different items both became B197 on 11-17 (the 9/22 L5 leak, and the engine rework now renumbered **B214**). Verify before claiming an ID: `grep -oE "B[0-9]+" docs/BACKLOG_MASTER.md | sort -t B -k2 -n | tail -1`
+- Next free ID: **B253**. (R-series: next free **R201**.) **Derive this from the table, do not trust this number:** it read B198 while B198 and B213 were both already taken, which is how two different items both became B197 on 11-17 (the 9/22 L5 leak, and the engine rework now renumbered **B214**). Verify before claiming an ID: `grep -oE "B[0-9]+" docs/BACKLOG_MASTER.md | sort -t B -k2 -n | tail -1`
 
 ---
 
@@ -5672,3 +5672,25 @@ target itself is the defect. A dry day is cheaper than a -110 coin flip.
 0 of 1 NFL and 0 of 13 NCAAF chalk candidates on the 11-27 board; 1 and 13
 after. Fixed with `_ML_ALIASES` + `_first_ml`. Guard:
 `test_ledger_ml_aliases.py`. SHA `41688f85`.
+
+### B252 — OPEN — context and results disagree on HOME/AWAY on 27 NCAAB games
+`ncaab_game_context` and `ncaab_game_results` swap home_team/away_team on 27 of
+1,135 matched games since 2026-11-01 (2.4%) **while leaving the price columns
+in their original slots**, so at least one table pairs moneylines with the
+wrong team. North Texas 2026-11-27: context says home at +202, results says
+away at -250; it won 75-73 as the -250 favourite.
+
+Likely **explains B235** — Jacksonville St. and Pacific, two of the three games
+in that read-vs-context price disagreement, are both in the flipped set, and an
+orientation flip accounts for the non-uniform direction that made staleness an
+unsatisfying explanation.
+
+Blast radius is anything deriving a team's price from a context table by
+home/away, including the parlay boards (favourite = `min(home_ml, away_ml)`,
+then name the team in that slot). Results can be cross-checked against a box
+score and context cannot, so results is the more likely authority — needs an
+external source to confirm before either is treated as truth.
+VERIFY: match the two tables on (game_date, sorted team pair) and compare
+home_team; check whether home_ml_close travelled with the team or the slot.
+Family: [[feedback_orientation_is_not_a_fact_at_a_neutral_site]],
+[[feedback_one_column_two_side_conventions]].
