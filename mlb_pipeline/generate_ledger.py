@@ -706,11 +706,20 @@ def fetch_picks(game_date: str, sports: list[str]) -> list[dict]:
     for sport in sports:
         table = CTX_TABLE.get(sport)
         if not table: continue
-        # 2026-09-08 sport-specific ML col dispatch (same fix as above)
-        if sport in ('NFL', 'NCAAF'):
-            ml_cols = 'close_home_ml,close_away_ml'
-        else:
-            ml_cols = 'home_ml_close,away_ml_close'
+        # == 2026-11-28 . THE SECOND CALL SITE OF THE SAME DEFECT =========
+        # 41688f85 (today, 08:58) fixed the alias dispatch in the function
+        # above and left THIS one hardcoded. For NFL/NCAAF it selected
+        # close_home_ml/close_away_ml while the reader below asked
+        # row.get('home_ml_close') -- a column the select never requested,
+        # so `odds` was None for every NFL and NCAAF moneyline leg and the
+        # price silently read as missing. Same field, two call sites, one
+        # fixed: [[feedback_validate_data_reaches_new_code]],
+        # [[feedback_a_gate_reading_an_unselected_column_always_passes]].
+        # Both sides now come from _ML_ALIASES and are READ through the
+        # same tuple that was SELECTED, so the two can no longer drift.
+        home_aliases, away_aliases = _ML_ALIASES.get(
+            sport, (('home_ml_close',), ('away_ml_close',)))
+        ml_cols = ','.join(home_aliases + away_aliases)
         try:
             r = requests.get(
                 f'{SB}/rest/v1/{table}',
@@ -738,7 +747,8 @@ def fetch_picks(game_date: str, sports: list[str]) -> list[dict]:
             odds = None
             line = None
             if pick_type == 'ml':
-                odds = row.get('home_ml_close') if side == 'HOME' else row.get('away_ml_close')
+                odds = (_first_ml(row, home_aliases) if side == 'HOME'
+                        else _first_ml(row, away_aliases))
             elif pick_type == 'rl' or pick_type == 'spread':
                 # Sign from the label — see _signed_spread_from_label docstring.
                 # Upstream `pp.get('line')` is inconsistent between signed and

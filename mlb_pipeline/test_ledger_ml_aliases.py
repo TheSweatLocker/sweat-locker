@@ -173,6 +173,37 @@ chk('3x -385 does reach ~2.00', abs(_three_at_385 - 2.0) < 0.02, True)
 # and the 2-leg path, which needs ~-241, is still inside the band
 chk('2x -241 reaches ~2.00', abs(L._dec(-241) ** 2 - 2.0) < 0.03, True)
 
+# == 2026-11-28 . EVERY CALL SITE, NOT JUST THE ONE I LOOKED AT ===========
+# 41688f85 fixed the alias dispatch in one function and left a byte-identical
+# hardcoded copy in fetch_picks(), where NFL/NCAAF selected close_*_ml and the
+# reader asked for *_ml_close -- always None, so every NFL and NCAAF moneyline
+# leg priced as missing. A fix applied to one of two call sites is not a fix.
+# This pins the FILE, not a function: no hardcoded ML column list may survive
+# anywhere in it, and every ML price must be READ through _first_ml so the read
+# cannot drift from the select again.
+# [[feedback_validate_data_reaches_new_code]]
+print()
+print('8. no hardcoded ML column list survives in generate_ledger.py')
+_SRC = open('generate_ledger.py', encoding='utf-8').read()
+_CODE = [ln for ln in _SRC.splitlines() if not ln.lstrip().startswith('#')]
+_CODE_S = '\n'.join(_CODE)
+
+for _lit in ("'close_home_ml,close_away_ml'", "'home_ml_close,away_ml_close'"):
+    chk('no hardcoded literal ' + _lit, _lit in _CODE_S, False)
+
+_n_alias = _CODE_S.count("ml_cols = ','.join(home_aliases + away_aliases)")
+chk('BOTH call sites build ml_cols from _ML_ALIASES', _n_alias, 2)
+
+_bad = [ln.strip() for ln in _CODE
+        if "row.get('home_ml_close')" in ln or "row.get('away_ml_close')" in ln]
+chk('no direct row.get of an ML column outside _first_ml', len(_bad), 0)
+
+_n_read = _CODE_S.count('_first_ml(row,')
+chk('every ML price is read through _first_ml (>=4)', _n_read >= 4, True)
+
+print()
+print('all call-site guards pass')
+
 print()
 if fails:
     print('*** %d CASE(S) FAILED: %s ***' % (len(fails), ', '.join(fails)))
