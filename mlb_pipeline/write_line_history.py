@@ -54,7 +54,75 @@ SPORT_TO_CACHE_KEY_PREFIX = {
 }
 
 
-def snapshot_from_odds_cache(sport: str, dry_run: bool = False) -> int:
+def _norm(line, price):
+    """Compare shape. PostgREST may hand numerics back as str or float."""
+    if line is None or line == '':
+        ln = None
+    else:
+        try:
+            ln = float(line)
+        except (TypeError, ValueError):
+            ln = str(line)
+    try:
+        pr = int(price)
+    except (TypeError, ValueError):
+        pr = price
+    return (ln, pr)
+
+
+def latest_by_series(sport: str, want: set, page_cap: int = 14) -> dict | None:
+    """Newest stored (line, price) per (game_id, market, book, side).
+
+    Walks the PRIMARY KEY descending, newest first, and stops as soon as
+    every series in `want` has been seen. Ids are assigned in insert order,
+    so the newest ids are the last poll's rows and one or two pages normally
+    cover the whole board.
+
+    Deliberately NOT `captured_at >= today ORDER BY id`: that filters on one
+    column while ordering by another, uses neither index, and times out with
+    57014 on this table (measured 2026-11-28, and the same shape killed
+    refresh_unposted_pick_lines NCAAF).
+
+    Returns None if the read fails -- the caller must then write everything,
+    because skipping a write on incomplete knowledge would silently drop
+    real line movement.
+    """
+    out: dict = {}
+    last = None
+    for _ in range(page_cap):
+        p = [('select', 'id,game_id,market,book,side,line,price'),
+             ('sport', f'eq.{sport}'), ('order', 'id.desc'), ('limit', '1000')]
+        if last is not None:
+            p.append(('id', f'lt.{last}'))
+        try:
+            r = requests.get(f'{SB}/rest/v1/line_history', headers=H_READ,
+                             params=p, timeout=60)
+        except Exception as e:
+            print(f'  ! prior-value read failed ({e.__class__.__name__}) '
+                  f'-- writing every row')
+            return None
+        if r.status_code not in (200, 206):
+            print(f'  ! prior-value read HTTP {r.status_code} '
+                  f'-- writing every row')
+            return None
+        body = r.json()
+        if not isinstance(body, list) or not body:
+            break
+        for x in body:
+            k = (x.get('game_id'), x.get('market'), x.get('book'),
+                 x.get('side'))
+            if k not in out:                      # id.desc -> first is newest
+                out[k] = _norm(x.get('line'), x.get('price'))
+        last = body[-1].get('id')
+        if len(body) < 1000 or last is None:
+            break
+        if want and want.issubset(out.keys()):
+            break
+    return out
+
+
+def snapshot_from_odds_cache(sport: str, dry_run: bool = False,
+                             dedupe: bool = True) -> int:
     prefix = SPORT_TO_CACHE_KEY_PREFIX.get(sport)
     if not prefix:
         print(f'  {sport}: no cache prefix mapping — skip'); return 0
@@ -156,11 +224,56 @@ def snapshot_from_odds_cache(sport: str, dry_run: bool = False) -> int:
     if not batch:
         print(f'  {sport}: no bookmaker rows to snapshot'); return 0
 
+    # == 2026-11-28 . WRITE ON CHANGE =====================================
+    # MEASURED on the 40,000 newest rows (6,534 distinct series): 30,859 of
+    # 33,466 rows that had a prior capture were BYTE-IDENTICAL to it -- 92.2%
+    # restatement, 7.8% real movement. line_history is 57.7% of every row in
+    # the database and took 89.1% of all writes today (333,866 of 374,521),
+    # so ~82% of this database's entire write volume was re-recording a price
+    # that had not moved. That is the WAL behind checkpoints flushing 32-65 MB
+    # every five minutes, and it is paid for TWICE -- once as an INSERT and
+    # again as a DELETE when the 14-day prune reaches it.
+    #
+    # A row is written only when (line, price) differs from the newest stored
+    # row for that series. Every distinct price level still lands, so the
+    # sparklines, the steam/RLM detector and the 14-day window are unchanged;
+    # what stops is the duplicate between two identical observations.
+    #
+    # FAIL-SAFE BY CONSTRUCTION: latest_by_series returns None on any read
+    # failure and this writes the full batch, which is exactly the old
+    # behaviour. Dropping a write on incomplete knowledge would lose real
+    # movement, so the degraded path is the LOUD one.
+    #
+    # Freshness is NOT inferred from these rows: nothing gates on their
+    # recency (assert_slate_freshness.py does not read this table) and every
+    # run already records itself in workflow_heartbeat.
+    skipped = 0
+    if dedupe and batch:
+        prev = latest_by_series(sport, {(b['game_id'], b['market'], b['book'],
+                                         b['side']) for b in batch})
+        if prev is not None:
+            kept = []
+            for b in batch:
+                k = (b['game_id'], b['market'], b['book'], b['side'])
+                if k in prev and prev[k] == _norm(b['line'], b['price']):
+                    skipped += 1
+                    continue
+                kept.append(b)
+            batch = kept
+
     if dry_run:
-        print(f'  {sport}: [DRY] would write {len(batch)} snapshots (sample):')
+        print(f'  {sport}: [DRY] would write {len(batch)} snapshots, '
+              f'skipped {skipped} unchanged '
+              f'({100.0*skipped/(skipped+len(batch)):.1f}% of the board)'
+              if (skipped + len(batch)) else
+              f'  {sport}: [DRY] nothing to write')
         for row in batch[:4]:
             print(f'    {row["market"]:6} {row["book"]:15} {row["side"]:5} L{row["line"]} p{row["price"]}')
         return len(batch)
+
+    if not batch:
+        print(f'  {sport}: no change on any of {skipped} series -- 0 rows written')
+        return 0
 
     # Chunk insert — 200 per POST keeps under REST payload limits
     for i in range(0, len(batch), 200):
@@ -171,7 +284,7 @@ def snapshot_from_odds_cache(sport: str, dry_run: bool = False) -> int:
             written += len(chunk)
         else:
             print(f'  chunk {i}: {pr.status_code} {pr.text[:200]}')
-    print(f'  {sport}: wrote {written} snapshots')
+    print(f'  {sport}: wrote {written} snapshots, skipped {skipped} unchanged')
     return written
 
 
@@ -180,12 +293,16 @@ def main():
     p.add_argument('--sport', default='ALL',
         help='MLB / NFL / NCAAF / NCAAB / NBA / NHL / UFC / ALL')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--no-dedupe', action='store_true',
+                   help='write every row even when the price has '
+                        'not moved (the pre-2026-11-28 behaviour)')
     args = p.parse_args()
     sports = list(SPORT_TO_CACHE_KEY_PREFIX.keys()) if args.sport == 'ALL' else [args.sport]
     total = 0
     for s in sports:
         print(f'=== line_history · {s} ===')
-        total += snapshot_from_odds_cache(s, dry_run=args.dry_run)
+        total += snapshot_from_odds_cache(
+            s, dry_run=args.dry_run, dedupe=not args.no_dedupe)
     print(f'\nTOTAL {"would-write" if args.dry_run else "written"}: {total}')
 
 

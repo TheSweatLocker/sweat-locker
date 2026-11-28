@@ -167,6 +167,13 @@ SUITES = [
     # detector's verdict boundary AND the writer's orientation guard.
     ('orientation detector + price-writer guard',
      [sys.executable, 'test_orientation_detector.py']),
+    # 2026-11-28 · line_history was 57.7% of the database and 89.1% of its
+    # daily writes, and 92.2% of those rows were byte-identical to the prior
+    # capture. The always-write justification ("so the app can render a real
+    # sparkline") lost its consumer on 10-21. Now change-only, fail-safe.
+    ('line_history change-only (and fails safe)',
+     [sys.executable, 'test_line_history_change_only.py']),
+
     # 2026-11-28 · B244. The post-pass computed the LR shadow every cycle
     # and discarded it on both of its exits, which left the POTD's own LR
     # gate reading an absent key and admitting candidates UNCHECKED.

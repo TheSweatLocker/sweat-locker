@@ -195,6 +195,59 @@ def write_book_lines(odds_event: dict, sport: str, game_id: str,
     return stats
 
 
+def _lh_norm(line, price):
+    """Compare shape for line_history. PostgREST may return numerics as str."""
+    if line is None or line == '':
+        ln = None
+    else:
+        try:
+            ln = float(line)
+        except (TypeError, ValueError):
+            ln = str(line)
+    try:
+        pr = int(price)
+    except (TypeError, ValueError):
+        pr = price
+    return (ln, pr)
+
+
+def _latest_line_history(game_id: str, cap: int = 400) -> Optional[dict]:
+    """Newest stored (line, price) per (market, book, side) for ONE game.
+
+    One read per EVENT, not per book/market -- a game carries roughly
+    books x markets x sides ~= 60 series, so a single 400-row page keyed on
+    the primary key descending covers it. Ids are assigned in insert order,
+    so the first time a series appears walking id.desc IS its newest row.
+
+    NOT `captured_at >= x ORDER BY id`: that filters one column while
+    ordering by another, uses neither index, and times out with 57014 on
+    this table (measured 2026-11-28).
+
+    Returns None on any read failure so the caller writes everything --
+    skipping a write on incomplete knowledge would silently drop real
+    movement.
+    """
+    try:
+        r = requests.get(f'{SB}/rest/v1/line_history', headers=H_READ,
+                         params={'select': 'id,market,book,side,line,price',
+                                 'game_id': f'eq.{game_id}',
+                                 'order': 'id.desc', 'limit': str(cap)},
+                         timeout=30)
+    except Exception:
+        return None
+    if r.status_code not in (200, 206):
+        return None
+    body = r.json()
+    if not isinstance(body, list):
+        return None
+    out = {}
+    for x in body:
+        k = (x.get('market'), x.get('book'), x.get('side'))
+        if k not in out:
+            out[k] = _lh_norm(x.get('line'), x.get('price'))
+    return out
+
+
 def write_line_history_from_event(odds_event: dict, sport: str, game_id: str,
                                   game_date: str) -> int:
     """Emit line_history rows from one Odds API event — one row per
@@ -210,9 +263,33 @@ def write_line_history_from_event(odds_event: dict, sport: str, game_id: str,
     odds_cache entirely — it consumes the same slate response that
     the cron already pulled for book_lines / mlb_line_history.
 
-    Unlike book_lines (change-only), line_history is ALWAYS-write
-    so the app can render a real sparkline. Returns the row count
-    inserted (0 on error / no bookmakers).
+    == 2026-11-28 . NOW CHANGE-ONLY, LIKE book_lines ===================
+    This said "line_history is ALWAYS-write so the app can render a real
+    sparkline". THERE IS NO SPARKLINE. index.tsx:10516 recorded its removal
+    on 2026-10-21, and LineMovementTab.tsx contains no Svg/Path/Polyline/
+    chart primitive at all -- `sample` is read ONLY at index [0], for two
+    text labels (`sample[0]?.matchup` at 415/590, `sample[0]?.commence_time`
+    at 594). The justification for always-write lost its consumer five weeks
+    ago and this writer never heard
+    ([[feedback_a_stub_can_outlive_its_blocker]], in reverse: a JUSTIFICATION
+    outliving the thing it justified).
+
+    MEASURED COST of always-write, on the 40,000 newest rows across 6,534
+    series: 30,859 of the 33,466 rows that had a prior capture were
+    BYTE-IDENTICAL to it -- 92.2% restatement, 7.8% real movement.
+    line_history is 57.7% of every row in the database and took 89.1% of all
+    writes today (333,866 of 374,521), so ~82% of this database's entire
+    write volume was re-recording a price that had not moved -- paid for
+    twice, once as an INSERT and again as a DELETE when the 14-day prune
+    reaches it. That is the WAL behind checkpoints flushing 32-65 MB every
+    five minutes.
+
+    Every DISTINCT price level still lands with its timestamp, so the
+    steam/RLM detector, `sample[0]`, and the 14-day window are unchanged.
+    FAIL-SAFE: _latest_line_history returns None on any read failure and the
+    full payload is written, which is exactly the old behaviour.
+
+    Returns the row count inserted (0 on error / no bookmakers).
     """
     if not SB or not KEY: return 0
     home_team = odds_event.get('home_team') or ''
@@ -292,6 +369,17 @@ def write_line_history_from_event(odds_event: dict, sport: str, game_id: str,
                     })
 
     if not payload: return 0
+
+    # Change-only. Same discipline write_book_lines has used since 09-11.
+
+    prev = _latest_line_history(game_id)
+    if prev is not None:
+        payload = [p for p in payload
+                   if prev.get((p['market'], p['book'], p['side']))
+                   != _lh_norm(p['line'], p['price'])]
+        if not payload:
+            return 0
+
     try:
         r = requests.post(f'{SB}/rest/v1/line_history',
                           headers=H_WRITE, json=payload, timeout=20)
