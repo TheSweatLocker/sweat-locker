@@ -808,8 +808,50 @@ def compute_primary_play(ctx, alias_map=None):
 
 # ─── orchestration ──────────────────────────────────────────────────────────
 
-def build_context_row(event, team_stats, alias_map):
-    """Build a single ncaab_game_context row from an Odds API event."""
+def fetch_stored_orientation(event_ids):
+    """game_id -> (home_team, away_team) for rows that already exist.
+
+    B252: the builder must not flip an existing row's home/away, so it has
+    to know which way the stored row faces. Batched `in.()` rather than one
+    request per game, and a batch that errors is SKIPPED rather than
+    treated as "no stored row" — reading a failure as absence would re-
+    enable the very flip this prevents
+    ([[feedback_a_null_never_reaches_a_gate]]).
+    """
+    out = {}
+    ids = [str(i) for i in event_ids if i]
+    for i in range(0, len(ids), 100):
+        chunk = ids[i:i + 100]
+        quoted = ','.join(f'"{c}"' for c in chunk)
+        try:
+            r = requests.get(
+                f'{SUPABASE_URL}/rest/v1/ncaab_game_context',
+                headers=READ_HEADERS, timeout=30,
+                params={'select': 'game_id,home_team,away_team',
+                        'game_id': f'in.({quoted})'})
+        except Exception as e:                                 # noqa: BLE001
+            print(f'  ⚠ stored-orientation batch {i // 100} raised '
+                  f'{type(e).__name__} — those rows keep their stored '
+                  f'orientation only if it is re-read next run')
+            continue
+        if r.status_code != 200:
+            print(f'  ⚠ stored-orientation batch {i // 100} HTTP '
+                  f'{r.status_code} — skipped, NOT read as "no row"')
+            continue
+        for row in (r.json() or []):
+            out[str(row.get('game_id'))] = (row.get('home_team'),
+                                            row.get('away_team'))
+    return out
+
+
+def build_context_row(event, team_stats, alias_map, stored_orientation=None):
+    """Build a single ncaab_game_context row from an Odds API event.
+
+    `stored_orientation` maps game_id -> (home_team, away_team) as already
+    stored. When the stored row is oriented the other way round, the raw
+    team names are swapped before anything is computed, so this row never
+    flips an existing row's home/away. See the B252 block below.
+    """
     away_raw = event.get("away_team")
     home_raw = event.get("home_team")
     if not away_raw or not home_raw:
@@ -861,6 +903,43 @@ def build_context_row(event, team_stats, alias_map):
 
     away_canonical = canonical_team(away_raw, alias_map)
     home_canonical = canonical_team(home_raw, alias_map)
+
+    # ══ 2026-11-28 · ORIENTATION IS SET ONCE AND NEVER FLIPPED (B252) ════
+    # At a neutral site there is no home team: the book designates one by
+    # convention and REVISES it between pulls. This row carries ~40
+    # side-keyed model columns (home_adj_em, adj_em_gap, projected_spread,
+    # …) all aligned to whichever team this event calls home, while the
+    # MARKET prices are written separately by ncaab_odds_pull.patch_context.
+    # So a run that re-upserts the names in the book's NEW orientation,
+    # leaving prices written under the OLD one, leaves the row disagreeing
+    # with itself — and in ncaab_pipeline.yml the odds pull runs at step 334
+    # and this builder at 349, so that happens inside a single run.
+    #
+    # MEASURED: 27 of 1,135 matched NCAAB games disagreed with
+    # ncaab_game_results on the home team; 27 of 27 were is_neutral_site,
+    # against a 19.4% base rate, and 0 of 893 true home games disagreed.
+    # 17 had prices from the opposite orientation to their own names.
+    #
+    # THE SWAP IS DONE HERE, AT THE SOURCE, not on the finished payload.
+    # Re-orienting 40 derived columns after the fact is precisely the
+    # judgment call that produced this bug; swapping the two raw team names
+    # before anything is computed makes every derived column come out
+    # aligned by construction ([[feedback_source_gate_pattern]]).
+    #
+    # Since orientation at a neutral site is arbitrary either way, there is
+    # nothing to gain by tracking the book's revisions and a self-
+    # contradicting row to lose. Cross-source differences are a JOIN
+    # problem, solved by matching on the sorted team pair.
+    _stored = (stored_orientation or {}).get(str(event.get('id')))
+    if _stored:
+        _sh, _sa = str(_stored[0] or ''), str(_stored[1] or '')
+        if _sh == str(away_canonical) and _sa == str(home_canonical):
+            print(f'  ~ {away_canonical} @ {home_canonical}: stored row is '
+                  f'oriented "{_sa} @ {_sh}" — keeping the stored '
+                  f'orientation so prices and model columns stay aligned '
+                  f'(B252)')
+            away_raw, home_raw = home_raw, away_raw
+            away_canonical, home_canonical = home_canonical, away_canonical
 
     away_stats = team_stats.get(away_canonical) or {}
     home_stats = team_stats.get(home_canonical) or {}
@@ -1057,9 +1136,17 @@ def run():
     alias_map = fetch_alias_map()
     print(f"  {len(alias_map)} aliases loaded")
 
+    # B252: read how the existing rows face BEFORE building, so this run
+    # cannot flip one. See build_context_row.
+    stored_orientation = fetch_stored_orientation(
+        [e.get('id') for e in events])
+    print(f"  {len(stored_orientation)} existing rows' orientation read "
+          f"(B252: this run will not flip any of them)")
+
     rows = []
     for event in events:
-        row = build_context_row(event, team_stats, alias_map)
+        row = build_context_row(event, team_stats, alias_map,
+                                stored_orientation)
         if row:
             rows.append(row)
 

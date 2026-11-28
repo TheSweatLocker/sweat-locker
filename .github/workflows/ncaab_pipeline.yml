@@ -348,6 +348,35 @@ jobs:
           python ncaab_game_context.py --self-test
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "ncaab_game_context.py" python ncaab_game_context.py
 
+      # == 2026-11-28 . B252 . DID ANYTHING FLIP HOME AND AWAY? ===========
+      # ncaab_game_context and ncaab_game_results disagreed about the home
+      # team on 27 of 1,135 matched games and nobody noticed for 26 days.
+      # 27 of 27 were is_neutral_site (19.4% base rate; 0 of 893 true home
+      # games), because at a neutral site the book designates a nominal
+      # home and revises it. 17 of them had prices from the OPPOSITE
+      # orientation to their own names -- the odds pull (step above) wrote
+      # prices keyed on game_id alone while this builder wrote the names,
+      # so a revision between the two left the row contradicting itself.
+      #
+      # Both writers are now guarded, so this runs AFTER both to confirm it
+      # on live rows. It fails only on a real defect: a row whose prices
+      # came from the other orientation, or any disagreement on a game that
+      # is NOT neutral-site. A neutral-site convention difference is
+      # expected and is reported, not failed -- a detector that fires on
+      # 11% of neutral games forever gets muted.
+      #
+      # --detector: a finding is RECORDED and the pipeline still completes,
+      # because a flipped row is a data-quality fault, not a reason to ship
+      # no slate at all.
+      - name: Orientation agreement (context vs results)
+        if: always()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh"             --detector --label "audit_orientation_agreement.py"             python audit_orientation_agreement.py --sport NCAAB
+
       # == 2026-11-12 . is_neutral_site WAS FALSE ON 540 OF 540 ROWS =======
       # ANDY: "ncaab game details ... and ncaab engine and models need more
       # work alot more work."

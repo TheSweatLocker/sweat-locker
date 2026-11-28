@@ -17,7 +17,7 @@ file is the *what next*, and it fits on a screen.
 - **Tiers** are about order, not importance. T1 is what we do next.
 - An item that is **wrong data in front of users** jumps to T1 regardless of
   effort. An item that is **a claim we cannot support** is the same thing.
-- Next free ID: **B254**. (R-series: next free **R201**.) **Derive this from the table, do not trust this number:** it read B198 while B198 and B213 were both already taken, which is how two different items both became B197 on 11-17 (the 9/22 L5 leak, and the engine rework now renumbered **B214**). Verify before claiming an ID: `grep -oE "B[0-9]+" docs/BACKLOG_MASTER.md | sort -t B -k2 -n | tail -1`
+- Next free ID: **B257**. (R-series: next free **R201**.) **Derive this from the table, do not trust this number:** it read B198 while B198 and B213 were both already taken, which is how two different items both became B197 on 11-17 (the 9/22 L5 leak, and the engine rework now renumbered **B214**). Verify before claiming an ID: `grep -oE "B[0-9]+" docs/BACKLOG_MASTER.md | sort -t B -k2 -n | tail -1`
 
 ---
 
@@ -5721,3 +5721,65 @@ audits that would catch the bugs this repo keeps hitting —
 no workflow and no guard suite, and **exits 0 even with 58 findings**, so it
 cannot be wired as a detector without first giving it a severity split.
 This is the single best explanation for why the schema-drift class recurs.
+
+### B252 — FIXED 2026-11-28 — NCAAB orientation drift was neutral-site, both writers now guarded
+Root cause measured: **27 of 27 disagreements were `is_neutral_site`**
+(19.4% base rate; **0 of 893** true home games). At a neutral site the book
+designates a nominal home and revises it. Two writers held no shared
+orientation — `ncaab_game_context.py` wrote the names + ~40 side-keyed model
+columns, `ncaab_odds_pull.patch_context` wrote the market prices keyed on
+`game_id` ALONE — and in `ncaab_pipeline.yml` the pull is step 334 and the
+builder step 349, so a revision between them left the row contradicting its
+own prices.
+FIXED: (1) `patch_context` reads the stored names BEFORE the PATCH and
+transposes the patch (swap both ML alias pairs, negate `close_spread`, leave
+`close_total`) when the row faces the other way; names matching neither side
+are refused and counted. (2) `build_context_row` takes the stored
+orientation and swaps the raw team names AT THE SOURCE, so all 40 derived
+columns align by construction; `fetch_stored_orientation` skips a failed
+batch rather than reading it as "no row". Invariant: **orientation is set at
+insert and never flips.**
+The 17 repaired rows were verified safe against published history: **105
+receipts across those games, 0 keyed on the pre-repair orientation.**
+NOT A DEFECT, deliberately left: the 10 remaining rows are internally
+consistent (each team keeps its own price) and differ only in nominal home.
+VERIFY: `python audit_orientation_agreement.py` ; `python
+test_orientation_detector.py` ; `python ncaab_odds_pull.py --dry-run`
+
+### B253 — PARTIALLY ADDRESSED 2026-11-28 — the orientation detector now exists and is wired
+`audit_orientation_agreement.py`, cross-sport, pregame, wired into
+`ncaab_pipeline.yml` as `run_step.sh --detector` after both writers.
+Classifies DESYNC (exit 1) vs CONVENTION (report) vs UNADJUDICABLE, because
+a detector that failed on any disagreement would fire on ~11% of neutral
+games forever and get muted. Also fails on sight for any disagreement on a
+NON-neutral game (base rate 0 of 893). Verified historically: replaying the
+pre-repair snapshot gives **DESYNC on 17 of 17**.
+STILL OPEN, unchanged: **58 of 515 writers are reachable from nothing**, and
+they are disproportionately the audits that would catch this class
+(`audit_dark_signals`, `audit_unfireable_signals`, `audit_receipt_grades`,
+`audit_signal_conditions_all_sports`, `audit_prop_lookback_leak`,
+`calibrate_signal_weights`). `audit_context_column_fill.py` is in no
+workflow and no guard suite and **exits 0 even with 58 findings**, so it
+still needs a severity split before it can be wired.
+
+### B255 — OPEN — four graders join on (date, home_team, away_team), which a neutral site can break
+`grade_potd.py:315` and `:383`, `resolve_potd.py:78`,
+`audit_locked_pick_drift.py:94`, `line_integrity.py:179` all key on the
+ORIENTED triple. `grade_ledger_snapshots.py:159,196` already retries the
+flipped pairing, which is the pattern to copy. On a neutral-site game whose
+two sources disagree, an oriented join silently returns no row — and a
+lookup miss that reads as absence is how a receipt goes ungraded
+(`feedback_a_lookup_miss_became_a_settled_void`). 10 such NCAAB games exist
+right now. Fix: match on `{game_date, frozenset(home, away)}`.
+NOT the same fix as B252 — that one made each ROW self-consistent; this one
+makes the JOIN orientation-blind.
+
+### B256 — OPEN — nfl_game_context has home_ml_close but no away_ml_close
+Found by `audit_orientation_agreement.py` on its first run: resolving the ML
+columns independently returned the mismatched pair
+`home_ml_close`/`close_away_ml`. Two different columns with different fill,
+compared as the two sides of one market
+(`feedback_a_zero_fill_column_can_have_a_populated_twin`). The detector now
+requires both halves of a family, but the schema asymmetry remains and any
+other reader doing a per-column alias search hits the same trap. Audit
+readers of `nfl_game_context` ML columns, or add the missing twin.

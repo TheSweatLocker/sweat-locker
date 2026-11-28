@@ -266,7 +266,8 @@ def event_to_ctx_patch(event: dict, aliases: dict):
     needed and none is attempted.
     """
     home_raw, away_raw = event.get('home_team'), event.get('away_team')
-    if not _canon(home_raw, aliases) or not _canon(away_raw, aliases):
+    home_canon, away_canon = _canon(home_raw, aliases), _canon(away_raw, aliases)
+    if not home_canon or not away_canon:
         return None
     eid = event.get('id')
     if not eid:
@@ -285,7 +286,27 @@ def event_to_ctx_patch(event: dict, aliases: dict):
         'close_home_ml': hml,
         'close_away_ml': aml,
     }
-    return eid, patch
+    # The names go with the prices. patch_context needs them to tell whether
+    # this event's idea of "home" still matches the row it is about to write
+    # ([[feedback_orientation_is_not_a_fact_at_a_neutral_site]]).
+    return eid, patch, (home_canon, away_canon)
+
+
+def _transpose_patch(patch: dict) -> dict:
+    """Mirror a price patch onto the opposite home/away orientation.
+
+    The two moneylines swap; close_spread is signed FROM THE HOME SIDE so it
+    negates; close_total is side-agnostic and is left alone. Returns a new
+    dict -- the caller may still need the original for logging.
+    """
+    out = dict(patch)
+    out['home_ml_close'] = patch.get('away_ml_close')
+    out['away_ml_close'] = patch.get('home_ml_close')
+    out['close_home_ml'] = patch.get('close_away_ml')
+    out['close_away_ml'] = patch.get('close_home_ml')
+    sp = patch.get('close_spread')
+    out['close_spread'] = (-sp) if sp is not None else None
+    return out
 
 
 def patch_context(pairs: list, dry_run: bool = False) -> dict:
@@ -321,11 +342,75 @@ def patch_context(pairs: list, dry_run: bool = False) -> dict:
     Confirms by READBACK. A PostgREST PATCH that matches no row returns
     200 with an empty body, which is indistinguishable from success
     (feedback_204_is_not_a_write).
+
+    == 2026-11-28 . ORIENTATION IS NOT A FACT AT A NEUTRAL SITE (B252) ====
+    This function used to write home_ml_close / away_ml_close / close_spread
+    keyed on game_id ALONE, with no check that the stored row's home_team is
+    still the event's home_team. At a neutral site there IS no home team --
+    the book designates one by convention and REVISES it -- so between the
+    context builder's insert and this puller's run the Odds API can swap
+    which team it calls home. The patch then landed the away team's price in
+    home_ml_close while home_team still named the other team, leaving the row
+    disagreeing with ITSELF. Every reader of "the home price" then got the
+    other side, and close_spread's sign was inverted.
+
+    MEASURED: 27 of 1,135 matched NCAAB games carried a home/away
+    disagreement with ncaab_game_results, and 27 of 27 were
+    is_neutral_site=True against a 19.4% base rate. ZERO true home games
+    disagreed. 17 of them had context's own prices sitting slot-for-slot
+    identical to results' while the names were opposite -- i.e. exactly this
+    desync -- and were repaired by repair_ncaab_context_orientation.py.
+
+    THE FIX IS NOT TO PICK A CONVENTION. Both sources are defensible at a
+    neutral site, so this aligns the PATCH to whatever orientation the stored
+    row already uses: if the row's home_team is this event's away team, the
+    moneylines are swapped and close_spread negated before writing. The row
+    stays internally consistent under its own names, and no reader of
+    home_* ever gets the other team's number. Cross-source convention
+    differences are then a JOIN problem, handled by matching on the sorted
+    team pair, never by rewriting rows.
+
+    A row whose names match NEITHER side of the event is not an orientation
+    problem and is refused rather than guessed at.
     """
-    out = {'patched': 0, 'no_ctx_row': 0, 'unconfirmed': 0}
+    out = {'patched': 0, 'no_ctx_row': 0, 'unconfirmed': 0,
+           'transposed': 0, 'name_mismatch': 0}
     if not pairs:
         return out
-    for eid, patch in pairs:
+    for eid, patch, teams in pairs:
+        # Align the patch to the orientation the STORED row already uses,
+        # before writing anything. Keyed on game_id alone this is the whole
+        # of B252: a neutral-site event whose designated home flipped since
+        # the builder's insert would otherwise put the away team's price in
+        # home_ml_close.
+        stored = requests.get(
+            f'{SB}/rest/v1/{CTX_TABLE}', headers=H_READ, timeout=30,
+            params={'game_id': f'eq.{eid}',
+                    'select': 'game_id,home_team,away_team'})
+        srows = stored.json() if stored.status_code == 200 else []
+        if not srows:
+            out['no_ctx_row'] += 1
+            print(f'  · no {CTX_TABLE} row for event {eid} -- the context '
+                  f'builder has not created it yet, so there is nothing '
+                  f'to price')
+            continue
+        ev_home, ev_away = teams
+        s_home = str(srows[0].get('home_team') or '')
+        s_away = str(srows[0].get('away_team') or '')
+        if s_home == str(ev_home) and s_away == str(ev_away):
+            pass                                   # orientations agree
+        elif s_home == str(ev_away) and s_away == str(ev_home):
+            patch = _transpose_patch(patch)
+            out['transposed'] += 1
+            print(f'  ~ ctx {eid} "{ev_away} @ {ev_home}" (book) is stored '
+                  f'as "{s_away} @ {s_home}" -- neutral-site orientation '
+                  f'differs, transposing the patch to match the row')
+        else:
+            out['name_mismatch'] += 1
+            print(f'  ! ctx {eid} names match NEITHER side: book says '
+                  f'"{ev_away} @ {ev_home}", row says "{s_away} @ {s_home}" '
+                  f'-- refusing to price it rather than guess')
+            continue
         if dry_run:
             print(f'  [DRY] ctx {eid} sp={patch["close_spread"]} '
                   f'tot={patch["close_total"]} '
@@ -353,10 +438,12 @@ def patch_context(pairs: list, dry_run: bool = False) -> dict:
                     'select': 'game_id,close_home_ml,close_spread'})
         rows = chk.json() if chk.status_code == 200 else []
         if not rows:
-            out['no_ctx_row'] += 1
-            print(f'  · no ncaab_game_context row for event {eid} -- the '
-                  f'context builder has not created it yet, so there is '
-                  f'nothing to price')
+            # The pre-patch read found a row, so this means it vanished
+            # mid-run. Count it as unconfirmed, not as a missing row -- the
+            # two have different causes and different fixes.
+            out['unconfirmed'] += 1
+            print(f'  ! ctx {eid} row disappeared between the orientation '
+                  f'read and the readback -- write NOT confirmed')
             continue
         if rows[0].get('close_home_ml') != patch['close_home_ml']:
             out['unconfirmed'] += 1
@@ -568,7 +655,18 @@ def run(dry_run: bool = False) -> None:
     ctx = patch_context(ctx_pairs, dry_run=dry_run)
     print(f"{prefix}ncaab_game_context: {ctx['patched']} priced, "
           f"{ctx['no_ctx_row']} with no context row, "
-          f"{ctx['unconfirmed']} unconfirmed")
+          f"{ctx['unconfirmed']} unconfirmed, "
+          f"{ctx.get('transposed', 0)} orientation-transposed, "
+          f"{ctx.get('name_mismatch', 0)} name-mismatch refused")
+    if ctx.get('transposed'):
+        print(f"  ~ {ctx['transposed']} neutral-site game(s) are stored under "
+              f"the opposite home/away convention from the book; prices were "
+              f"mirrored to match the stored row so it stays self-consistent "
+              f"(B252). This is expected, not an error.")
+    if ctx.get('name_mismatch'):
+        print('  ! a name-mismatch means the alias map resolved this event '
+              'to teams the context row does not carry - fix the alias, do '
+              'not widen this guard')
     if ctx['unconfirmed']:
         print('  ! an unconfirmed patch means the write did not stick - '
               'check for a trigger before trusting the slate')

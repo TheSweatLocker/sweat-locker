@@ -159,6 +159,14 @@ SUITES = [
     # loosening to fire more is what produced the losing buckets.
     ('ladder price floor (reject, and survives relaxation)',
      [sys.executable, 'test_ladder_price_floor.py']),
+    # B252: 27 NCAAB games had context and results disagreeing on the home
+    # team, 27 of 27 at a neutral site (19.4% base rate; 0 of 893 true home
+    # games). The defect was never "two sources disagree" -- it was 17 rows
+    # whose prices came from the opposite orientation to their own names,
+    # written by a price patch keyed on game_id alone. This pins the
+    # detector's verdict boundary AND the writer's orientation guard.
+    ('orientation detector + price-writer guard',
+     [sys.executable, 'test_orientation_detector.py']),
 ]
 
 
