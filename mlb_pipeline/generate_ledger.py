@@ -774,6 +774,20 @@ def fetch_picks(game_date: str, sports: list[str]) -> list[dict]:
 # BUILDER FUNCTIONS
 # ═══════════════════════════════════════════════════════════════════════
 
+def _dec(american) -> float | None:
+    """American -> decimal. Even money is 2.00 on this scale, which is the
+    only scale on which "distance to even money" is a continuous quantity:
+    -101 and +101 are the same bet but sit 202 apart in american odds.
+    """
+    try:
+        o = int(american)
+    except (TypeError, ValueError):
+        return None
+    if o == 0:
+        return None
+    return 1.0 + (o / 100.0 if o > 0 else 100.0 / abs(o))
+
+
 def build_chalk_parlay(picks: list[dict], target_odds_range: tuple = (-180, 175),
                         exclude_games: set = None) -> Optional[dict]:
     """Combine 2-3 ML CHALK favorites into a parlay near even money.
@@ -792,10 +806,18 @@ def build_chalk_parlay(picks: list[dict], target_odds_range: tuple = (-180, 175)
     # the trio composes even on nights where ensemble backs the dog side
     # of every game. Ledger's chalk product is about HIT-RATE stacks, not
     # ensemble edge — chalk favorites are inherently high hit-rate.
+    # ══ 2026-11-28 · THE PER-LEG CAP MADE EVEN MONEY UNREACHABLE ══════
+    # Andy's method, in his words: "3 juiced plays that we fairly confident
+    # in that equal even money ... a -300 to -500 ml". The cap here was -300,
+    # and three legs at -300 compound to decimal 1.3333^3 = 2.370, i.e. +137.
+    # So the 3-leg path could NEVER produce an even-money ticket; it produced
+    # plus money by construction and the docstring's "-140 even alright" was
+    # unreachable. Reaching 2.00 on three legs needs about -385 each.
+    # Floor stays -125 so the 2-leg path (which needs ~-241 each) is intact.
     candidates = [p for p in picks
                   if p['market'] == 'ml'
                   and p['original_odds'] is not None
-                  and -300 <= float(p['original_odds']) <= -125
+                  and -500 <= float(p['original_odds']) <= -125
                   and p['tier'] in ('PRIME', 'STRONG', 'LEAN', 'CHALK_ONLY')
                   and p.get('game_id') not in exclude_games]
     # Prefer ensemble-aligned chalks first, then CHALK_ONLY
@@ -830,12 +852,24 @@ def build_chalk_parlay(picks: list[dict], target_odds_range: tuple = (-180, 175)
             odds_list = [p['original_odds'] for p in combo]
             combined = combined_american_odds(odds_list)
             if target_odds_range[0] <= combined <= target_odds_range[1]:
-                # Score: how tight to +100 (even money target)
-                distance = abs(combined - 100)
-                # Bonus for higher-tier legs (STRONG > LEAN > CHALK_ONLY)
+                # ══ 2026-11-28 · "DISTANCE TO EVEN MONEY" WAS MEASURED IN
+                # AMERICAN ODDS, WHICH ARE DISCONTINUOUS ACROSS ZERO ══════
+                # It was abs(combined - 100). On that scale -101 scores 201
+                # and +160 scores 60, so a +160 ticket beat a -101 ticket
+                # every time -- the metric preferred PLUS money while
+                # claiming to target even money, and no minus-money combo
+                # could ever win the sort. -101 and +101 are the same bet.
+                # Decimal is the continuous scale: even money is exactly
+                # 2.00, so -101 -> 0.010 and +160 -> 0.600.
+                _d = _dec(combined)
+                distance = abs(_d - 2.0) * 100.0 if _d else 999.0
+                # Bonus for higher-tier legs (STRONG > LEAN > CHALK_ONLY).
+                # Rescaled with the metric: 5 american points was ~2.5% of a
+                # typical distance, so keep the same relative weight on the
+                # new scale rather than silently making tier dominant.
                 tier_score = sum({'PRIME': 3, 'STRONG': 2, 'LEAN': 1,
                                   'CHALK_ONLY': 0}.get(p['tier'], 0) for p in combo)
-                valid.append((distance - tier_score * 5, combo, combined))
+                valid.append((distance - tier_score * 1.5, combo, combined))
         if valid:
             valid.sort(key=lambda x: x[0])
             _, best_combo, combined = valid[0]

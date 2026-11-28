@@ -130,6 +130,49 @@ chk('the old mismatched read is gone',
 chk('a non-200 chalk read is reported, not silently []',
     'chalk read' in _src, True)
 
+print('6. "distance to even money" must be measured in DECIMAL, not american')
+# It was abs(combined - 100) on american odds, which are discontinuous across
+# zero: -101 scored 201 and +160 scored 60, so a +160 ticket beat a -101
+# ticket every time. The metric claimed to target even money while being
+# unable to ever pick minus money. -101 and +101 are the same bet.
+chk('_dec(+100) == 2.00', round(L._dec(100), 4), 2.0)
+chk('_dec(-101) is just under 2', round(L._dec(-101), 4), 1.9901)
+chk('_dec(+101) is just over 2', round(L._dec(101), 4), 2.01)
+chk('-101 and +101 are ~equidistant from even',
+    abs(abs(L._dec(-101) - 2.0) - abs(L._dec(101) - 2.0)) < 0.002, True)
+chk('_dec(-385) ~ 1.26 (the 3-leg even-money price)',
+    round(L._dec(-385), 3), 1.26)
+chk('_dec(None) is None', L._dec(None), None)
+chk('_dec(0) is None', L._dec(0), None)
+chk('_dec(garbage) is None', L._dec('x'), None)
+_lsrc = open('generate_ledger.py', encoding='utf-8').read()
+chk('the american-odds distance is gone',
+    'distance = abs(combined - 100)' in _lsrc, False)
+chk('distance is computed from _dec',
+    'distance = abs(_d - 2.0) * 100.0' in _lsrc, True)
+
+print()
+print('7. three legs must be able to REACH even money')
+# The per-leg cap was -300. Three legs at -300 compound to 1.3333^3 = 2.370,
+# i.e. +137 -- so the 3-leg path could never produce an even-money ticket and
+# the docstring's "-140 even alright" was unreachable. Andy's method is "a
+# -300 to -500 ml", and 2.00 on three legs needs about -385 each.
+chk('per-leg floor allows -500', '-500 <= float(' in _lsrc, True)
+chk('the -300 cap is gone', '-300 <= float(' in _lsrc, False)
+_three_at_300 = L._dec(-300) ** 3
+# Direction matters and I had it backwards first time: three -300 legs give
+# decimal 2.370 (+137), which OVERSHOOTS 2.00. So the old cap did not stop the
+# ledger reaching even money by being too short -- it forced PLUS money by
+# being too long. The shortest 3-leg ticket the old pool could build was +137.
+chk('3x -300 overshoots even money (forces plus money)',
+    _three_at_300 > 2.0, True)
+chk('and the best it could pay is about +137',
+    round((_three_at_300 - 1) * 100), 137)
+_three_at_385 = L._dec(-385) ** 3
+chk('3x -385 does reach ~2.00', abs(_three_at_385 - 2.0) < 0.02, True)
+# and the 2-leg path, which needs ~-241, is still inside the band
+chk('2x -241 reaches ~2.00', abs(L._dec(-241) ** 2 - 2.0) < 0.03, True)
+
 print()
 if fails:
     print('*** %d CASE(S) FAILED: %s ***' % (len(fails), ', '.join(fails)))

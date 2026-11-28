@@ -196,6 +196,52 @@ LADDER_MIN_GATES        = 3        # 3-of-5, matching the UI copy + docstring
 LADDER_PRICE_FLOOR      = -131     # reject anything SHORTER than this
 
 
+def _implied_from_price(american) -> Optional[float]:
+    """Raw implied win% from a single-side american price (vig included)."""
+    try:
+        o = int(american)
+    except (TypeError, ValueError):
+        return None
+    if o == 0:
+        return None
+    return (100.0 / (o + 100.0)) * 100.0 if o > 0 else (abs(o) / (abs(o) + 100.0)) * 100.0
+
+
+def _win_prob(rung: dict) -> Optional[float]:
+    """model_win_prob, else the price's implied win%.
+
+    ══ 2026-11-28 · A NULL WIN PROB WAS STARVING THE LADDER ═════════════
+    LADDER_RELAXED_WIN_PROB_FLOOR refused anything whose model_win_prob was
+    None, and NO *_game_context table has a model_win_prob column at all --
+    it is computed upstream and is routinely absent on NCAAB, the biggest
+    slate of the week. So on a dry night every NCAAB relaxed candidate was
+    refused for "model win prob None% is below the 45% hard floor", and the
+    ladder sat parked: 1 rung between 11-20 and 11-28, 6 in November against
+    a one-per-day design. The floor meant to stop a +2400 longshot at 5.6%
+    was instead rejecting -250 favourites because a column was empty
+    ([[feedback_a_null_never_reaches_a_gate]],
+    [[feedback_absent_key_makes_a_gate_dead]]).
+
+    The floor's own comment says it is the "is this even a plausible side"
+    bar, not a selection standard -- and the PRICE answers exactly that
+    question without the model. A -250 favourite is 71.4% implied; the +2400
+    longshot the floor was written for is 4.0%. So fall back to implied.
+
+    Raw implied carries the vig, so it overstates by roughly half the hold
+    (~2pp). That is the permissive direction, which is acceptable for a
+    plausibility bar and is noted rather than silently corrected -- a
+    de-vig needs BOTH sides and the rung only stores the side we took.
+    """
+    v = rung.get('model_win_prob')
+    try:
+        f = float(v)
+        if f > 0:
+            return f
+    except (TypeError, ValueError):
+        pass
+    return _implied_from_price(rung.get('odds_american'))
+
+
 def _price_ok(rung: dict) -> bool:
     """True when the rung's price is -131 or longer (incl. no stored price).
 
@@ -1022,9 +1068,31 @@ def scan_and_maybe_qualify(game_date: str, dry_run: bool = False) -> Optional[di
         # Nothing here can empty the board; the RELAXED scan after 2 dry days
         # is untouched.
         0 if c.get('_lineup_confirmed') else 1,
-        -(c.get('gates_passed') or 0),
+        # ══ 2026-11-28 · gates_passed WAS THE SECOND KEY AND IT IS
+        # INVERTED ════════════════════════════════════════════════════════
+        # Measured on the ladder's own 65 graded rungs:
+        #     gates=3   1-4   n=5   20.0%  -67.01%
+        #     gates=4  23-13  n=36  63.9%   +3.51%
+        #     gates=5  10-13  n=23  43.5%  -25.25%
+        # Sorting -(gates_passed) therefore preferred the WORST bucket.
+        # Meanwhile the keys below it are the ones that measure:
+        #     tier   PRIME 25-15 62.5% +1.81%  vs  STRONG 9-16 36.0% -38.47%
+        #     win%   75+%  8-3   72.7% +15.95%
+        # So tier and win probability move ahead of the gate count, and
+        # gates_passed drops to the LAST tiebreak -- it is a count of
+        # heuristics, not an expectation ([[feedback_measure_the_rule_you_are_coding]]).
+        #
+        # NOT BACKTESTED, and it cannot be: ladder_rung stores only the rung
+        # that WON each day's sort, never the candidates it beat, so there is
+        # no way to replay an alternative ordering. This is a reasoned change
+        # -- promote what measures better, demote what measures inverted --
+        # and it needs forward data before anyone claims a number for it.
+        # _lineup_confirmed stays first: 56.8% vs 47.3% on n=32,629 at z~12.5
+        # is the strongest evidence in this file by two orders of magnitude.
         tier_rank.get(c.get('tier'), 9),
+        -(_win_prob(c) or 0.0),
         -_norm_edge(c),
+        -(c.get('gates_passed') or 0),
     ))
     winner = candidates[0]
     edge_raw = winner.get('edge_pp')
@@ -1163,14 +1231,13 @@ def _relaxed_scan(game_date: str, sports: list) -> Optional[dict]:
                 # bar" — 5.6% is not a safety bar, so make it one. This is a
                 # HARD floor, not a gate: no combination of other signals
                 # can buy a leg past it.
-                _wp = rung.get('model_win_prob')
-                try:
-                    _wpf = float(_wp)
-                except (TypeError, ValueError):
-                    _wpf = None
+                _wpf = _win_prob(rung)
+                _src = ('model' if rung.get('model_win_prob') not in (None, '')
+                        else f'implied from {rung.get("odds_american")}')
                 if _wpf is None or _wpf < LADDER_RELAXED_WIN_PROB_FLOOR:
                     print(f'    - relaxed: refused {rung.get("pick_side")!r} '
-                          f'— model win prob {_wp}% is below the '
+                          f'— win prob {_wpf if _wpf is None else f"{_wpf:.1f}"}% '
+                          f'({_src}) is below the '
                           f'{LADDER_RELAXED_WIN_PROB_FLOOR:.0f}% hard floor '
                           f'for a compounding leg')
                     continue
@@ -1187,9 +1254,10 @@ def _relaxed_scan(game_date: str, sports: list) -> Optional[dict]:
         tier_rank = {'PRIME': 0, 'STRONG': 1, 'LEAN': 2}
         candidates.sort(key=lambda c: (
             0 if c.get('_lineup_confirmed') else 1,   # see lineup_state note
-            -(c.get('gates_passed') or 0),
-            tier_rank.get(c.get('tier'), 9),
+            tier_rank.get(c.get('tier'), 9),          # see ranking note above
+            -(_win_prob(c) or 0.0),
             -(c.get('edge_pp') or -999),
+            -(c.get('gates_passed') or 0),            # last tiebreak: inverted
         ))
         return candidates[0]
     finally:
