@@ -556,11 +556,62 @@ def run_sport(sport: str, a) -> int:
         if isinstance(rows, list) and rows:
             by_match[key] += rows
             continue
+        # == 2026-11-28 . BOUND THE UNINDEXED FALLBACK BY DATE ==========
+        # MEASURED via get_io_audit: this shape was the SECOND largest read
+        # in the database -- 285.25 GiB over 1,226 calls, mean 2,503ms, about
+        # 238 MB per call. `matchup` carries no index, so `sport` + `matchup`
+        # walks every row the sport has; the sibling reads above filter
+        # `game_id` and are served by an index. This runs from
+        # pregame_lines.yml every two hours, once per candidate SPELLING per
+        # game, so one game can issue several whole-sport walks.
+        #
+        # AND IT WAS A CORRECTNESS BUG. `matchup` is only 'Away @ Home',
+        # which REPEATS whenever two teams meet again -- a conference rematch,
+        # or the same fixture next season. Unbounded, `order=captured_at.desc`
+        # + `limit=400` silently returns the most recent meeting's quotes,
+        # which for any historical fill is the WRONG GAME's prices. Bounding
+        # on the row's own game_date fixes that and lets the
+        # (sport, captured_at) index cut the scan.
+        #
+        # The window is deliberately wide (10 days before, 2 after): quotes
+        # open well before tip and settle just after, and line_history keeps
+        # 14 days, so for a current slate this excludes nothing that exists.
+        # A row whose game_date will not parse keeps the OLD unbounded query
+        # rather than risking a silently narrowed window.
+        # The lookback is PER SPORT, sized off the measured spread of
+        # (commence_time - captured_at) over 25,000 recent quotes:
+        #
+        #   sport    p99    max        a window must cover the MAX, not the
+        #   NCAAB   1.07   1.11        median, or it silently drops the
+        #   NHL     1.02   1.04        earliest quotes for a game.
+        #   NBA     7.26   7.26
+        #   NFL     9.16   9.18
+        #   NCAAF   6.98  13.90
+        #
+        # One constant cannot serve both: 1 day is right for NCAAB/NHL and
+        # loses most NFL/NCAAF/NBA quotes, while 10 days keeps the scan slow
+        # for the sports that do not need it. Measured on a real NCAAB
+        # matchup, same 92 rows at every width: 10d 6.52s, 2d 1.54s,
+        # 1d 0.39s. Each value below covers that sport's measured MAX with
+        # margin.
+        _LOOKBACK_D = {'NCAAB': 3, 'NHL': 3, 'NBA': 10, 'NFL': 14,
+                       'NCAAF': 16, 'MLB': 14}
+        _cap = None
+        try:
+            _gd = dt.date.fromisoformat(str(c['game_date'])[:10])
+            _back = _LOOKBACK_D.get(str(sport).upper(), 16)
+            _cap = ['gte.%s' % (_gd - dt.timedelta(days=_back)).isoformat(),
+                    'lt.%s' % (_gd + dt.timedelta(days=2)).isoformat()]
+        except (KeyError, TypeError, ValueError):
+            _cap = None
+
         for cand in cands:
-            rows, st = req('GET', 'line_history',
-                           {'select': _sel, 'sport': 'eq.%s' % sport,
-                            'matchup': 'eq.%s' % cand,
-                            'order': 'captured_at.desc', 'limit': '400'})
+            _p = {'select': _sel, 'sport': 'eq.%s' % sport,
+                  'matchup': 'eq.%s' % cand,
+                  'order': 'captured_at.desc', 'limit': '400'}
+            if _cap:
+                _p['captured_at'] = _cap
+            rows, st = req('GET', 'line_history', _p)
             if not isinstance(rows, list):
                 print('  !! line_history read failed for %r (%s)' % (cand, st))
                 continue
