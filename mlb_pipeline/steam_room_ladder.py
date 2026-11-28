@@ -163,6 +163,56 @@ LADDER_RELAXED_WIN_PROB_FLOOR = 45.0
 # 3 is what the docstring says, what the UI tells users, and what the
 # gates can actually deliver.
 LADDER_MIN_GATES        = 3        # 3-of-5, matching the UI copy + docstring
+
+# ══ 2026-11-28 · THE LADDER HAD NO PRICE GATE ════════════════════════════
+# Andy: "Ladder proccess needs work on what qualifies and what should be the
+# played." Decomposing the ladder's own 65 graded rungs by price band:
+#
+#   plus money        0-4   n=4    0.0%  -100.00%
+#   -100..-130        8-13  n=21  38.1%   -29.86%
+#   -131..-170       15-9   n=24  62.5%    +4.83%
+#   -171..-220        7-3   n=10  70.0%    +6.21%
+#   worse than -220   4-2   n=6   66.7%    -6.75%
+#
+# The 25 rungs at -130 or shorter produced -10.27u of the lifetime -8.89u.
+# Everything at -131 or longer is +1.38u. Applied to the same 65 rungs the
+# floor moves the surface from 52.3% / -13.68% to 65.0% / +3.44% (+1.90 SE).
+#
+# This is in-sample on n=65 and the floor was chosen after seeing that table,
+# so it is a forward-test hypothesis, not a proven edge. What makes it more
+# than curve-fitting is that it has a mechanism and prior support: the ladder
+# hits 52.3% while losing 13.68%, the exact shape of
+# [[feedback_the_engine_scores_winners_not_prices]], and the plus-money rungs
+# are 0-4 lifetime ([[feedback_a_tier_cap_is_not_a_gate]] — this is a GATE, it
+# rejects, it does not merely reorder).
+#
+# A REJECT, not a preference, and it applies to the relaxed scan too: the
+# relaxed path exists so the ladder never goes 2-3 days dry, but 2-gate rungs
+# are 0-1 and 3-gate are 1-4 (-67.01%), so loosening to fire more pushes the
+# ladder straight into its worst buckets. A dry day is cheaper than a -110
+# coin flip. Andy chose price-floor-only on 2026-11-28; tier and market
+# eligibility are deliberately unchanged (STRONG is 36.0% / -38.47% on n=25
+# and props carry no edge_pp at all — both measured, both left alone).
+LADDER_PRICE_FLOOR      = -131     # reject anything SHORTER than this
+
+
+def _price_ok(rung: dict) -> bool:
+    """True when the rung's price is -131 or longer (incl. no stored price).
+
+    A missing price is NOT rejected: the 4 NBA rungs that sat with
+    odds_american NULL were a snapshot bug, not a short price, and rejecting
+    on absence would make this gate fire on the wrong thing
+    ([[feedback_a_null_never_reaches_a_gate]]). Those are backfilled by
+    resolve_ladder_results now.
+    """
+    o = rung.get('odds_american')
+    if o is None or o == '':
+        return True
+    try:
+        o = int(o)
+    except (TypeError, ValueError):
+        return True
+    return o <= LADDER_PRICE_FLOOR
 LADDER_AUTO_LOOSEN_DISABLED = True  # 2026-09-02: prevent drift back to bleeding gates
 
 # 2026-08-20: cross-sport edge normalization. Different sports have different
@@ -926,7 +976,14 @@ def scan_and_maybe_qualify(game_date: str, dry_run: bool = False) -> Optional[di
                     row['signal_confluence_support'] = row.get('signal_confluence_net')
         for row in r:
             rung = check_qualifier(row, sport)
-            if rung: candidates.append(rung)
+            if not rung:
+                continue
+            if not _price_ok(rung):
+                print(f'    - price floor: {rung.get("matchup")} · '
+                      f'{rung.get("pick_side")} at {rung.get("odds_american")} '
+                      f'is shorter than {LADDER_PRICE_FLOOR} — refused')
+                continue
+            candidates.append(rung)
     if not candidates:
         # 2026-08-20: skip-day loosening. User: "ladder can skip one day but
         # shouldn't skip more than two." If no qualifier fires AND the last
@@ -1116,6 +1173,9 @@ def _relaxed_scan(game_date: str, sports: list) -> Optional[dict]:
                           f'— model win prob {_wp}% is below the '
                           f'{LADDER_RELAXED_WIN_PROB_FLOOR:.0f}% hard floor '
                           f'for a compounding leg')
+                    continue
+                if not _price_ok(rung):
+                    _rej['price_floor'] = _rej.get('price_floor', 0) + 1
                     continue
                 rung['qualification_notes'] = '[RELAXED · 2+ dry days] ' + (rung.get('qualification_notes') or '')
                 candidates.append(rung)

@@ -153,6 +153,12 @@ SUITES = [
     # happened to read the name it selected, which is why it survived.
     ('ledger ML aliases (read what you select)',
      [sys.executable, 'test_ledger_ml_aliases.py']),
+    # The ladder had no price gate. 25 of 65 rungs at -130 or shorter made
+    # -10.27u of its lifetime -8.89u; plus-money rungs are 0-4. The floor is
+    # a REJECT and it must survive the relaxed 2-dry-day scan, because
+    # loosening to fire more is what produced the losing buckets.
+    ('ladder price floor (reject, and survives relaxation)',
+     [sys.executable, 'test_ladder_price_floor.py']),
 ]
 
 

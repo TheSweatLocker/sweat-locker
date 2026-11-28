@@ -17,7 +17,7 @@ file is the *what next*, and it fits on a screen.
 - **Tiers** are about order, not importance. T1 is what we do next.
 - An item that is **wrong data in front of users** jumps to T1 regardless of
   effort. An item that is **a claim we cannot support** is the same thing.
-- Next free ID: **B242**. (R-series: next free **R201**.) **Derive this from the table, do not trust this number:** it read B198 while B198 and B213 were both already taken, which is how two different items both became B197 on 11-17 (the 9/22 L5 leak, and the engine rework now renumbered **B214**). Verify before claiming an ID: `grep -oE "B[0-9]+" docs/BACKLOG_MASTER.md | sort -t B -k2 -n | tail -1`
+- Next free ID: **B252**. (R-series: next free **R201**.) **Derive this from the table, do not trust this number:** it read B198 while B198 and B213 were both already taken, which is how two different items both became B197 on 11-17 (the 9/22 L5 leak, and the engine rework now renumbered **B214**). Verify before claiming an ID: `grep -oE "B[0-9]+" docs/BACKLOG_MASTER.md | sort -t B -k2 -n | tail -1`
 
 ---
 
@@ -5589,3 +5589,86 @@ with a "no data yet" note and keep exit 1 for a real CLV regression.
   `mlb_game_context` or `mlb_game_results`, plus zero MLB rows in
   `line_history`. Adding a start time unlocks the largest block of splits
   history we hold.
+
+---
+
+## 2026-11-28 — from the overnight log review + the ladder/NHL work
+
+### B243 — OPEN — the `nfl_game_context.result` 42703 burst, caller unknown
+Hundreds of `column nfl_game_context.result does not exist` (interleaved with
+`nba_game_context.result`) between 01:54:06 and 01:56:12, inside the
+`mlb_pipeline` tail. Cleared by reading: `steam_room_ladder` (uses `select=*`
+for this class), `generate_ledger`, `audit_context_column_fill`,
+`audit_pick_signal_exposure`. Next step is bisecting the mlb_pipeline tail
+steps, not more grepping. A 42703 on a read usually means a swallowed 400 and
+a dark surface, so this is worth closing out.
+
+### B244 — OPEN — `lr_shadow_coverage`: the LR gate fails open
+`consistency_watchdog` CRITICAL on both 11-27 and 11-28: NBA ML 6/11 then 1/4,
+NHL 8/15 then 7/13 with no shadow model. *"Games without a shadow silently
+no-op the LR gate."* A gate that fails open on over half of two sports'
+boards, two days running. **Highest-value open item on this list.**
+VERIFY: `python consistency_watchdog.py`
+
+### B245 — OPEN — 5 nightly_cross_sport step failures, uninvestigated
+Run 46070996579 (2026-11-28T03:33): `grade_public_receipts.py` exit 2 after
+16s, `reconcile_stale_side_receipts.py` exit 1 after 90s,
+`receipt_divergence.py` exit 1 after 60s, `audit_read_conviction_coverage.py`
+exit 2 after 31s, `backfill_ncaab_receipt_prices.py` exit 1 after 120s.
+
+### B246 — OPEN (Andy's call) — NHL totals are NOISE, not an anti-signal
+NHL total reads 25-43, n=68, 36.8%, -29.13% (-2.18 SE), negative in BOTH date
+halves (-26.90% / -31.37%). Fading them measures 63.2% / **+13.13%** (+2.18
+SE) and the blind-under control rules out a side bias (blind UNDER 48.0% /
+-8.31% on n=406). **But the mechanism test refuses it:** projected_total MAE
+1.88 vs close_total MAE 1.82, and `corr(model-close, actual-close) = +0.0181`
+on **n=418**. An invertible signal needs that negative; +0.018 is noise.
+Same reasoning as `ncaaf_shadow_total_fade.py` (2026-09-30), where a BETTER
+looking fade (27-12, +12.55u) was shadowed rather than shipped.
+Recommendation: shadow, not ship. Needs a `--sport` flag on
+`ncaaf_shadow_total_fade.py`, which is hardcoded to `ncaaf_game_context`.
+NHL ML is fine and stays live (+1.17%, +2.63 SE, stable across halves).
+Separately: **NHL conviction is non-monotone** — the 50-60 bucket is half the
+sample (n=224) at 47.3% / -12.69%.
+
+### B247 — OPEN — nba_game_context is missing nearly every market column
+138 columns against nfl_game_context's 237: no `close_home_ml`,
+`close_away_ml`, `home_ml_odds`, `away_ml_odds`, `current_total`,
+`kickoff_utc`, `open_home_ml`. And something sends HOCKEY names at it —
+`close_puckline_home`, `close_puckline_home_price`,
+`close_puckline_away_price` all 42703'd against nba_game_context at
+01:59:58. A sport dispatch is falling through to the NHL branch.
+
+### B248 — OPEN (needs Andy) — prop_jerry wrote 2,592 NO_ACTION of 2,600
+On 2026-11-27: 2,600 prop receipts, **2,592 `NO_ACTION`**, and 311 of them
+carry a LEAN tier. Eight real plays, all NFL, 1-7. NBA (1,744 receipts) and
+NHL (822) published nothing at all. A LEAN-tier pick resolving NO_ACTION is
+either the gate working correctly or a dead publish path, and those are
+indistinguishable from the outside. One question settles it.
+
+### B249 — OPEN — the ladder ranks on a key that is uninformative or inverted
+`candidates.sort` uses `-(gates_passed)` as its second key. Measured on the
+ladder's own 65 graded rungs: gates=4 is 23-13 (63.9%, +3.51%) and gates=5 is
+10-13 (**43.5%, -25.25%**). Sorting DESC therefore prefers the worse bucket.
+Also open on the same decomposition, both left alone by Andy's 11-28
+price-floor-only call: **STRONG is 9-16 (36.0%, -38.47%)** against PRIME's
+62.5%, and **44 of 65 rungs are props with `edge_pp` and `model_win_prob`
+both NULL** — the edge and calibration gates do not apply to two thirds of
+the ladder, and those rungs go 50.0% / -16.87%.
+
+### B250 — DONE 2026-11-28 — the ladder had no price gate
+25 of 65 rungs at -130 or shorter produced -10.27u of the lifetime -8.89u;
+plus-money rungs are 0-4. `LADDER_PRICE_FLOOR = -131`, a REJECT, applied in
+the standard scan AND the relaxed 2-dry-day scan. A missing price is allowed
+(the 4 NULL-odds NBA rungs were a snapshot bug, not a short price). In-sample
+the floor moves the surface 52.3%/-13.68% -> 65.0%/+3.44% on n=40; it ships on
+mechanism, not on that number. Guard: `test_ladder_price_floor.py`.
+**Corollary worth keeping:** loosening to hit the one-per-day design target is
+what produces the losing buckets (2-gate 0-1, 3-gate 1-4 at -67.01%), so the
+target itself is the defect. A dry day is cheaper than a -110 coin flip.
+
+### B251 — DONE 2026-11-28 — the ledger was blind to NFL and NCAAF
+`generate_ledger` selected `close_home_ml` and read `home_ml_close`. Measured:
+0 of 1 NFL and 0 of 13 NCAAF chalk candidates on the 11-27 board; 1 and 13
+after. Fixed with `_ML_ALIASES` + `_first_ml`. Guard:
+`test_ledger_ml_aliases.py`. SHA `41688f85`.
