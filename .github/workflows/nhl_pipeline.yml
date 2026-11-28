@@ -915,6 +915,43 @@ jobs:
           cd mlb_pipeline
           python stamp_conviction_rank.py --sport NHL --days 5
 
+      # == 2026-11-28 . THE LR GATE WAS DARK ON NHL AND NOBODY COULD TELL ==
+      # Every NHL LR feature is a CLOSING PRICE (close_puckline,
+      # close_total, close_home_ml, close_away_ml). nhl_game_context.py runs
+      # apply_all_defensive_gates on the IN-FLIGHT row, before prices land,
+      # so n_imputed == len(features), `_is_blind` correctly returns True,
+      # `_lr_predict_ml` returns None -- and that exit of the override
+      # records NOTHING. The POTD gate reads
+      # primary_play._lr_ml_shadow; with the key absent it computes
+      # p_support = None and admits the candidate UNCHECKED, in silence.
+      #
+      # Measured 2026-11-28 since 11-01: NHL carried an ML shadow on 95 of
+      # 114 `ml` picks, 1 of 88 `total` picks and 0 of 26 `rl` picks; NBA
+      # `rl` ran 38 of 150. NFL and NCAAF sat near 100% only because NFL
+      # also carries home_rest/away_rest/div_game and so can never be fully
+      # blind. 5 of 28 POTDs since 11-01 were admitted with no shadow.
+      #
+      # This pass reads rows back AFTER prices land, so it is the only place
+      # the shadow can be computed. SHADOW-ONLY DELIBERATELY: the pass also
+      # writes tier DEMOTIONS, and it has never run for NHL, so its first
+      # unrestricted --apply would demote ~8 picks mid-slate as a side
+      # effect of a plumbing fix. Recording the model's opinion changes no
+      # tier, side or label; demoting is a separate decision and needs its
+      # own before/after, exactly as NBA got on 11-18. Drop --shadow-only to
+      # promote this to the full pass NFL/NCAAF/NBA run.
+      - name: Record the LR shadow on stored picks (NHL)
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+            --label "apply_pick_gates_post_pass.py (NHL, shadow-only)" \
+            python apply_pick_gates_post_pass.py --sport NHL --apply \
+              --shadow-only
+
       - name: Refresh NHL signal_registry from graded games
         continue-on-error: true
         env:

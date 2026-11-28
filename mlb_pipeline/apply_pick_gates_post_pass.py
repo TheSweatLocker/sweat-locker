@@ -81,6 +81,10 @@ START_COLS = ('kickoff_utc', 'game_time_utc', 'start_time_utc', 'commence_time')
 _RANK = {'PRIME': 0, 'STRONG': 1, 'LEAN': 2, 'COVERAGE': 3, 'PASS': 4,
          'SKIP': 4, 'NONE': 5}
 
+# The model's OPINION, as distinct from the pick. Persisted even when
+# this pass refuses to change the pick -- see the note at the exits.
+SHADOW_KEYS = ('_lr_ml_shadow', '_lr_total_shadow')
+
 
 def paged(tbl: str, params: dict) -> list:
     out, off = [], 0
@@ -119,6 +123,16 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--sport', help='limit to one sport')
     ap.add_argument('--apply', action='store_true')
+    # 2026-11-28 . The two halves of this pass have different blast
+    # radii. Recording an LR shadow changes no tier, side or label and
+    # is safe on a live slate; writing the DEMOTIONS changes published
+    # picks. The pass had never run for NHL at all, so its first
+    # --apply would have demoted 8 picks mid-slate as a side effect of
+    # a plumbing fix. Those are separate decisions and now take
+    # separate flags.
+    ap.add_argument('--shadow-only', action='store_true',
+                    help='write ONLY the LR shadow evidence; make no '
+                         'tier/side/label change')
     ap.add_argument('--limit', type=int, default=80,
                     help='how many changes to print (default 80)')
     args = ap.parse_args()
@@ -138,6 +152,7 @@ def main() -> int:
         if not rows:
             continue
         changed, skipped_started, nopick, same = [], 0, 0, 0
+        shadow_only = []
         refused_promo = 0
         sub_fixed = 0
         for ctx in rows:
@@ -148,6 +163,18 @@ def main() -> int:
             if _started(ctx, now):
                 skipped_started += 1
                 continue
+            # 2026-11-28 . SNAPSHOT BEFORE THE MUTATION. The gate chain
+            # MUTATES pp in place on several paths -- the LR abstain and
+            # coin-flip-overruled branches do `old_pp = pp` and then
+            # `old_pp['_lr_ml_shadow'] = pred`, so pp and the returned
+            # new are the SAME object. Testing `pp.get(k) is None` after
+            # the call therefore compares the dict with itself and finds
+            # nothing new, while `before == after` is trivially true --
+            # so the row counted as unchanged and the freshly computed
+            # shadow was dropped. Caught on 3 live rows that had a
+            # perfectly good prediction
+            # ([[feedback_snapshot_before_the_mutation]]).
+            _had_shadow = {k: pp.get(k) is not None for k in SHADOW_KEYS}
             try:
                 new = apply_all_defensive_gates(pp, ctx, sport=sport)
                 # 2026-10-03 · the edge check runs AFTER the gates in every
@@ -262,8 +289,47 @@ def main() -> int:
                     }
                     sub_fixed += 1
 
+            # == 2026-11-28 . REFUSING THE ACTION MUST NOT DISCARD THE
+            #                EVIDENCE =======================================
+            # The LR shadow is the model's OPINION, not a pick change, and
+            # this pass dropped it on BOTH of its exits. A row whose only
+            # difference was a freshly computed `_lr_ml_shadow` compared
+            # equal on (type, side, label, tier) and hit `continue` as
+            # "unchanged"; a row whose shadow also raised the tier was
+            # refused as a promotion. So the shadow was recomputed every
+            # cycle and thrown away every cycle.
+            #
+            # That is what turned the POTD's own LR gate off. The gate reads
+            # primary_play._lr_ml_shadow; with the key absent it computes
+            # p_support = None and admits the candidate UNCHECKED, in
+            # silence ([[feedback_a_null_never_reaches_a_gate]]). Measured
+            # 2026-11-28: 5 of 28 POTDs since 11-01 were admitted that way.
+            #
+            # WHY the key is absent at build time and computable here: every
+            # NBA and NHL LR feature is a CLOSING PRICE -- NBA (close_spread,
+            # close_total, close_home_ml, close_away_ml), NHL
+            # (close_puckline, close_total, close_home_ml, close_away_ml).
+            # The context builder runs the gates on the in-flight row BEFORE
+            # prices land, so n_imputed == len(features), `_is_blind`
+            # correctly returns True and `_lr_predict_ml` returns None -- and
+            # that exit records nothing. NFL also carries
+            # home_rest/away_rest/div_game and so can never be fully blind,
+            # which is exactly why NFL and NCAAF sat at ~100% coverage while
+            # NBA `rl` ran 26.6% and NHL totals 1.6%. This pass reads rows
+            # back AFTER prices land, so it is the only place the shadow can
+            # be computed at all.
+            #
+            # The shadow is therefore persisted ON ITS OWN, with NO tier,
+            # side, label, sub or conviction change. It needs no pick-lock
+            # dance either: enforce_pick_lock() compares LABELS and this
+            # write does not touch one.
+            _shadow_add = {k: new.get(k) for k in SHADOW_KEYS
+                           if new.get(k) is not None and not _had_shadow[k]}
+
             if before == after and new.get('sub') == pp.get('sub'):
                 same += 1
+                if _shadow_add:
+                    shadow_only.append((ctx, pp, _shadow_add))
                 continue
             # 2026-10-02 · DEMOTIONS AND REROUTES ONLY.
             # apply_all_defensive_gates includes the LR override, which can
@@ -277,6 +343,10 @@ def main() -> int:
                 if _RANK.get(str(after[3]).upper(), 9) < \
                         _RANK.get(str(before[3]).upper(), 9):
                     refused_promo += 1
+                    # The promotion is still refused; only the evidence
+                    # for it is kept, so the POTD gate can judge.
+                    if _shadow_add:
+                        shadow_only.append((ctx, pp, _shadow_add))
                     continue
             changed.append((ctx, pp, new, before, after))
 
@@ -306,7 +376,10 @@ def main() -> int:
         grand['changed'] += len(changed)
         grand['started'] += skipped_started
 
-        if args.apply and changed:
+        if args.apply and changed and args.shadow_only:
+            print(f'   [shadow-only] {len(changed)} pick change(s) '
+                  f'NOT written — drop --shadow-only to apply them')
+        if args.apply and changed and not args.shadow_only:
             ok = blocked = 0
             for ctx, pp, new, b, a in changed:
                 gid = str(ctx['game_id'])
@@ -357,9 +430,65 @@ def main() -> int:
             grand['patched'] += ok
             grand['blocked'] += blocked
 
+        # ---- shadow-only rows: evidence, no pick change ----------------
+        if shadow_only:
+            print(f'   LR shadow computable here but absent from the stored '
+                  f'row on {len(shadow_only)} pick(s) - recording the '
+                  f'opinion, changing no pick:')
+            for ctx, pp, add in shadow_only[:args.limit]:
+                _ps = []
+                for k, v in add.items():
+                    v = v or {}
+                    _nm = k.replace('_lr_', '').replace('_shadow', '')
+                    _ps.append(f'{_nm}='
+                               f'{v.get("p_home_win", v.get("p_over"))}'
+                               f'/{v.get("suggested_side")}')
+                print(f"     + {str(ctx.get('away_team'))[:13]:13s}@"
+                      f"{str(ctx.get('home_team'))[:13]:13s} "
+                      f"{pp.get('type')}/{pp.get('side')} "
+                      f"{str(pp.get('tier')):9s} " + ' '.join(_ps))
+            if len(shadow_only) > args.limit:
+                print(f'     ... and {len(shadow_only) - args.limit} more')
+        grand['shadow_rows'] += len(shadow_only)
+        if args.apply and shadow_only:
+            sok = sbad = 0
+            for ctx, pp, add in shadow_only:
+                gid = str(ctx['game_id'])
+                q = urllib.parse.quote(gid, safe='')
+                merged = dict(pp)
+                merged.update(add)
+                requests.patch(f'{SB}/rest/v1/{tbl}?game_id=eq.{q}',
+                               headers=WH, json={'primary_play': merged},
+                               timeout=40)
+                # Read back: a 204 means "statement ran", not "value
+                # changed" -- the same trap the pick write above documents.
+                rb = requests.get(f'{SB}/rest/v1/{tbl}', headers=RH,
+                                  timeout=40,
+                                  params={'select': 'primary_play',
+                                          'game_id': f'eq.{gid}'})
+                got = (rb.json() or [{}])[0].get('primary_play') or {} \
+                    if rb.status_code == 200 else {}
+                if isinstance(got, str):
+                    try:
+                        got = json.loads(got)
+                    except Exception:
+                        got = {}
+                if all(got.get(k) is not None for k in add):
+                    sok += 1
+                else:
+                    sbad += 1
+                    if sbad <= 3:
+                        print(f'  ! {gid}: shadow write did NOT stick')
+            print(f'   shadow recorded {sok}/{len(shadow_only)}'
+                  + (f'  x DISCARDED {sbad}' if sbad else ''))
+            grand['shadow_written'] += sok
+
     print(f'\n{"=" * 56}')
     print(f'changed {grand["changed"]} · patched {grand["patched"]} · '
           f'BLOCKED {grand["blocked"]} · skipped started {grand["started"]}')
+    print(f'LR shadow recorded on {grand["shadow_written"]} of '
+          f'{grand["shadow_rows"]} pick(s) that carried none '
+          f'(no tier/side/label change on any of them)')
     if not args.apply:
         print('[dry] nothing written — pass --apply')
     return 0

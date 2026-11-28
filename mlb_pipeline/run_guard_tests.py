@@ -167,6 +167,11 @@ SUITES = [
     # detector's verdict boundary AND the writer's orientation guard.
     ('orientation detector + price-writer guard',
      [sys.executable, 'test_orientation_detector.py']),
+    # 2026-11-28 · B244. The post-pass computed the LR shadow every cycle
+    # and discarded it on both of its exits, which left the POTD's own LR
+    # gate reading an absent key and admitting candidates UNCHECKED.
+    ('LR shadow persisted by the post-pass',
+     [sys.executable, 'test_lr_shadow_persisted.py']),
 ]
 
 

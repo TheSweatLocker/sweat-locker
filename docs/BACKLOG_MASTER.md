@@ -5603,12 +5603,18 @@ for this class), `generate_ledger`, `audit_context_column_fill`,
 steps, not more grepping. A 42703 on a read usually means a swallowed 400 and
 a dark surface, so this is worth closing out.
 
-### B244 — OPEN — `lr_shadow_coverage`: the LR gate fails open
+### B244 — SUPERSEDED 2026-11-28 — see the FIXED entry below, do not work this one
 `consistency_watchdog` CRITICAL on both 11-27 and 11-28: NBA ML 6/11 then 1/4,
 NHL 8/15 then 7/13 with no shadow model. *"Games without a shadow silently
 no-op the LR gate."* A gate that fails open on over half of two sports'
-boards, two days running. **Highest-value open item on this list.**
-VERIFY: `python consistency_watchdog.py`
+boards, two days running.
+This statement of the problem is accurate but the cause guessed here was
+wrong — it is not a missing model, it is that **the shadow was computed every
+cycle and discarded every cycle**. Root cause, fix and what was deliberately
+left are in **B244 — FIXED 2026-11-28** further down this file. Kept rather
+than deleted so the original framing stays auditable
+(`feedback_a_stub_can_outlive_its_blocker`).
+VERIFY: `python consistency_watchdog.py --dry-run --check lr_shadow_coverage`
 
 ### B245 — OPEN — 5 nightly_cross_sport step failures, uninvestigated
 Run 46070996579 (2026-11-28T03:33): `grade_public_receipts.py` exit 2 after
@@ -5672,6 +5678,42 @@ target itself is the defect. A dry day is cheaper than a -110 coin flip.
 0 of 1 NFL and 0 of 13 NCAAF chalk candidates on the 11-27 board; 1 and 13
 after. Fixed with `_ML_ALIASES` + `_first_ml`. Guard:
 `test_ledger_ml_aliases.py`. SHA `41688f85`.
+
+### B244 — FIXED 2026-11-28 — the LR shadow was computed every cycle and discarded every cycle
+Root cause measured: **every NBA and NHL LR feature is a closing price**
+(NBA `close_spread/close_total/close_home_ml/close_away_ml`, NHL
+`close_puckline/...`). The context builder runs the gates on the
+**in-flight** row before prices land, so `n_imputed == len(features)`,
+`_is_blind` correctly returns True and `_lr_predict_ml` returns None — and
+**that exit records nothing**. NFL also carries
+`home_rest/away_rest/div_game` and can never be fully blind, which is the
+measured reason NFL (152/156) and NCAAF (277/277) looked healthy while
+**NBA rl ran 38/150 (26.6%), NHL totals 1/88, NHL rl 0/26**.
+`apply_pick_gates_post_pass.py` is the only place the shadow is computable
+(it reads rows back after prices land) and it dropped it on **both** exits:
+`before == after` counted as "unchanged", and a tier-raising shadow was
+refused as a promotion. Downstream `jerry_anchor_potd` reads the absent key,
+computes `p_support = None` and admits the candidate **UNCHECKED** —
+**5 of 28 POTDs since 11-01** (2-3; **n=5 is exposure, not harm**).
+FIXED: the shadow is persisted on its own, merged onto the stored pick so no
+tier/side/label/conviction can change; read-back verified; `--shadow-only`
+separates the evidence half from the demotion half; NHL gets its own step
+(NBA/NFL/NCAAF already run the full pass).
+A BUG IN THE FIX, caught by measuring: the first version tested
+`pp.get(k) is None` AFTER the gate call, but the chain **mutates pp in
+place** on the abstain paths, so it compared the dict with itself and missed
+3 of 9 live rows. Snapshot before the call; pinned by the guard.
+RESULT: `lr_shadow_coverage: clean`, watchdog exit **2 -> 1**, so the
+`daily_card` step that was red on all 8 runs today goes green
+(`--detector` records exit 1 as a finding and leaves the run green).
+STILL OPEN, deliberately: NHL's demotion half (8 picks would move — a
+pick-behaviour call, like NBA got on 11-18); the check's denominator still
+demands an ML shadow on **total** picks in two sports with no total model;
+and the POTD gate still FAILS OPEN on an absent shadow (n=5 is no basis to
+make it refuse).
+VERIFY: `python test_lr_shadow_persisted.py` ; `python
+consistency_watchdog.py --dry-run --check lr_shadow_coverage` ; `python
+apply_pick_gates_post_pass.py --sport NHL`
 
 ### B252 — OPEN — context and results disagree on HOME/AWAY on 27 NCAAB games
 `ncaab_game_context` and `ncaab_game_results` swap home_team/away_team on 27 of
