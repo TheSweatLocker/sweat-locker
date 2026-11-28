@@ -145,6 +145,14 @@ SUITES = [
     # --dry-run writes nothing. Offline; stubs requests.
     ('ladder prop resolution (every sport, and loud when stuck)',
      [sys.executable, 'test_ladder_prop_resolution.py']),
+    # A read must name the columns its SELECT asked for. generate_ledger's
+    # NFL/NCAAF branch selected close_home_ml and read home_ml_close, so
+    # row.get returned None and every NFL/NCAAF game hit `continue`: 0 of 13
+    # NCAAF and 0 of 1 NFL chalk candidates on the 2026-11-27 board, with no
+    # error raised. NBA/NHL/NCAAB were unaffected because their branch
+    # happened to read the name it selected, which is why it survived.
+    ('ledger ML aliases (read what you select)',
+     [sys.executable, 'test_ledger_ml_aliases.py']),
 ]
 
 

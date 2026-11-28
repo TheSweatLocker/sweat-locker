@@ -71,6 +71,35 @@ SB = os.environ['SUPABASE_URL']; KEY = os.environ['SUPABASE_KEY']
 H_READ  = {'apikey': KEY, 'Authorization': f'Bearer {KEY}'}
 H_WRITE = {**H_READ, 'Content-Type': 'application/json', 'Prefer': 'return=minimal'}
 
+#: Per-sport ML column aliases, in preference order, for the chalk-stack read.
+#: Every name is verified present on that sport's *_game_context table (live,
+#: 2026-11-28), so the select cannot 42703 and the read cannot miss a column
+#: it asked for. Add a sport here rather than branching on sport inline.
+_ML_ALIASES = {
+    'MLB':   (('home_ml_close', 'home_ml_odds'),
+              ('away_ml_close', 'away_ml_odds')),
+    # nfl_game_context has close_home_ml, home_ml_close AND home_ml_odds, but
+    # NOT away_ml_close -- so the two sides do not mirror each other.
+    'NFL':   (('close_home_ml', 'home_ml_close', 'home_ml_odds'),
+              ('close_away_ml', 'away_ml_odds')),
+    'NCAAF': (('close_home_ml',), ('close_away_ml',)),
+    'NCAAB': (('home_ml_close', 'close_home_ml'),
+              ('away_ml_close', 'close_away_ml')),
+    'NBA':   (('home_ml_close',), ('away_ml_close',)),
+    'NHL':   (('home_ml_close', 'close_home_ml'),
+              ('away_ml_close', 'close_away_ml')),
+}
+
+
+def _first_ml(row: dict, aliases):
+    """First non-null alias. Reads only names the select asked for."""
+    for c in aliases:
+        v = row.get(c)
+        if v is not None:
+            return v
+    return None
+
+
 # Sport → game_context table
 # 2026-09-03: added NBA + NHL for Steam Room expansion. UFC uses jerry_reads
 # not a context table so it's handled separately in build_ufc_parlay below.
@@ -244,13 +273,31 @@ def fetch_chalk_candidates(game_date: str, sports: list[str]) -> list[dict]:
     for sport in sports:
         table = CTX_TABLE.get(sport)
         if not table: continue
-        # 2026-09-08 sport-specific ML col SELECT to avoid 42703 on
-        # NHL/NBA/NCAAB (which don't have close_* or home_ml_odds cols)
-        # and NFL/NCAAF (which don't have home_ml_close).
-        if sport in ('NFL', 'NCAAF'):
-            ml_cols = 'close_home_ml,close_away_ml'
-        else:
-            ml_cols = 'home_ml_close,away_ml_close'
+        # 2026-09-08 sport-specific ML col SELECT to avoid 42703.
+        # 2026-11-28 THE SELECT AND THE READ NAMED DIFFERENT COLUMNS.
+        # The NFL/NCAAF branch selected `close_home_ml,close_away_ml` and the
+        # loop below read `home_ml_close` then fell back to `home_ml_odds` --
+        # neither of which was in that select. `row.get` on an unselected
+        # column is None, so `if hml is None: continue` fired on EVERY NFL and
+        # NCAAF row and the ledger could never produce a chalk candidate for
+        # either sport. The 2026-08-22 "fall back to live ml_odds" fix was dead
+        # for the same reason on all six sports: home_ml_odds was never
+        # selected ([[feedback_a_gate_reading_an_unselected_column_always_passes]],
+        # [[feedback_fallback_select_must_degrade_per_column]]).
+        #
+        # Aliases verified against the LIVE schema 2026-11-28 -- every name
+        # below exists on that sport's context table, so none of these can
+        # 42703, and `_first_ml` reads through the same list it selected:
+        #   mlb    home_ml_close away_ml_close home_ml_odds away_ml_odds
+        #   nfl    close_home_ml close_away_ml home_ml_close home_ml_odds
+        #          away_ml_odds        (NOTE: away_ml_close is ABSENT)
+        #   ncaaf  close_home_ml close_away_ml            (no *_ml_odds)
+        #   ncaab  home_ml_close away_ml_close close_home_ml close_away_ml
+        #   nba    home_ml_close away_ml_close            (nothing else)
+        #   nhl    home_ml_close away_ml_close close_home_ml close_away_ml
+        home_aliases, away_aliases = _ML_ALIASES.get(
+            sport, (('home_ml_close',), ('away_ml_close',)))
+        ml_cols = ','.join(home_aliases + away_aliases)
         try:
             r = requests.get(
                 f'{SB}/rest/v1/{table}',
@@ -258,16 +305,23 @@ def fetch_chalk_candidates(game_date: str, sports: list[str]) -> list[dict]:
                 params={'game_date': f'eq.{game_date}',
                         'select': f'game_id,home_team,away_team,{ml_cols},primary_play'},
                 timeout=15)
-            rows = r.json() if r.status_code == 200 else []
-        except Exception:
+            if r.status_code != 200:
+                # A 400 here is a schema drift, not an empty slate. Returning
+                # [] made the sport silently contribute no candidates.
+                print(f'  ! {sport} {table} chalk read {r.status_code} '
+                      f'- {(r.text or "")[:140]}')
+                continue
+            rows = r.json()
+        except Exception as e:                                 # noqa: BLE001
+            print(f'  ! {sport} {table} chalk read raised: {e}')
             continue
         for row in rows:
             # 2026-08-22: fall back to live ml_odds when close hasn't
             # snapshotted yet (close only populates at game start; pre-game
             # ledger generation was silently returning 0 chalk candidates
             # because every row had ml_close=None).
-            hml = row.get('home_ml_close') if row.get('home_ml_close') is not None else row.get('home_ml_odds')
-            aml = row.get('away_ml_close') if row.get('away_ml_close') is not None else row.get('away_ml_odds')
+            hml = _first_ml(row, home_aliases)
+            aml = _first_ml(row, away_aliases)
             if hml is None or aml is None: continue
             try: hml_i = int(hml); aml_i = int(aml)
             except (TypeError, ValueError): continue
