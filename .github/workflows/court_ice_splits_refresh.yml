@@ -58,6 +58,18 @@ on:
     #
     # No `github.event.schedule` comparison anywhere in this file, so adding
     # or moving a cron needs nothing rewritten in lockstep.
+    #
+    # 2026-11-29 — NCAAB ADDED, and that is why the three earlier firings
+    # exist. College basketball tips from NOON ET on a Saturday (earliest
+    # today 17:00 UTC), so a 4:24pm ET floor caught none of its early slate:
+    # NCAAB money flow was refreshed ONCE A DAY by ncaab_pipeline and was
+    # NULL on all 45 games at 10:54am ET. NBA/NHL lose nothing by running
+    # earlier — the source returns no_data for a slate it has not published,
+    # every scrape step is advisory, and the assertion below is self-scoping
+    # so it does not judge a sport before its first game is near.
+    - cron: '24 15 * * *'   # 10:24am ET — NCAAB early slate
+    - cron: '24 17 * * *'   # 12:24pm ET — NCAAB noon tips
+    - cron: '24 19 * * *'   #  2:24pm ET — NCAAB afternoon
     - cron: '24 21 * * *'
     - cron: '24 23 * * *'
     - cron: '24 1 * * *'
@@ -102,12 +114,24 @@ jobs:
           cd mlb_pipeline
           python pull_scoresandodds.py --sport NHL
 
+      # NCAAB is the HIGHEST-VOLUME splits sport we carry (45,120 v2 rows) and
+      # it was the only one with no intraday refresh. 2026-11-29: this scrape
+      # run by hand returned 164 rows on a slate that held zero.
+      - name: ScoresAndOdds — scrape NCAAB splits
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          python pull_scoresandodds.py --sport NCAAB
+
       # ─── AGGREGATE ─────────────────────────────────────────────────────
       # Writes splits_summary onto *_game_context from every source that has
       # landed (so + fr + cz + oc where present). Note cz covers neither
       # sport and oc has written ZERO NBA rows in the last week, so NBA money
       # flow is so + fr today — which is why the scrape above is not optional.
-      - name: Splits v2 aggregator (NBA + NHL)
+      - name: Splits v2 aggregator (NBA + NHL + NCAAB)
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -116,6 +140,7 @@ jobs:
           cd mlb_pipeline
           python splits_v2_pipeline.py --sport NBA
           python splits_v2_pipeline.py --sport NHL
+          python splits_v2_pipeline.py --sport NCAAB
 
       # ─── ALIGN ─────────────────────────────────────────────────────────
       # Writes oddscrowd_snapshot (the column MoneyFlow in the app prefers,
@@ -196,8 +221,19 @@ jobs:
           today = now.astimezone(ZoneInfo('America/New_York')).date().isoformat()
           GRACE = dt.timedelta(minutes=90)
 
+          # Each sport names its start column DIFFERENTLY and this was read
+          # off the live table, not guessed — naming a column PostgREST does
+          # not know turns the read into a 400 that looks like an empty slate
+          # (feedback_a_stub_can_outlive_its_blocker: NCAAB already lost a
+          # started-game filter to exactly that).
+          #
+          # ⚠ ncaab_game_context.game_time_et stores UTC despite its name:
+          # today's noon tip is '2026-11-29T17:00:00+00:00'. Treating it as
+          # ET would put every start 5 hours early and make `due` fire before
+          # the feed publishes.
           SPORTS = (('NBA', 'nba_game_context', 'commence_time_utc'),
-                    ('NHL', 'nhl_game_context', 'commence_time'))
+                    ('NHL', 'nhl_game_context', 'commence_time'),
+                    ('NCAAB', 'ncaab_game_context', 'game_time_et'))
           failures = []
           print(f'== money flow assertion · ET {today} · now {now:%H:%M} UTC ==')
 

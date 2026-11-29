@@ -124,6 +124,75 @@ def normalize_from_public_splits_archive(sport: str, game_date: str) -> list[dic
     return rows
 
 
+_NCAAB_CANON_CACHE: dict = {}
+
+
+def _ncaab_canon(name):
+    """Canonical NCAAB team name via ncaab_team_aliases, or None.
+
+    None means "not in the table" — the caller skips that pair and never
+    substitutes a close match. That is ncaab_team_resolver's documented
+    contract and the reason this is a lookup, not fuzzy matching: a wrong
+    school is a split on the wrong fixture.
+    """
+    if name in _NCAAB_CANON_CACHE:
+        return _NCAAB_CANON_CACHE[name]
+    try:
+        from ncaab_team_resolver import resolve as _r
+        v = _r(name)
+    except Exception as e:
+        # Loud, not silent: without the table every NCAAB pair falls back to
+        # exact string match, which measured 3 of 11 on 2026-11-29.
+        print(f'  ! ncaab_team_resolver unavailable ({e}) — NCAAB splits fall '
+              f'back to EXACT name match (measured 3 of 11 pairs on 2026-11-29)')
+        v = None
+    _NCAAB_CANON_CACHE[name] = v
+    return v
+
+
+class _ResolvingIndex(dict):
+    """{(away, home): value} that retries a miss through a canonicalizer.
+
+    ══ WHY ══════════════════════════════════════════════════════════════
+    The four splits feeds and ncaab_game_context disagree on one token:
+    the feeds write 'Grambling State', ctx writes 'Grambling St.'. Every
+    other sport got an alias layer (NFL 2026-09-09 from nfl_team_aliases,
+    NCAAF 2026-09-10 from a hardcoded dict) and NCAAB never did, so its
+    lookup was exact-string only.
+
+    MEASURED 2026-11-29 on fadereport's NCAAB pairs for that day:
+        exact-tuple match      3 of 11
+        ncaab_team_resolver   11 of 11
+
+    The 365-row alias table and its resolver already existed — nothing
+    needed building, it needed calling. splits_summary was NULL on all 45
+    NCAAB games that morning.
+
+    Forward keys always win: `_cidx` is built in insertion order with
+    setdefault, and `out` in _game_id_lookup lists forward pairs before
+    reversed ones, so a reversed pair can never shadow a forward one.
+    """
+
+    def __init__(self, pairs, canon):
+        super().__init__(pairs)
+        self._canon = canon
+        self._cidx: dict = {}
+        for (a, h), v in self.items():
+            ca, ch = canon(a), canon(h)
+            if ca and ch:
+                self._cidx.setdefault((ca, ch), v)
+
+    def get(self, key, default=None):
+        hit = super().get(key)
+        if hit is not None:
+            return hit
+        if isinstance(key, tuple) and len(key) == 2:
+            ca, ch = self._canon(key[0]), self._canon(key[1])
+            if ca and ch:
+                return self._cidx.get((ca, ch), default)
+        return default
+
+
 def _game_id_lookup_fwd(sport: str, game_date: str) -> dict:
     """Return {(away_team, home_team): game_id} for a sport's game_context
     in a 10-day horizon starting at game_date.
@@ -147,14 +216,31 @@ def _game_id_lookup_fwd(sport: str, game_date: str) -> dict:
     except ValueError:
         start = _dt.now().date()
     end = (start + _td(days=10)).isoformat()
-    r = requests.get(f"{SB}/rest/v1/{tbl}",
-                     headers=H_READ,
-                     params={"and": f"(game_date.gte.{start.isoformat()},game_date.lte.{end})",
-                             "select": "game_id,home_team,away_team", "limit": 200},
-                     timeout=15)
-    if r.status_code != 200: return {}
+    # 2026-11-29: limit=200 TRUNCATED this read. The horizon is 10 days and
+    # NCAAB plays 45-80 games a day, so the cap cut the index to roughly the
+    # first three days and every later game silently lost its lookup. Paged
+    # on game_id (unique per ctx row) rather than a bare offset, so the walk
+    # cannot repeat or skip a row (feedback_offset_paging_on_a_nonunique_key).
+    rows = []
+    for _off in range(0, 6000, 1000):
+        r = requests.get(f"{SB}/rest/v1/{tbl}",
+                         headers=H_READ,
+                         params={"and": f"(game_date.gte.{start.isoformat()},game_date.lte.{end})",
+                                 "select": "game_id,home_team,away_team",
+                                 "order": "game_id.asc",
+                                 "limit": 1000, "offset": _off},
+                         timeout=30)
+        if r.status_code != 200:
+            print(f'  ! {tbl} horizon read HTTP {r.status_code}: {r.text[:160]}')
+            break
+        chunk = r.json() or []
+        if not isinstance(chunk, list):
+            break
+        rows += chunk
+        if len(chunk) < 1000:
+            break
     base = {(row.get("away_team"), row.get("home_team")): row.get("game_id")
-            for row in (r.json() or []) if isinstance(row, dict) and row.get("game_id")}
+            for row in rows if isinstance(row, dict) and row.get("game_id")}
 
     # 2026-09-10 NCAAF ALIAS EXPANSION.
     # Same class of bug as NFL had (fixed 2026-09-09): splits scrapers use
@@ -191,6 +277,11 @@ def _game_id_lookup_fwd(sport: str, game_date: str) -> dict:
                 for h in hm_forms:
                     enriched[(a, h)] = gid
         return enriched
+
+    # NCAAB — resolve through ncaab_team_aliases (365 rows) instead of
+    # exact-string. See _ResolvingIndex: 3 of 11 -> 11 of 11 on 2026-11-29.
+    if sport.upper() == "NCAAB":
+        return _ResolvingIndex(base, _ncaab_canon)
 
     if sport.upper() != "NFL":
         return base
@@ -264,6 +355,11 @@ def _game_id_lookup(sport: str, game_date: str) -> dict:
     for (a, h), gid in base.items():
         if (h, a) not in base:
             out.setdefault((h, a), (gid, True))
+    # Rebuilding as a plain dict would DISCARD the NCAAB alias layer, which is
+    # how a fix lands in _fwd and changes nothing downstream. Forward pairs are
+    # inserted before reversed ones above, so canonical keys keep that priority.
+    if isinstance(base, _ResolvingIndex):
+        return _ResolvingIndex(out, _ncaab_canon)
     return out
 
 
