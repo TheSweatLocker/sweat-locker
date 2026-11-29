@@ -302,22 +302,61 @@ def main() -> int:
         print('\n  pass --apply to write')
         return 0
 
+    # ══ DEGRADE PER COLUMN, NOT PER PATCH ══════════════════════════════
+    # A PATCH naming ONE column the table lacks is rejected WHOLE — all six
+    # fields are dropped, not just the missing one. Measured 2026-11-29:
+    # nba_game_context already carried the four price columns but not
+    # close_price_book / close_price_captured_at, so an all-or-nothing write
+    # stored nothing for NBA when it could have stored the four prices that
+    # matter. Same strip-retry enrich_team_trends uses for *_pushes
+    # ([[feedback_fallback_select_must_degrade_per_column]]).
+    #
+    # The missing names are discovered once from the first rejection and
+    # dropped from every later patch, so this costs one extra request total,
+    # not one per game. If stripping leaves nothing, say so and stop rather
+    # than loop reporting success on empty writes.
+    absent: set = set()
     ok = 0
+    skipped = 0
     for c, p in patches:
-        r = requests.patch(f'{SB}/rest/v1/{tbl}', headers=H_WRITE,
-                           params={'game_id': f'eq.{c["game_id"]}'},
-                           json=p, timeout=30)
-        if r.status_code in (200, 204):
-            ok += 1
-        elif 'PGRST204' in r.text or '42703' in r.text:
-            print('  ⛔ the juice columns do not exist yet — apply '
-                  'supabase/migrations/20261129a_context_spread_total_juice.sql '
-                  f'first. ({r.text[:120]})')
-            return 1
-        else:
-            print(f'  ! {c["game_id"][:12]} HTTP {r.status_code} '
-                  f'{r.text[:120]}')
-    print(f'  wrote {ok}/{len(patches)}')
+        body = {k: v for k, v in p.items() if k not in absent}
+        if not body:
+            skipped += 1
+            continue
+        for _attempt in range(3):
+            r = requests.patch(f'{SB}/rest/v1/{tbl}', headers=H_WRITE,
+                               params={'game_id': f'eq.{c["game_id"]}'},
+                               json=body, timeout=30)
+            if r.status_code in (200, 204):
+                ok += 1
+                break
+            if 'PGRST204' not in r.text and '42703' not in r.text:
+                print(f'  ! {c["game_id"][:12]} HTTP {r.status_code} '
+                      f'{r.text[:120]}')
+                break
+            # PostgREST names the offending column in the message.
+            missing = [k for k in body
+                       if f"'{k}'" in r.text or f'"{k}"' in r.text]
+            if not missing:
+                print(f'  ! {c["game_id"][:12]} column rejected but not '
+                      f'named, cannot strip: {r.text[:140]}')
+                break
+            absent.update(missing)
+            body = {k: v for k, v in body.items() if k not in absent}
+            if not body:
+                skipped += 1
+                break
+    if absent:
+        print(f'  ⚠ {len(absent)} column(s) do not exist on {tbl} and were '
+              f'stripped: {", ".join(sorted(absent))}')
+        print('    apply supabase/migrations/'
+              '20261129a_context_spread_total_juice.sql to stop losing them')
+    print(f'  wrote {ok}/{len(patches)}'
+          + (f' · {skipped} skipped (every column stripped)' if skipped else ''))
+    if ok == 0:
+        print('  ⛔ nothing was written — none of the juice columns exist on '
+              f'{tbl} yet')
+        return 1
     return 0
 
 
