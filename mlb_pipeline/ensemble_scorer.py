@@ -55,6 +55,14 @@ _H_READ = {'apikey': _KEY, 'Authorization': f'Bearer {_KEY}'} if _KEY else {}
 
 from signal_expr import evaluate, evaluate_bool, evaluate_str, evaluate_float, render_prose, AttrDict
 
+# 2026-11-29 · the per-sport spread sign map. Imported at module scope and
+# NOT wrapped in a try/except that falls back to a sum: a silent fallback to
+# `ps + cs` is the exact bug this replaces, and it would be invisible on read
+# ([[feedback_fallback_select_must_degrade_per_column]]). If this import
+# fails the module fails loudly, which is correct — every spread vote in
+# here depends on it.
+from spread_convention import lean_home as _lean_home
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # CONSTANTS
@@ -2291,8 +2299,29 @@ def _enrich_ctx_for_sport(sport: str, ctx: dict) -> dict:
 
 
 def _fade_consensus_ok(ctx: dict, source: dict, orig_side: str,
-                        flipped_side: str, cls: str) -> bool:
+                        flipped_side: str, cls: str,
+                        sport: str | None = None) -> bool:
     """Consensus check before emitting an auto-fade opinion.
+
+    == 2026-11-29 · `sport` ADDED BECAUSE THE SIGN MAP IS PER SPORT ========
+    Every spread comparison below used to be a bare `projected_spread +
+    close_spread`, with a comment saying a sign convention could not be
+    introduced because "this function takes no `sport`". It does now — the
+    only call site is inside gather_opinions(sport, ctx), so `sport` was
+    always one argument away.
+
+    That unconditional sum is correct for NCAAF, NCAAB, NHL and MLB and
+    WRONG for NFL and NBA, which need a subtraction (in opposite directions
+    from each other). Measured against the correct per-sport formula, the
+    spread vote below flipped to the OPPOSITE side on 151 of 314 NFL games
+    and 122 of 302 NBA games, agreeing on only 23 of 314 in NFL. Both sports
+    reach this code (nfl_game_context.py:1957, nba_game_context.py:608).
+
+    The map, the measurements behind it and the self-test live in
+    spread_convention.py. `sport=None` keeps the old behaviour OFF rather
+    than guessing: an unknown sport abstains from the spread vote instead of
+    casting a possibly-inverted one, because the original comment was right
+    that a wrong vote is worse than no vote.
 
     The auto-fade mechanism flips an ANTI_VALIDATED signal from `orig_side`
     to `flipped_side` on the theory that a historically losing signal is
@@ -2343,24 +2372,27 @@ def _fade_consensus_ok(ctx: dict, source: dict, orig_side: str,
                         return True  # compound fade active, allow flip
                 except (TypeError, ValueError):
                     pass
-        if market_lower == 'ml' and orig_side == 'HOME_ML':
+        # 2026-11-29: `jerry_pred_spread` is an MLB-ONLY column — verified
+        # absent from nfl/ncaaf/nba/ncaab/nhl_game_context, so both branches
+        # below are unreachable outside MLB and have been since they were
+        # written ([[feedback_absent_key_makes_a_gate_dead]]).
+        # audit_fade_consensus_gate.py:42 already recorded this for NCAAF.
+        # Left in place rather than deleted (nothing gets retired), but the
+        # spread term now goes through the per-sport sign map so that if the
+        # column is ever populated for another sport this does not silently
+        # become the inverted-vote bug a second time.
+        if market_lower in ('ml', 'rl') and orig_side in ('HOME_ML', 'HOME_RL'):
             js = ctx.get('jerry_pred_spread'); ps = ctx.get('projected_spread')
             cs = ctx.get('close_spread')
             if js is not None and ps is not None and cs is not None:
                 try:
-                    if ((float(js) + float(cs)) > 0.5 and
-                            (float(ps) + float(cs)) > 0.5):
-                        return True  # jerry_proj home ML consensus historically fades
-                except (TypeError, ValueError):
-                    pass
-        if market_lower == 'rl' and orig_side == 'HOME_RL':
-            js = ctx.get('jerry_pred_spread'); ps = ctx.get('projected_spread')
-            cs = ctx.get('close_spread')
-            if js is not None and ps is not None and cs is not None:
-                try:
-                    if ((float(js) + float(cs)) > 0.5 and
-                            (float(ps) + float(cs)) > 0.5):
-                        return True  # jerry_proj home RL consensus historically fades
+                    _lh_proj = _lean_home(sport, ps, cs)
+                    # jerry_pred_spread shares projected_spread's convention
+                    # on MLB (both home margins, game_context.py:14).
+                    _lh_jerry = _lean_home(sport, js, cs)
+                    if (_lh_jerry is not None and _lh_proj is not None
+                            and _lh_jerry > 0.5 and _lh_proj > 0.5):
+                        return True  # jerry_proj home consensus historically fades
                 except (TypeError, ValueError):
                     pass
     except Exception:
@@ -2493,15 +2525,26 @@ def _fade_consensus_ok(ctx: dict, source: dict, orig_side: str,
     # Spreads are the bulk of the NCAAF board, so that was most of the
     # football slate.
     #
-    # SIGN SAFETY, deliberately not reinvented. NCAAF stores a NEGATIVE
-    # close_spread for a home favourite while projected_spread is a home
-    # margin, and NFL differs again. Rather than introduce a sign convention
-    # this function does not currently know (it takes no `sport`), this
-    # reuses the EXACT `projected_spread + close_spread` idiom already used by
-    # the compound-fade exception at the top of this function, where
-    # (ps + cs) > 0 means "our number likes HOME". A sign error here would
-    # make the guard block the WRONG side, which is worse than it not firing,
-    # so the already-proven form is used verbatim.
+    # SIGN SAFETY — 2026-11-29, THE FIX THAT SHOULD HAVE BEEN HERE.
+    # This block used to read: "Rather than introduce a sign convention this
+    # function does not currently know (it takes no `sport`), this reuses the
+    # EXACT `projected_spread + close_spread` idiom ... A sign error here
+    # would make the guard block the WRONG side, which is worse than it not
+    # firing."
+    #
+    # The reasoning about severity was right and the conclusion was wrong.
+    # `ps + cs` is NOT a sport-neutral idiom — it is NCAAF/NCAAB/NHL/MLB's
+    # formula. NFL stores close_spread as a home MARGIN and NBA stores
+    # projected_spread as a home HANDICAP, so both need a subtraction, in
+    # opposite directions. Measured: this vote landed on the OPPOSITE side
+    # on 151 of 314 NFL games and 122 of 302 NBA games, and the wrong form
+    # correlates +0.94 (NFL) / +0.95 (NBA) with the LINE — so it was not
+    # measuring model-vs-market at all, it was voting for whichever team was
+    # favoured. Exactly the "blocks the WRONG side" failure the old comment
+    # warned about.
+    #
+    # `sport` is now a parameter and the map lives in spread_convention.py
+    # with its measurements and a self-test. An unknown sport abstains.
     #
     # Threshold 1.5 points mirrors the 1.5-unit bar the jerry_pred_total
     # voter uses, rather than inventing a new one.
@@ -2510,8 +2553,11 @@ def _fade_consensus_ok(ctx: dict, source: dict, orig_side: str,
         try:
             ps = ctx.get('projected_spread')
             cs = ctx.get('close_spread')
-            if ps is not None and cs is not None:
-                lean_home = float(ps) + float(cs)   # >0 = our number likes HOME
+            # >0 = our number likes HOME by that many points more than the
+            # market. None when the sport is unmapped or either input is
+            # missing, and then no vote is cast at all.
+            lean_home = _lean_home(sport, ps, cs)
+            if lean_home is not None:
                 votes_checked += 1
                 if orig_side.startswith('HOME') and lean_home >= 1.5:
                     votes_for_orig += 1
@@ -2629,7 +2675,8 @@ def gather_opinions(sport: str, ctx: dict) -> list[Opinion]:
                 # updating flip_map. Log so this can't recur silently.
                 print(f'⚠ auto-fade: unrecognized side {side!r} for signal '
                       f'{source.get("signal_key")} — flip_map needs updating')
-            if flipped_side and _fade_consensus_ok(ctx, source, side, flipped_side, cls):
+            if flipped_side and _fade_consensus_ok(ctx, source, side,
+                                                   flipped_side, cls, sport):
                 fade_hr = 1.0 - hr
                 # Promote to VALIDATED if fade edge is meaningful (>= 55%)
                 # AND sample is decent, else DISCOVERY.

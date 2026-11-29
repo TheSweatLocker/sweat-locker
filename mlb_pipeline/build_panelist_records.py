@@ -132,6 +132,21 @@ def _sum(a, b):
     return get
 
 
+def _home_margin(sport, col):
+    """A spread-shaped column normalised to a HOME MARGIN for `sport`.
+
+    2026-11-29. Reads the per-sport sign map in spread_convention.py rather
+    than assuming every sport stores the same thing, because NBA does not.
+    Use this for any spread-shaped column added to the dicts below, so a new
+    sport cannot join with an unverified orientation.
+    """
+    from spread_convention import model_home_margin
+
+    def get(r):
+        return model_home_margin(sport, r.get(col))
+    return get
+
+
 #: panelist -> accessor returning its predicted HOME MARGIN.
 #: Every entry below was verified against a live `select=*` on 2026-10-14.
 MARGIN_PANELISTS = {
@@ -150,8 +165,23 @@ MARGIN_PANELISTS = {
         'mc':        _mc('mc_expected_margin'),
         'model':     _diff('model_pred_home_points', 'model_pred_away_points'),
     },
+    # ══ 2026-11-29 · NBA's projected_spread IS NOT A HOME MARGIN ══════════
+    # This dict's own contract is "accessor returning its predicted HOME
+    # MARGIN", and every other sport's projected_spread satisfies it. NBA's
+    # does not: measured against final scores on n=293,
+    #     corr(nba projected_spread, actual home margin) = -0.3913  t=-7.3
+    # i.e. it is a home HANDICAP (negative = home favoured), the same shape
+    # as close_spread. generate_nba_game_reads.py:45 already knew
+    # ("home_edge = close_spread - projected_spread") and this file did not.
+    #
+    # HONEST IMPACT: small. The NBA 'projected' panelist goes 141-149 (48.6%)
+    # as shipped and 135-137 (49.6%) corrected — both coin flips, because the
+    # NBA projection carries no ATS edge in either direction. So this was a
+    # wrong sign that was not costing accuracy, and it is fixed because it is
+    # wrong, not because it was expensive. It would have started costing the
+    # moment the projection became informative.
     'NBA': {
-        'projected': _col('projected_spread'),
+        'projected': _home_margin('NBA', 'projected_spread'),
         'mc':        _mc('mc_expected_margin'),
     },
     'NCAAB': {'projected': _col('projected_spread')},
