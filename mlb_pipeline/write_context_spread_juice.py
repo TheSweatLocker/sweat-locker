@@ -1,0 +1,325 @@
+"""Promote spread / total JUICE from line_history onto <sport>_game_context.
+
+══ WHY ═══════════════════════════════════════════════════════════════════
+Every context table stores the spread and total NUMBER and no price for
+either side, so a moneyline read can be priced and a side or total cannot.
+Measured 2026-11-29: a whole NCAAB slate had to be handed over with "check
+your book" on every spread play.
+
+The price is not missing from the pipeline, only from the table.
+line_history carries it at 100% coverage — NCAAB on 2026-11-29 held 2,599
+spread rows and 2,645 total rows captured that day, every one with a `price`,
+across espnbet / betmgm / draftkings / fanduel / hardrockbet.
+
+Requires migration 20261129a_context_spread_total_juice.sql. Until that is
+applied every PATCH answers PGRST204 and this script reports it and writes
+nothing, rather than appearing to succeed.
+
+══ THE JOIN ══════════════════════════════════════════════════════════════
+line_history keys games as a COMPOSED SLUG (`ncaab_20261130_Montana_Arizona_St.`)
+while the context tables use an md5 hash. They can never join on game_id
+([[feedback_two_tables_two_key_spaces]]). The bridge is (ET date + resolved
+team names), parsed from line_history.matchup
+('Montana Grizzlies @ Arizona St Sun Devils') through ncaab_team_resolver,
+which refuses an ambiguous name rather than guessing
+([[feedback_join_on_resolved_names_not_a_composed_key]]).
+
+⚠ ORIENTATION. `side` in line_history is 'home'/'away' in LINE HISTORY's
+frame. A reversed match — 42 NCAAB neutral-site games this season are stored
+in the opposite order to their context row — means its 'home' is our AWAY, so
+the two prices swap. OVER/UNDER never swap
+([[feedback_orientation_is_not_a_fact_at_a_neutral_site]]).
+
+⚠ One book per row, not an average. Averaging -109 and -111 across five books
+invents a price no one offers; the BEST price for each side is what a bettor
+can actually take, and `close_price_book` names where.
+
+Usage:
+    python write_context_spread_juice.py --self-test
+    python write_context_spread_juice.py --sport NCAAB            # dry
+    python write_context_spread_juice.py --sport NCAAB --apply
+"""
+from __future__ import annotations
+import argparse
+import collections
+import os
+import sys
+
+import requests
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
+load_dotenv()
+SB = os.environ.get('SUPABASE_URL')
+K = os.environ.get('SUPABASE_KEY')
+H_READ = {'apikey': K, 'Authorization': f'Bearer {K}'}
+H_WRITE = {**H_READ, 'Content-Type': 'application/json',
+           'Prefer': 'return=minimal'}
+if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+
+CTX_TABLE = {
+    'MLB': 'mlb_game_context', 'NFL': 'nfl_game_context',
+    'NCAAF': 'ncaaf_game_context', 'NCAAB': 'ncaab_game_context',
+    'NBA': 'nba_game_context', 'NHL': 'nhl_game_context',
+}
+
+
+def _better(a, b):
+    """The friendlier American price of two. None loses to anything."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return a if float(a) > float(b) else b
+
+
+def best_prices(rows: list) -> dict:
+    """{('spread'|'total', side): (price, book)} taking the BEST per side.
+
+    `rows` are line_history rows for ONE game. Only the latest capture per
+    (market, side, book) counts, so an earlier worse number cannot win on a
+    book that has since moved ([[feedback_market_refreshes_the_pick_does_not]]).
+    """
+    latest: dict = {}
+    for r in rows:
+        mkt = str(r.get('market') or '').lower()
+        side = str(r.get('side') or '').lower()
+        if mkt not in ('spread', 'total') or not side:
+            continue
+        if r.get('price') is None:
+            continue
+        k = (mkt, side, r.get('book'))
+        ts = str(r.get('captured_at') or '')
+        if k not in latest or ts > latest[k][0]:
+            latest[k] = (ts, r)
+    out: dict = {}
+    for (mkt, side, book), (_ts, r) in latest.items():
+        k = (mkt, side)
+        cur = out.get(k)
+        if cur is None or _better(r['price'], cur[0]) == r['price']:
+            out[k] = (r['price'], book)
+    return out
+
+
+def build_patch(best: dict, flipped: bool) -> dict:
+    """Context columns from best_prices output, honouring orientation."""
+    patch: dict = {}
+    h_key = ('spread', 'away' if flipped else 'home')
+    a_key = ('spread', 'home' if flipped else 'away')
+    if h_key in best:
+        patch['close_spread_home_price'] = int(round(float(best[h_key][0])))
+    if a_key in best:
+        patch['close_spread_away_price'] = int(round(float(best[a_key][0])))
+    for side, col in (('over', 'close_total_over_price'),
+                      ('under', 'close_total_under_price')):
+        if ('total', side) in best:
+            patch[col] = int(round(float(best[('total', side)][0])))
+    books = {b for (_m, _s), (_p, b) in best.items() if b}
+    if books:
+        patch['close_price_book'] = (sorted(books)[0] if len(books) == 1
+                                     else 'best-of:' + ','.join(sorted(books)))
+    return patch
+
+
+def _parse_matchup(m: str) -> tuple:
+    """('Away Name @ Home Name') -> (away_raw, home_raw) or (None, None)."""
+    if not m or '@' not in str(m):
+        return None, None
+    a, h = str(m).split('@', 1)
+    return a.strip(), h.strip()
+
+
+def _self_test() -> int:
+    cases = []
+    rows = [
+        {'market': 'spread', 'side': 'home', 'price': -109, 'book': 'dk',
+         'captured_at': '2026-11-29T10:00:00'},
+        {'market': 'spread', 'side': 'home', 'price': -105, 'book': 'mgm',
+         'captured_at': '2026-11-29T10:00:00'},
+        {'market': 'spread', 'side': 'away', 'price': -111, 'book': 'dk',
+         'captured_at': '2026-11-29T10:00:00'},
+        {'market': 'total', 'side': 'over', 'price': -110, 'book': 'dk',
+         'captured_at': '2026-11-29T10:00:00'},
+        {'market': 'total', 'side': 'under', 'price': 100, 'book': 'fd',
+         'captured_at': '2026-11-29T10:00:00'},
+    ]
+    b = best_prices(rows)
+    cases.append(('best price per side wins',
+                  b[('spread', 'home')][0] == -105
+                  and b[('spread', 'home')][1] == 'mgm'))
+    p = build_patch(b, flipped=False)
+    cases.append(('forward maps home->home',
+                  p['close_spread_home_price'] == -105
+                  and p['close_spread_away_price'] == -111))
+    pf = build_patch(b, flipped=True)
+    cases.append(('REVERSED swaps the two spread prices',
+                  pf['close_spread_home_price'] == -111
+                  and pf['close_spread_away_price'] == -105))
+    cases.append(('over/under never swap',
+                  p['close_total_over_price'] == -110
+                  and pf['close_total_over_price'] == -110
+                  and pf['close_total_under_price'] == 100))
+    # a later capture on the same book must win
+    rows2 = rows + [{'market': 'spread', 'side': 'home', 'price': -130,
+                     'book': 'mgm', 'captured_at': '2026-11-29T18:00:00'}]
+    b2 = best_prices(rows2)
+    cases.append(('latest capture per book wins, even if worse',
+                  b2[('spread', 'home')][0] == -109))
+    # a row with no price is ignored, not written as 0
+    b3 = best_prices([{'market': 'spread', 'side': 'home', 'price': None,
+                       'book': 'dk', 'captured_at': '2026-11-29T10:00:00'}])
+    cases.append(('null price contributes nothing', b3 == {}))
+    cases.append(('empty best -> empty patch', build_patch({}, False) == {}))
+    cases.append(('matchup parses',
+                  _parse_matchup('Montana Grizzlies @ Arizona St Sun Devils')
+                  == ('Montana Grizzlies', 'Arizona St Sun Devils')))
+    cases.append(('matchup without @ refuses',
+                  _parse_matchup('Montana Grizzlies') == (None, None)))
+    cases.append(('_better prefers the friendlier number',
+                  _better(-120, -105) == -105 and _better(None, -110) == -110
+                  and _better(110, -105) == 110))
+    bad = [n for n, ok in cases if not ok]
+    for n, ok in cases:
+        print(f'  {"PASS" if ok else "FAIL"}  {n}')
+    print(f'  {len(cases) - len(bad)}/{len(cases)} passed')
+    return 1 if bad else 0
+
+
+def _page(table: str, params: dict, cols: str, cap: int = 120000) -> list:
+    out: list = []
+    off = 0
+    while True:
+        q = dict(params)
+        q['select'] = cols
+        q['limit'] = 1000
+        q['offset'] = off
+        r = requests.get(f'{SB}/rest/v1/{table}', headers=H_READ, params=q,
+                         timeout=120)
+        if r.status_code != 200:
+            print(f'  ! {table} HTTP {r.status_code}: {r.text[:180]}')
+            return out
+        chunk = r.json() or []
+        if not isinstance(chunk, list):
+            return out
+        out += chunk
+        off += len(chunk)
+        if len(chunk) < 1000 or off >= cap:
+            break
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--sport', default='NCAAB', choices=list(CTX_TABLE))
+    ap.add_argument('--date', default=None, help='YYYY-MM-DD (default ET today)')
+    ap.add_argument('--apply', action='store_true')
+    ap.add_argument('--self-test', action='store_true')
+    a = ap.parse_args()
+    if a.self_test:
+        return _self_test()
+
+    import datetime as dt
+    date = a.date or (dt.datetime.now(dt.timezone.utc)
+                      - dt.timedelta(hours=5)).strftime('%Y-%m-%d')
+    tbl = CTX_TABLE[a.sport]
+    print(f'=== context spread/total juice · {a.sport} · {date} ===')
+
+    if a.sport == 'NCAAB':
+        from ncaab_team_resolver import resolve
+    else:
+        def resolve(n):
+            return (str(n).strip() or None) if n else None
+
+    ctx = _page(tbl, {'game_date': f'eq.{date}'},
+                'game_id,home_team,away_team')
+    if not ctx:
+        print('  no context rows on that date')
+        return 0
+    idx: dict = {}
+    pairs = []
+    for c in ctx:
+        aw, hm = resolve(c.get('away_team')), resolve(c.get('home_team'))
+        if not (aw and hm):
+            continue
+        pairs.append((c, aw, hm))
+        idx.setdefault((aw, hm), (c, False))
+    for c, aw, hm in pairs:
+        idx.setdefault((hm, aw), (c, True))
+    print(f'  context games {len(ctx)} · joinable {len(pairs)}')
+
+    lh = _page('line_history',
+               {'sport': f'eq.{a.sport}',
+                'captured_at': f'gte.{date}T00:00:00',
+                'market': 'in.(spread,total)'},
+               'game_id,matchup,market,side,line,price,book,captured_at')
+    print(f'  line_history spread/total rows since {date}T00:00Z: {len(lh)}')
+    by_game = collections.defaultdict(list)
+    for r in lh:
+        by_game[r.get('game_id')].append(r)
+
+    stats = collections.Counter()
+    patches = []
+    for gid, rows in by_game.items():
+        aw_raw, hm_raw = _parse_matchup(rows[0].get('matchup'))
+        if not (aw_raw and hm_raw):
+            stats['unparsable_matchup'] += 1
+            continue
+        aw, hm = resolve(aw_raw), resolve(hm_raw)
+        if not (aw and hm):
+            stats['unresolved_name'] += 1
+            continue
+        hit = idx.get((aw, hm))
+        if not hit:
+            stats['no_context_row'] += 1
+            continue
+        c, flipped = hit
+        best = best_prices(rows)
+        patch = build_patch(best, flipped)
+        if not patch:
+            stats['no_usable_price'] += 1
+            continue
+        ts = max((str(r.get('captured_at') or '') for r in rows), default='')
+        if ts:
+            patch['close_price_captured_at'] = ts
+        stats['flipped' if flipped else 'forward'] += 1
+        patches.append((c, patch))
+
+    print(f'  games with a price to write: {len(patches)}')
+    for k in sorted(stats):
+        print(f'     {k:22s} {stats[k]}')
+    if not a.apply:
+        for c, p in patches[:10]:
+            print(f"  [DRY] {c['away_team'][:20]:20s}@{c['home_team'][:20]:20s} "
+                  f"H={p.get('close_spread_home_price')} "
+                  f"A={p.get('close_spread_away_price')} "
+                  f"O={p.get('close_total_over_price')} "
+                  f"U={p.get('close_total_under_price')} "
+                  f"[{p.get('close_price_book')}]")
+        print('\n  pass --apply to write')
+        return 0
+
+    ok = 0
+    for c, p in patches:
+        r = requests.patch(f'{SB}/rest/v1/{tbl}', headers=H_WRITE,
+                           params={'game_id': f'eq.{c["game_id"]}'},
+                           json=p, timeout=30)
+        if r.status_code in (200, 204):
+            ok += 1
+        elif 'PGRST204' in r.text or '42703' in r.text:
+            print('  ⛔ the juice columns do not exist yet — apply '
+                  'supabase/migrations/20261129a_context_spread_total_juice.sql '
+                  f'first. ({r.text[:120]})')
+            return 1
+        else:
+            print(f'  ! {c["game_id"][:12]} HTTP {r.status_code} '
+                  f'{r.text[:120]}')
+    print(f'  wrote {ok}/{len(patches)}')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

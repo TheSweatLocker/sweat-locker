@@ -141,6 +141,19 @@ def _et_today() -> str:
     return (datetime.now(timezone.utc) - timedelta(hours=4)).date().isoformat()
 
 
+#: Results table per sport, for the stale-trends guard above. A sport absent
+#: here keeps the pre-2026-11-29 behaviour (guard inactive) rather than
+#: losing its trends.
+RESULTS_TABLE = {
+    'NCAAB': 'ncaab_game_results',
+    'NBA':   'nba_game_results',
+    'NHL':   'nhl_game_results',
+    'NFL':   'nfl_game_results',
+    'NCAAF': 'ncaaf_game_results',
+    'MLB':   'mlb_game_results',
+}
+
+
 def _current_season(sport: str) -> str:
     now = datetime.now()
     if sport in ('NCAAB', 'NBA'):
@@ -148,6 +161,48 @@ def _current_season(sport: str) -> str:
     if sport in ('NFL', 'NCAAF'):
         return str(now.year if now.month >= 7 else now.year - 1)
     return str(now.year)
+
+
+def _games_played(sport: str, season: str) -> dict:
+    """{normalised team: games with a final score this season}, or {}.
+
+    Counted from the sport's results table, which is the only unambiguous
+    record that a game happened. Returns {} rather than raising when the
+    table or its columns are absent, so a sport without one simply keeps
+    the old behaviour instead of losing all its trends.
+    """
+    tbl = RESULTS_TABLE.get(sport)
+    if not tbl:
+        return {}
+    out: dict = {}
+    off = 0
+    while True:
+        r = requests.get(
+            f'{SB}/rest/v1/{tbl}', headers=H_READ, timeout=30,
+            params={'season': f'eq.{season}',
+                    'select': 'home_team,away_team,home_score,away_score',
+                    'limit': 1000, 'offset': off})
+        if r.status_code != 200:
+            # Named loudly: silently returning {} here would switch the
+            # guard off and look identical to "nothing was stale".
+            print(f'  [{sport}] ⚠ games-played read HTTP {r.status_code} on '
+                  f'{tbl} — the stale-trends guard is OFF this run: '
+                  f'{r.text[:140]}')
+            return {}
+        chunk = r.json() or []
+        if not isinstance(chunk, list):
+            return {}
+        for g in chunk:
+            if g.get('home_score') is None or g.get('away_score') is None:
+                continue
+            for side in ('home_team', 'away_team'):
+                k = _norm(g.get(side))
+                if k:
+                    out[k] = out.get(k, 0) + 1
+        if len(chunk) < 1000:
+            break
+        off += len(chunk)
+    return out
 
 
 def run_for_sport(sport: str, game_date: str, season: str, dry_run: bool = False) -> tuple[int, int, int]:
@@ -167,6 +222,55 @@ def run_for_sport(sport: str, game_date: str, season: str, dry_run: bool = False
         return 0, 0, 0
 
     trends_by_key = {_norm(t['team']): t for t in trends}
+
+    # ══ 2026-11-29 · A SEASON RECORD CANNOT EXCEED GAMES PLAYED ══════════
+    # The guards below already stop a POST-game aggregate landing on a
+    # pre-game row. They do not stop a PRE-season one. team_season_trends
+    # is upserted per team, so a team the scraper misses keeps whatever it
+    # last held -- under the NEW season label.
+    #
+    # MEASURED 2026-11-29, NCAAB:
+    #   New Orleans  ats 15-18 (n=33)  updated_at 2026-10-11  <- BEFORE the
+    #                season started (first game 2026-11-01); 6 games played.
+    #                Real 2026-27 record is 1-3.
+    #   Connecticut  stored 35-3 on 6 games played
+    #   New Mexico   stored 26-11 on 11-02, refreshed to 3-3 on 11-29
+    # Across the season 380 team/field combinations held a record bigger
+    # than the team's games played. New Orleans read 15-18 on EVERY ctx row
+    # all year and that number was quoted in a published pick rationale.
+    #
+    # The scraper is the root cause, but this is the boundary every consumer
+    # reads through, so the refusal belongs here too: a stale row is
+    # indistinguishable from a fresh one by `updated_at` alone once the
+    # scraper backfills, while "n > games played" is always impossible.
+    #
+    # +1 of slack: a game can be final without its results row written yet.
+    # A refused team contributes NO KEYS, the same contract as a team with
+    # no trends row at all -- absence is not a record of zero
+    # ([[feedback_a_rolling_window_outlives_the_season]]).
+    _played = _games_played(sport, season)
+    if _played:
+        _refused = []
+        for _k, _t in list(trends_by_key.items()):
+            _gp = _played.get(_norm(_t.get('team')))
+            if _gp is None:
+                continue          # unknown team -> cannot judge, leave it
+            for _w, _l, _lbl in (('ats_wins', 'ats_losses', 'ATS'),
+                                 ('ou_overs', 'ou_unders', 'O/U')):
+                _n = (_t.get(_w) or 0) + (_t.get(_l) or 0)
+                if _n > _gp + 1:
+                    _refused.append((_t.get('team'), _lbl, _n, _gp,
+                                     str(_t.get('updated_at'))[:10]))
+                    trends_by_key.pop(_k, None)
+                    break
+        if _refused:
+            print(f'  [{sport}] ⛔ REFUSED {len(_refused)} stale trends row(s) '
+                  f'whose record exceeds games played:')
+            for _nm, _lbl, _n, _gp, _up in _refused[:12]:
+                print(f'       {str(_nm)[:26]:26s} {_lbl} n={_n:3d} but '
+                      f'{_gp} game(s) played (row updated {_up})')
+            if len(_refused) > 12:
+                print(f'       ... and {len(_refused) - 12} more')
 
     # 2. Today's games
     # select='*' on purpose: the start-time column is named differently per

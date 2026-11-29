@@ -583,6 +583,27 @@ jobs:
           cd mlb_pipeline
           python pull_scoresandodds.py --sport NCAAB
 
+      # ══ 2026-11-29 · PROMOTE THE SPREAD/TOTAL JUICE ════════════════════
+      # ncaab_game_context stores close_spread and close_total and NO price
+      # for either side, so a moneyline read can be priced and a side cannot.
+      # A whole slate read went out on 11-29 with "check your book" on every
+      # spread play. line_history already carries the price at 100% coverage
+      # (5,244 NCAAB spread/total rows captured that day, every one priced);
+      # this promotes it onto the row consumers actually read.
+      #
+      # Needs migration 20261129a_context_spread_total_juice.sql. Until that
+      # is applied the script reports the missing column and writes nothing,
+      # so adding the step early is safe.
+      - name: Promote spread/total juice onto ncaab_game_context
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          python write_context_spread_juice.py --self-test
+          python write_context_spread_juice.py --sport NCAAB --apply
+
       # 2026-09-07: no mode gate — parity with NCAAF fix. Aggregator is
       # a lightweight no-op if no source rows landed since last run.
       - name: Splits v2 aggregator (NCAAB)
