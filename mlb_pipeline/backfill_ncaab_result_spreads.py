@@ -89,16 +89,45 @@ def plan(ctx_rows: list, res_rows: list, resolve) -> tuple[list, dict]:
     # row's forward key, so a genuine A@H plus H@A on the same date resolves
     # one of them to the wrong fixture with its spread negated. All forward
     # keys go in first; reversed keys then fill only what is still unclaimed.
+    # ⚠ setdefault ALONE SHADOWS THE ROW THAT HAS THE NUMBER. Real context
+    # rows are passed first, so a context row with a NULL close_spread
+    # claimed the key and the line_history-derived row behind it was never
+    # reached — the second run of this script found 0 fillable where the
+    # first found 4, with 154 keys landing on a context row that was null
+    # too. A later candidate now UPGRADES the entry field by field, so
+    # context still wins wherever it actually has a value and only its gaps
+    # fall through ([[feedback_a_zero_fill_column_can_have_a_populated_twin]]).
     idx: dict = {}
+
+    def _offer(key, cand, flipped):
+        cur = idx.get(key)
+        if cur is None:
+            idx[key] = (cand, flipped)
+            return
+        held, held_flip = cur
+        for f in ('close_spread', 'close_total'):
+            if held.get(f) is None and cand.get(f) is not None:
+                # Merge rather than replace: the held row may carry the other
+                # field, and swapping wholesale would lose it.
+                merged = dict(held)
+                v = cand[f]
+                if f == 'close_spread' and bool(flipped) != bool(held_flip):
+                    # The two candidates disagree about who is home, so the
+                    # handicap has to be expressed in the HELD row's frame.
+                    v = -float(v)
+                merged[f] = v
+                idx[key] = (merged, held_flip)
+                held = merged
+
     pairs = []
     for c in ctx_rows:
         a, h = resolve(c.get('away_team')), resolve(c.get('home_team'))
         if not (a and h):
             continue
         pairs.append((c, a, h))
-        idx.setdefault((c.get('game_date'), a, h), (c, False))
+        _offer((c.get('game_date'), a, h), c, False)
     for c, a, h in pairs:
-        idx.setdefault((c.get('game_date'), h, a), (c, True))
+        _offer((c.get('game_date'), h, a), c, True)
     stats = collections.Counter()
     patches = []
     for g in res_rows:
@@ -307,6 +336,42 @@ def _self_test() -> int:
                   and derived[0]['close_total'] == 127.5))
     cases.append(('ET date from commence_time, not captured_at',
                   derived and derived[0]['game_date'] == '2026-11-29'))
+    # 14-16: the shadowing bug. A context row with a NULL spread must not
+    # claim the key and block a later candidate that has the number.
+    ctx_null = [{'game_date': '2026-11-29', 'away_team': 'Iona',
+                 'home_team': 'Bryant', 'close_spread': None,
+                 'close_total': None}]
+    ctx_derived = [{'game_date': '2026-11-29', 'away_team': 'Iona',
+                    'home_team': 'Bryant', 'close_spread': 1.5,
+                    'close_total': 127.5}]
+    p, s = plan(ctx_null + ctx_derived,
+                [{'game_date': '2026-11-29', 'away_team': 'Iona',
+                  'home_team': 'Bryant', 'close_spread': None,
+                  'close_total': None}], rs)
+    cases.append(('null context row is UPGRADED, not shadowing',
+                  len(p) == 1 and p[0][1]['close_spread'] == 1.5
+                  and p[0][1]['close_total'] == 127.5))
+    # context keeps precedence wherever it actually has a value
+    ctx_part = [{'game_date': '2026-11-29', 'away_team': 'Iona',
+                 'home_team': 'Bryant', 'close_spread': 9.5,
+                 'close_total': None}]
+    p, s = plan(ctx_part + ctx_derived,
+                [{'game_date': '2026-11-29', 'away_team': 'Iona',
+                  'home_team': 'Bryant', 'close_spread': None,
+                  'close_total': None}], rs)
+    cases.append(('context value wins, only its gap is filled',
+                  len(p) == 1 and p[0][1]['close_spread'] == 9.5
+                  and p[0][1]['close_total'] == 127.5))
+    # an upgrade from a REVERSED candidate must negate the handicap
+    ctx_rev = [{'game_date': '2026-11-29', 'away_team': 'Bryant',
+                'home_team': 'Iona', 'close_spread': 4.5,
+                'close_total': None}]
+    p, s = plan(ctx_null + ctx_rev,
+                [{'game_date': '2026-11-29', 'away_team': 'Iona',
+                  'home_team': 'Bryant', 'close_spread': None,
+                  'close_total': None}], rs)
+    cases.append(('reversed upgrade negates the handicap',
+                  len(p) == 1 and p[0][1]['close_spread'] == -4.5))
     bad = [n for n, ok in cases if not ok]
     for n, ok in cases:
         print(f'  {"PASS" if ok else "FAIL"}  {n}')
@@ -349,12 +414,27 @@ def main() -> int:
     # Context still goes FIRST: it is the frame every other consumer reads,
     # so where it has a number that number wins and the two tables stay
     # consistent. line_history only fills what context cannot.
+    # ⚠ IO. line_history is the single biggest read in this repo (643.5 GiB
+    # in get_io_audit, all of it OFFSET paging over this table), and a first
+    # attempt here paged 400k rows twice and never returned. Three bounds
+    # instead, all server-side:
+    #   * ONE side per market — 'home' for spread (close_spread is a home
+    #     handicap, so the away rows are the same number negated) and 'over'
+    #     for total. Halves each read.
+    #   * commence_time bounded to the season, not the whole table.
+    #   * 92% of line_history is a byte-identical restatement of the prior
+    #     capture, so a modal line needs nowhere near every row; the cap
+    #     stops the walk long before deep offsets.
+    # ([[feedback_deep_offset_paging_times_out]],
+    #  [[feedback_92pct_of_line_history_is_a_restatement]])
+    _season_lo = f'{a.season.split("-")[0]}-10-01T00:00:00'
+    _bounds = {'sport': 'eq.NCAAB', 'commence_time': f'gte.{_season_lo}'}
     lh = _page('line_history',
-               {'sport': 'eq.NCAAB', 'market': 'eq.spread'},
-               'matchup,side,line,commence_time,captured_at', cap=400000)
+               {**_bounds, 'market': 'eq.spread', 'side': 'eq.home'},
+               'matchup,side,line,commence_time', cap=60000)
     lh_tot = _page('line_history',
-                   {'sport': 'eq.NCAAB', 'market': 'eq.total'},
-                   'matchup,side,line,commence_time,captured_at', cap=400000)
+                   {**_bounds, 'market': 'eq.total', 'side': 'eq.over'},
+                   'matchup,side,line,commence_time', cap=60000)
     ctx_extra = _ctx_rows_from_line_history(lh, lh_tot, resolve)
     print(f'  result rows {len(res)} · context rows {len(ctx)}'
           f' · line_history-derived rows {len(ctx_extra)}')
