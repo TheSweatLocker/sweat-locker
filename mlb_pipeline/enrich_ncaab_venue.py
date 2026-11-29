@@ -72,6 +72,22 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+# 2026-11-29: the two numbers that turn adj_em_gap into a projected spread.
+# IMPORTED, never re-declared -- a third copy of a model constant is how
+# ADJ_EM_TO_MARGIN ended up living in two files thirteen days apart
+# ([[feedback_fix_every_writer_to_the_table]]). If this import fails the venue
+# flag is still written and the projection is simply left for the next
+# ncaab_game_context run, which is the correct degradation: a wrong projection
+# is worse than a stale one.
+try:
+    from ncaab_game_context import NCAAB_HFA_POINTS as _NCAAB_HFA_POINTS
+    from ncaab_game_context import ADJ_EM_SLOPE as _ADJ_EM_SLOPE
+except Exception as _e:                                        # noqa: BLE001
+    _NCAAB_HFA_POINTS = _ADJ_EM_SLOPE = None
+    print(f'  ⚠ could not import the projection constants from '
+          f'ncaab_game_context ({type(_e).__name__}) — venue flags will be '
+          f'written but projected_spread will NOT be re-derived here')
+
 if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
     try:
         sys.stdout.reconfigure(encoding='utf-8')
@@ -149,7 +165,11 @@ def load_contexts(dates: list) -> list:
                      timeout=60,
                      params={'game_date': f"in.({','.join(dates)})",
                              'select': 'game_id,game_date,home_team,away_team,'
-                                       'venue,is_neutral_site',
+                                       'venue,is_neutral_site,'
+                                       # 2026-11-29: needed to re-derive
+                                       # projected_spread when the venue flag
+                                       # flips. See the payload block in run().
+                                       'adj_em_gap,projected_spread',
                              'limit': '2000'})
     if r.status_code != 200:
         raise RuntimeError(f'ncaab_game_context {r.status_code}: {r.text[:300]}')
@@ -213,6 +233,43 @@ def run(date: str | None = None, days: int = 1, days_back: int = 0,
                 payload['venue'] = hit['venue']
             if bool(c.get('is_neutral_site')) != hit['neutral']:
                 payload['is_neutral_site'] = hit['neutral']
+                # ══ 2026-11-29 · THE VENUE FLAG IS NOW A MODEL INPUT ══════
+                # compute_projections applies a home-court term unless the
+                # row is neutral-site, and ncaab_pipeline.yml builds the
+                # context at step 349 while this enrichment runs at 415. So
+                # between those two steps a neutral-site game carries a
+                # projection with 2.5 points of home court in it that does
+                # not exist. Flipping the flag without re-deriving the
+                # projection would leave the row disagreeing with its own
+                # venue — the same shape as B252's prices-vs-names split.
+                #
+                # Re-derived from the STORED adj_em_gap, so this is a pure
+                # function of columns already on the row and needs no feed.
+                # Blast radius is one column: sweat_score and primary_play
+                # are NOT recomputed here, because this file has no business
+                # re-running pick selection ([[feedback_a_guards_blast_radius]]).
+                # The next ncaab_game_context run rebuilds both from the
+                # corrected venue anyway, now that it reads the stored flag.
+                _gap = c.get('adj_em_gap')
+                if _ADJ_EM_SLOPE is None:
+                    print(f"     ~ {c['game_id']}: projection constants "
+                          f'unavailable (see the import warning above) — '
+                          f'venue flag written, projection left to the next '
+                          f'ncaab_game_context run')
+                elif _gap is not None:
+                    try:
+                        payload['projected_spread'] = round(
+                            float(_gap) * _ADJ_EM_SLOPE
+                            + (0.0 if hit['neutral'] else _NCAAB_HFA_POINTS),
+                            2)
+                    except (TypeError, ValueError):
+                        print(f"     ! {c['game_id']}: adj_em_gap {_gap!r} is "
+                              f'not numeric — venue flag written, projection '
+                              f'left for the next context rebuild')
+                else:
+                    print(f"     ~ {c['game_id']}: no adj_em_gap stored, so "
+                          f'projected_spread cannot be re-derived here; the '
+                          f'next ncaab_game_context run will set it')
             if not payload:
                 unchanged += 1
                 continue

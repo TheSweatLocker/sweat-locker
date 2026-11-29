@@ -4046,6 +4046,27 @@ const yesterday = fmt(new Date(now - 24*60*60*1000));
   // move this one with it.
   const NCAAB_ADJ_EM_TO_MARGIN = 0.97;
 
+  // ══ 2026-11-29 · THE PROJECTION HAD NO HOME-COURT TERM, IN EITHER WRITER ══
+  // adjEM is a NEUTRAL-SITE efficiency margin and nothing added a venue term,
+  // so every true home game was projected as if played on neutral floor.
+  // Measured on 703 graded games: on neutral floors the projection is
+  // unbiased and splits its leans exactly 86/172; on home floors it is ~3
+  // points short and prefers the AWAY team on three games in four.
+  //
+  // This file is the louder half of it: line ~12806 already PRINTS
+  // "HCA: 3.5 pts" to the user, in the same tab, while the projection above
+  // applies none of it.
+  //
+  // The slope moves with the term -- omitted-variable bias. 0.97 was fitted
+  // with no venue term so it absorbed part of one; the pair was re-fitted
+  // jointly as (0.8715, +3.63) in ncaab_conviction, and the magnitude set to
+  // 2.5 against ACTUAL final margins rather than against the line. Keep both
+  // in step with ncaab_game_context.ADJ_EM_SLOPE / NCAAB_HFA_POINTS --
+  // `python ncaab_game_context.py --self-test` reads this file and fails if
+  // they drift (that is what caught the /3 divisor sitting here for 13 days).
+  const NCAAB_ADJ_EM_SLOPE = 0.8715;
+  const NCAAB_HFA_POINTS = 2.5;
+
   const getSweatTier = (score, serverTier?: string) => {
     // Prefer server tier when provided — MLB games ship sweat_tier in
     // mlb_game_context (computed by play_of_day._sweat_tier with full
@@ -4231,7 +4252,17 @@ modelMismatch = Math.min(85, modelMismatch);
   // ("wrong by ~3x, fabricated an 11.77-point spread_edge on every game")
   // after fitting against two independent targets. That writer was fixed;
   // this one was not, so the client kept the divisor for thirteen days.
-  predictedSpread = (homeTeam.adjEM - awayTeam.adjEM) * NCAAB_ADJ_EM_TO_MARGIN;
+  // 2026-11-29 · + the home-court term. This fallback path has no venue
+  // information in scope -- calcGameSweatScore receives the Odds API event,
+  // which carries no venue, and there is no NCAAB context map here the way
+  // the NHL path has one. Measured on the graded pool, 75.5% of games are
+  // true home games and 24.5% are neutral-site, so applying the term is
+  // right three times in four and omitting it was wrong three times in four.
+  // The SERVER path (ncaab_game_context.compute_projections) does read
+  // is_neutral_site and is authoritative; this only runs when server
+  // sweat_score is missing.
+  predictedSpread = (homeTeam.adjEM - awayTeam.adjEM) * NCAAB_ADJ_EM_SLOPE
+                    + NCAAB_HFA_POINTS;
   // `spreads` (above) is Math.abs(point) -- a MAGNITUDE, which cannot express
   // a side, so it read every away favourite as a home one. Take the signed
   // home point, exactly as the fanmatch path above does.
@@ -16181,6 +16212,47 @@ setJerryHistory(prev => {
     else if (mkt === 'fight') badgeText = teamLabel || 'Fight';
     else badgeText = teamLabel ? `${teamLabel}` : 'Read';
   }
+  // ══ 2026-11-29 · THE READ'S OWN RECORD, BY MARKET, AT THE REAL PRICE ══
+  // Measured on public_receipts, surface=game_read, PRICED rows only so the
+  // hit rate and the ROI share one denominator:
+  //
+  //     NCAAB  total   53.8%  n=249  ROI  +2.72%
+  //     NCAAB  ml      54.1%  n=294  ROI -13.08%
+  //
+  // Nearly the same hit rate; opposite outcomes. The ML read clears the -110
+  // break-even on volume and still loses 13%, because it is all chalk at
+  // real prices. The two render identically today, and that is how
+  // "Southern Illinois ML · 72" at -270 became a parlay leg on 11-28.
+  //
+  // Graded at a FLAT -110 the same ml rows read 64.7% / +23.52% — which is
+  // what the pooled `game_read` surface still shows and why nobody saw this.
+  //
+  // So the badge carries its own receipts. Not a demotion by fiat and not a
+  // suppression: nothing is hidden or retired, the number is simply shown
+  // next to the call, which is the whole brand.
+  //
+  // The record comes from surface_records (fetched on mount, line ~2664),
+  // written by compute_surface_records.pick_game_read_* — the PER-MARKET,
+  // REAL-PRICE rollup added the same day. The pre-existing pooled
+  // `game_read` surface grades every market at a flat -110, which credits
+  // an ML at -270 with 0.909u per win instead of 0.370u and is exactly what
+  // made a losing surface look like a winning one.
+  //
+  // n >= 30 or nothing renders, per the standing rule that every percentage
+  // shows its n.
+  const _readRec = (() => {
+    const mkt = String(jr.call_market || '').toLowerCase();
+    if (!mkt || mkt === 'pass' || isPass) return null;
+    const key = `${gamesSport}|game_read_${mkt}|lifetime`;
+    const r = surfaceRecords?.[key];
+    if (!r) return null;
+    const w = Number(r.wins || 0), l = Number(r.losses || 0);
+    const n = w + l;
+    if (n < 30) return null;
+    const roi = r.roi_pct == null ? null : Number(r.roi_pct);
+    return {w, l, n, hit: (100 * w) / n, roi, mkt};
+  })();
+
   // 2026-09-15: when Jerry passes, HIDE the chip entirely. Prior UX
   // showed a "Pass · 40" chip which reads like a play offering. New:
   // no chip, prose subtly muted with a "Jerry passed" tag. Fixes the
@@ -16203,6 +16275,41 @@ setJerryHistory(prev => {
         )}
       </View>
       <Text style={{color: isPass ? THEME.textDim : THEME.text, fontSize:12, lineHeight:17, fontStyle: isPass ? 'italic' : 'normal'}}>{cleanShort}</Text>
+      {_readRec && (
+        <View style={{flexDirection:'row',alignItems:'center',gap:6,marginTop:7,paddingTop:6,borderTopWidth:1,borderTopColor:THEME.border,flexWrap:'wrap'}}>
+          <Text style={{color:THEME.textDim,fontSize:9,fontWeight:'800',letterSpacing:0.4}}>
+            {_readRec.mkt === 'ml' ? 'ML READS' : _readRec.mkt === 'total' ? 'TOTAL READS' : `${_readRec.mkt.toUpperCase()} READS`}
+          </Text>
+          <Text style={{color:THEME.textMuted,fontSize:10,fontVariant:['tabular-nums']}}>
+            {_readRec.w}-{_readRec.l} · {_readRec.hit.toFixed(1)}% · n={_readRec.n}
+          </Text>
+          {_readRec.roi != null && (
+            <Text style={{
+              // theme.ts reserves win/loss red-green for outcomes
+              // ("universal sportsbook convention") and `sharp` is the
+              // STRONG-tier cyan — using it here would read as a tier.
+              color: _readRec.roi > 0 ? THEME.win : _readRec.roi < 0 ? THEME.loss : THEME.textMuted,
+              fontSize:10, fontWeight:'800', fontVariant:['tabular-nums'],
+            }}>
+              {_readRec.roi > 0 ? '+' : ''}{_readRec.roi.toFixed(1)}% ROI
+            </Text>
+          )}
+          {/* The hit rate is the thing that misleads here, so when a market
+              clears the break-even on volume and still loses money at the
+              real price, say so in words rather than leaving two numbers to
+              be reconciled by the reader.
+              The threshold is the -110 break-even (52.38%), not a round
+              number: "wins more often than a -110 bet needs, and still
+              loses" is the exact condition worth naming. NCAAB ml sits at
+              54.1% / -13.08%, so an arbitrary >55% cut would have missed
+              the case this was built for. */}
+          {_readRec.roi != null && _readRec.roi < 0 && _readRec.hit > 52.38 && (
+            <Text style={{color:THEME.warn,fontSize:9,fontStyle:'italic'}}>
+              wins more than half and still loses — priced as chalk
+            </Text>
+          )}
+        </View>
+      )}
     </View>
   );
 })()}

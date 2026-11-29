@@ -273,20 +273,115 @@ def _avg_ml(bookmakers, team_name):
     return _posted_price(vals)
 
 
-#: adjEM differential -> expected game margin. Fitted 2026-11-06 against two
-#: independent targets: 0.973 vs actual final margins (n=134) and 0.935 vs the
-#: posted close_spread (n=189). Replaces a /3.0 divisor ported from the client
-#: that was wrong by ~3x and fabricated an 11.77-point spread_edge on every
-#: game. See compute_projections.__doc__.
+#: adjEM differential -> expected game margin, fitted 2026-11-06 against two
+#: independent targets (0.973 vs actual final margins n=134, 0.935 vs the
+#: posted close_spread n=189) with NO venue term in the regression.
+#:
+#: SUPERSEDED 2026-11-29 and kept for provenance, not retired: the omitted
+#: venue term biased this slope upward (see compute_projections.__doc__). The
+#: live path uses ADJ_EM_SLOPE + NCAAB_HFA_POINTS below. `_client_parity_self_test`
+#: still pins app/index.tsx to this value because the client's own fallback is
+#: being moved to the pair in the same change; when the client no longer
+#: declares NCAAB_ADJ_EM_TO_MARGIN the test moves with it.
 ADJ_EM_TO_MARGIN = 0.97
 
+#: ── 2026-11-29 · compute_projections HAD NO HOME-COURT TERM ───────────────
+#: adj_em is a NEUTRAL-SITE per-100-possession efficiency margin. The line is
+#: not neutral-site. Nothing here added a venue term, so every true home game
+#: was projected as if played on neutral floor -- for the whole season.
+#:
+#: MEASURED on the 703 graded games from 11-06 with a stored snapshot, where
+#: edge = projected_spread - market home margin:
+#:
+#:     true HOME games     n=531   mean edge -2.834   t=-13.4   leans home 25%
+#:     NEUTRAL-SITE games  n=172   mean edge +0.179   t= +0.7   leans home 50%
+#:
+#: On neutral floors the projection is unbiased and splits its leans exactly
+#: 86/172. On home floors it is ~3 points short and prefers the AWAY team on
+#: three games in four. That is a missing venue term and nothing else.
+#:
+#: THIS WAS ALREADY KNOWN AND ROUTED AROUND, NOT FIXED. ncaab_conviction.py
+#: says so in its own header -- "The HFA term is the find. compute_projections
+#: has NO home-court term at all" -- and built margin_estimate() to recompute
+#: from adj_em_gap rather than read this column. ncaab_mc_simulator carries
+#: HFA_POINTS = 3.5. app/index.tsx:12806 DISPLAYS "HCA: 3.5 pts" to the user
+#: while app/index.tsx applies none of it to its own projection. So three
+#: siblings had the term and the column every surface actually reads did not
+#: ([[feedback_a_writer_in_no_workflow]], [[feedback_fix_every_writer_to_the_table]]).
+#:
+#: WHY IT MATTERED. spread_edge = projected_spread + close_spread feeds
+#: compute_sweat_score (:434) and compute_primary_play (:306). A projection
+#: ~3 points short on home favourites makes |spread_edge| BIGGER, so 40 extra
+#: games of 827 cleared the 2.0 PRIME gate on a phantom edge -- the same
+#: failure mode as the /3 divisor, one third the size and only on home floors.
+#: It did NOT corrupt the published pick side (76.1% home, and HIGHER on home
+#: floors at 77.5% than on neutral at 71.4% -- the pick is chalk-driven), but
+#: it did reach user-facing prose: generate_ncaab_game_reads.py renders
+#: "Model likes {fav} by {x} more than market", which fired 499 times and
+#: named the AWAY team 388 of them (78%). With the term: 240 home / 219 away.
+#:
+#: THE SLOPE MOVES WITH IT -- textbook omitted-variable bias. 0.97 was fitted
+#: without a venue term, so the slope absorbed part of it. ncaab_conviction
+#: fitted the pair JOINTLY (slope 0.8715, HFA +3.63) and that slope is
+#: imported here rather than re-fitted, so there is one slope in the repo.
+#:
+#: THE MAGNITUDE IS FITTED AGAINST ACTUAL MARGINS, NOT THE LINE. Fitting this
+#: against the close is exactly how projected_spread became a rescaled copy of
+#: the line ([[feedback_our_own_projection_is_fit_to_the_line]]). Four
+#: independent estimates of the NCAAB venue term:
+#:
+#:     2.21   11-07..11-28 pool, vs ACTUAL final margins   t=+3.7  n=531
+#:     2.83   11-07..11-28 pool, vs the CLOSING LINE       t=+13.4 n=531
+#:     3.63   ncaab_conviction.HFA_POINTS, jointly fitted 11-01..11-06
+#:     3.50   ncaab_mc_simulator.HFA_POINTS, literature prior (~3-4)
+#:
+#: 2.5 is the midpoint of the two measured on this pool. Scored on
+#: 11-07..11-28 (n=667) against actual margins, per-venue bias:
+#:
+#:     slope/HFA        HOME bias          NEUTRAL bias      mean |bias|
+#:     0.9700 / 0.00    +1.022  t=+1.7     -0.971  t=-1.0        1.009
+#:     0.8715 / 2.00    +0.007  t=+0.0     -0.780  t=-0.8        0.203
+#:     0.8715 / 2.50    -0.493  t=-0.9     -0.780  t=-0.8        0.566
+#:     0.8715 / 3.63    -1.623  t=-2.8     -0.780  t=-0.8        1.409
+#:
+#: 2.00 is the optimum ON THIS POOL and is NOT chosen: picking a pool optimum
+#: below every independent prior is the curve-fit that produced the 0.97
+#: ([[feedback_measure_the_rule_you_are_coding]]). 2.5 sits inside the band of
+#: independent estimates, cuts mean per-venue |bias| from 1.009 to 0.566, and
+#: leaves home-floor bias insignificant. The residual -0.78 on neutral floors
+#: is a SLOPE/scale issue no venue term can fix and is left measured, not
+#: patched.
+#:
+#: Re-tune ONLY these two numbers, and only against actual margins.
+NCAAB_HFA_POINTS = 2.5
 
-def compute_projections(home, away):
+try:
+    from ncaab_conviction import ADJ_EM_SLOPE
+except ImportError:                                            # pragma: no cover
+    # ncaab_conviction imports nothing but `math`, so this should not fire.
+    # If it ever does, a silent fallback to a DIFFERENT slope would put two
+    # models in one column ([[feedback_a_derived_column_can_hold_two_models]]),
+    # so the fallback is the same number with a loud note rather than 0.97.
+    print('  ⚠ could not import ADJ_EM_SLOPE from ncaab_conviction — using '
+          'the literal 0.8715; the two files are now free to drift')
+    ADJ_EM_SLOPE = 0.8715
+
+
+def compute_projections(home, away, neutral=False):
     """Compute projected_spread (positive = home favored), projected_total,
     pace, and per-team predicted points using KenPom efficiency formulas.
 
-    Ported from client-side calcGameSweatScore NCAAB branch (line 2678):
-      predictedSpread = (home.adjEM - away.adjEM) * ADJ_EM_TO_MARGIN
+    `neutral` suppresses the home-court term. Default False, because the
+    builder writes rows before enrich_ncaab_venue.py resolves the venue
+    (ncaab_pipeline.yml runs this at step 349 and the venue enrichment at
+    415) and 75.5% of the graded pool is a true home game — so an unknown
+    venue is better served by applying the term than by omitting it. When the
+    stored row already carries is_neutral_site the builder passes it through,
+    and enrich_ncaab_venue re-derives projected_spread whenever it flips the
+    flag, so a neutral-site row does not keep a home-court projection.
+
+      predictedSpread = (home.adjEM - away.adjEM) * ADJ_EM_SLOPE
+                        + (0 if neutral else NCAAB_HFA_POINTS)
       projectedTotal  = ((avg_oe + avg_de) / 2 / 100) * pace * 2
 
     == 2026-11-06 · THE /3 DIVISOR FABRICATED AN 11-POINT EDGE ON EVERY GAME
@@ -341,11 +436,20 @@ def compute_projections(home, away):
         "model_pred_home_points": None,
         "model_pred_away_points": None,
         "adj_em_gap": None,
+        # Not a table column — returned so callers and the self-test can see
+        # which venue assumption produced this projection.
+        "projection_hfa_applied": None,
     }
     if None in (h_em, a_em):
         return out
     out["adj_em_gap"] = round(float(h_em) - float(a_em), 2)
-    out["projected_spread"] = round(out["adj_em_gap"] * ADJ_EM_TO_MARGIN, 2)
+    # 2026-11-29: the venue term. See NCAAB_HFA_POINTS above for why it was
+    # absent, what it cost, and why the magnitude is 2.5 rather than the
+    # 3.63 its sibling module fitted against a different window.
+    out["projected_spread"] = round(
+        out["adj_em_gap"] * ADJ_EM_SLOPE
+        + (0.0 if neutral else NCAAB_HFA_POINTS), 2)
+    out["projection_hfa_applied"] = 0.0 if neutral else NCAAB_HFA_POINTS
 
     if None not in (h_oe, a_oe, h_de, a_de, h_tempo, a_tempo):
         pace = (float(h_tempo) + float(a_tempo)) / 2.0 - 2.5
@@ -809,10 +913,19 @@ def compute_primary_play(ctx, alias_map=None):
 # ─── orchestration ──────────────────────────────────────────────────────────
 
 def fetch_stored_orientation(event_ids):
-    """game_id -> (home_team, away_team) for rows that already exist.
+    """game_id -> (home_team, away_team, is_neutral_site) for existing rows.
 
     B252: the builder must not flip an existing row's home/away, so it has
-    to know which way the stored row faces. Batched `in.()` rather than one
+    to know which way the stored row faces.
+
+    2026-11-29: the third element is the venue flag, read here because
+    compute_projections now needs it and this is already the one batched read
+    of the stored rows. enrich_ncaab_venue.py owns WRITING that column; this
+    only reads whatever it last resolved, so a row whose venue is already
+    known is projected correctly on the very first rebuild instead of waiting
+    for the enrichment step 66 lines later in the workflow.
+
+    Batched `in.()` rather than one
     request per game, and a batch that errors is SKIPPED rather than
     treated as "no stored row" — reading a failure as absence would re-
     enable the very flip this prevents
@@ -827,7 +940,8 @@ def fetch_stored_orientation(event_ids):
             r = requests.get(
                 f'{SUPABASE_URL}/rest/v1/ncaab_game_context',
                 headers=READ_HEADERS, timeout=30,
-                params={'select': 'game_id,home_team,away_team',
+                params={'select': 'game_id,home_team,away_team,'
+                                  'is_neutral_site',
                         'game_id': f'in.({quoted})'})
         except Exception as e:                                 # noqa: BLE001
             print(f'  ⚠ stored-orientation batch {i // 100} raised '
@@ -840,17 +954,20 @@ def fetch_stored_orientation(event_ids):
             continue
         for row in (r.json() or []):
             out[str(row.get('game_id'))] = (row.get('home_team'),
-                                            row.get('away_team'))
+                                            row.get('away_team'),
+                                            row.get('is_neutral_site'))
     return out
 
 
 def build_context_row(event, team_stats, alias_map, stored_orientation=None):
     """Build a single ncaab_game_context row from an Odds API event.
 
-    `stored_orientation` maps game_id -> (home_team, away_team) as already
-    stored. When the stored row is oriented the other way round, the raw
-    team names are swapped before anything is computed, so this row never
-    flips an existing row's home/away. See the B252 block below.
+    `stored_orientation` maps game_id -> (home_team, away_team,
+    is_neutral_site) as already stored. When the stored row is oriented the
+    other way round, the raw team names are swapped before anything is
+    computed, so this row never flips an existing row's home/away. See the
+    B252 block below. The venue flag is read for compute_projections' home-
+    court term and is orientation-independent.
     """
     away_raw = event.get("away_team")
     home_raw = event.get("home_team")
@@ -955,7 +1072,16 @@ def build_context_row(event, team_stats, alias_map, stored_orientation=None):
     away_ml = _avg_ml(bookmakers, away_raw)
     home_ml = _avg_ml(bookmakers, home_raw)
 
-    proj = compute_projections(home_stats, away_stats)
+    # 2026-11-29 · the venue term needs the venue. `is_neutral_site` is a
+    # property of the building, so the B252 orientation swap above cannot
+    # change it. None means "not resolved yet" -> treated as a home game,
+    # which is right 75.5% of the time and corrected by
+    # enrich_ncaab_venue.py when it resolves the venue (and that step
+    # re-derives projected_spread, so the wrong assumption does not persist).
+    # len() guarded: a caller passing the old 2-tuple must not raise here.
+    _neutral = bool(_stored[2]) if (_stored and len(_stored) > 2) else False
+
+    proj = compute_projections(home_stats, away_stats, neutral=_neutral)
     conf_net, conf_breakdown = compute_confluence(home_stats, away_stats)
 
     sweat = compute_sweat_score(
@@ -1244,6 +1370,70 @@ def _juice_gate_self_test() -> int:
     return 1 if failures else 0
 
 
+def _venue_term_self_test() -> int:
+    """Pin the home-court term that compute_projections went a season without.
+
+    A constant with no test is a constant that can be edited back to zero by
+    anyone who finds it suspicious, and the evidence for it lives in a
+    comment ([[feedback_comment_asserting_a_measurement]]). So: assert the
+    term exists, that it is zero at a neutral site, and that its magnitude
+    stays inside the band spanned by the four independent estimates. A future
+    re-tune outside that band fails loudly instead of landing silently.
+    """
+    failures, checks = 0, []
+    H = {'adj_em': 10.0, 'adj_oe': 110.0, 'adj_de': 100.0, 'tempo': 70.0}
+    A = {'adj_em': 0.0, 'adj_oe': 105.0, 'adj_de': 105.0, 'tempo': 68.0}
+
+    home = compute_projections(H, A, neutral=False)
+    neut = compute_projections(H, A, neutral=True)
+    ps_h, ps_n = home['projected_spread'], neut['projected_spread']
+
+    checks.append((abs((ps_h - ps_n) - NCAAB_HFA_POINTS) < 0.005 + 1e-9,
+                   f'home court adds exactly NCAAB_HFA_POINTS '
+                   f'({NCAAB_HFA_POINTS})',
+                   f'home {ps_h} - neutral {ps_n} = {ps_h - ps_n}'))
+    # projected_spread is round(…, 2), so the tolerance is half a cent, not
+    # 1e-6 — and the comparison is against the ROUNDED expectation so this
+    # cannot pass on a value that merely looks close.
+    checks.append((ps_n == round(10.0 * ADJ_EM_SLOPE, 2),
+                   'neutral site is slope * adj_em_gap with no venue term',
+                   f'got {ps_n}, expected {round(10.0 * ADJ_EM_SLOPE, 2)}'))
+    # The band of independent estimates: 2.21 (vs actual margins) at the low
+    # end, 3.63 (ncaab_conviction's joint fit) at the high end.
+    checks.append((2.2 <= NCAAB_HFA_POINTS <= 3.63,
+                   'NCAAB_HFA_POINTS is inside the measured band [2.2, 3.63]',
+                   f'{NCAAB_HFA_POINTS} is outside the evidence'))
+    checks.append((home['projection_hfa_applied'] == NCAAB_HFA_POINTS
+                   and neut['projection_hfa_applied'] == 0.0,
+                   'projection_hfa_applied reports the venue assumption',
+                   f"home={home['projection_hfa_applied']} "
+                   f"neutral={neut['projection_hfa_applied']}"))
+    # A home team with NO efficiency edge must still be projected to win, or
+    # the term is not reaching the sign of the projection.
+    even = compute_projections({'adj_em': 5.0}, {'adj_em': 5.0}, neutral=False)
+    even_n = compute_projections({'adj_em': 5.0}, {'adj_em': 5.0}, neutral=True)
+    checks.append((even['projected_spread'] > 0
+                   and abs(even_n['projected_spread']) < 1e-6,
+                   'two equal teams: home favoured on home floor, pick-em '
+                   'at a neutral site',
+                   f"home {even['projected_spread']} "
+                   f"neutral {even_n['projected_spread']}"))
+    # The slope must be the jointly-fitted one, not the venue-free 0.97 --
+    # that pairing over-projects every favourite.
+    checks.append((abs(ADJ_EM_SLOPE - 0.8715) < 1e-9,
+                   'ADJ_EM_SLOPE is the jointly-fitted 0.8715',
+                   f'got {ADJ_EM_SLOPE}'))
+
+    for ok, name, detail in checks:
+        if not ok:
+            failures += 1
+        print(f'  {"ok  " if ok else "FAIL"} {name}'
+              f'{"" if ok else "  <- " + detail}')
+    print(f'\n{"PASS" if not failures else "FAIL"}: '
+          f'{len(checks) - failures}/{len(checks)} venue-term cases')
+    return 1 if failures else 0
+
+
 def _client_parity_self_test() -> int:
     """The client re-implements this module's spread math. Pin the two together.
 
@@ -1287,6 +1477,39 @@ def _client_parity_self_test() -> int:
                        f"client constant {got} == pipeline {ADJ_EM_TO_MARGIN}",
                        f"client={got} pipeline={ADJ_EM_TO_MARGIN}"))
 
+    # ── 2026-11-29 · PIN THE VENUE TERM IN BOTH WRITERS ──────────────────
+    # The /3 divisor survived here for thirteen days after the pipeline
+    # dropped it, and the only reason it was ever caught is that this test
+    # reads the client. A venue term added to one writer and not the other
+    # is the same bug with a different constant, so both numbers are pinned
+    # the moment they exist.
+    for name, want in (("NCAAB_ADJ_EM_SLOPE", ADJ_EM_SLOPE),
+                       ("NCAAB_HFA_POINTS", NCAAB_HFA_POINTS)):
+        mm = re.search(name + r"\s*=\s*([0-9.]+)", src)
+        if mm is None:
+            checks.append((False, f"client declares {name}", "absent"))
+        else:
+            g = float(mm.group(1))
+            checks.append((abs(g - want) < 1e-9,
+                           f"client {name} {g} == pipeline {want}",
+                           f"client={g} pipeline={want}"))
+
+    # The client's adjEM fallback must actually ADD the term, not merely
+    # declare the constant. A declared-and-unused constant is exactly the
+    # state this file was already in: it PRINTS "HCA: 3.5 pts" to the user
+    # while projecting none of it.
+    checks.append((
+        re.search(r"\*\s*NCAAB_ADJ_EM_SLOPE\s*\n?\s*\+\s*NCAAB_HFA_POINTS",
+                  src) is not None,
+        "client's adjEM projection adds NCAAB_HFA_POINTS",
+        "constant declared but not in the projection expression"))
+
+    # The superseded constant must not still be multiplying the adjEM gap.
+    checks.append((
+        "awayTeam.adjEM) * NCAAB_ADJ_EM_TO_MARGIN" not in src,
+        "client no longer projects with the venue-free 0.97 slope",
+        "the pre-venue-term slope is still in the projection"))
+
     # The divisor must be gone from the client's NCAAB branch.
     checks.append(("(homeTeam.adjEM - awayTeam.adjEM) / 3" not in src,
                    "client no longer divides adjEM gap by 3", "divisor present"))
@@ -1315,8 +1538,10 @@ if __name__ == "__main__":
         # report one defect while hiding another
         # (feedback_early_bail_before_the_fixed_gate).
         _rc_juice = _juice_gate_self_test()
+        _rc_venue = _venue_term_self_test()
         _rc_client = _client_parity_self_test()
-        raise SystemExit(1 if (_rc_juice or _rc_client) else 0)
+        raise SystemExit(
+            1 if (_rc_juice or _rc_venue or _rc_client) else 0)
     try:
         from season_gate import season_gate_or_exit
         season_gate_or_exit('NCAAB')

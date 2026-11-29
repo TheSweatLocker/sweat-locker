@@ -414,6 +414,40 @@ jobs:
           cd mlb_pipeline
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "enrich_ncaab_venue.py" python enrich_ncaab_venue.py --days 3 --days-back 2
 
+      # ══ 2026-11-29 · SHADOW THE SPREAD SIGNAL — PUBLISHES NOTHING ═══════
+      # Fading our own corrected projection measured 59.3% / +13.25% ROI at
+      # |edge| >= 4 on n=177, with the negative correlation a fade requires
+      # and four controls passed. It is still NOT a bet: no out-of-sample
+      # (every game is 2026-11-01..11-28), it does not clear 3 SE, and it is
+      # non-monotone in line size. A leak-free historical backfill is
+      # impossible because the only stored ratings are season-final.
+      #
+      # So it accumulates a forward record at zero exposure instead of being
+      # argued about. Writes engine_shadow_picks only — no published pick,
+      # no card, no receipt.
+      #
+      # ORDERING IS THE POINT: this runs AFTER enrich_ncaab_venue because the
+      # projection now carries a home-court term that is zero at a neutral
+      # site, and 24.5% of the November slate is neutral-site. Stamping
+      # before the venue is resolved would freeze a projection with 2.5
+      # phantom points in it, and the write is write-once by design
+      # (resolution=ignore-duplicates + on_conflict), so that bad stamp would
+      # be the one that sticks.
+      #
+      # --days 1: NCAAB context refreshes a 5-day horizon, so a stamp written
+      # days early would freeze a line against a projection still being
+      # rebuilt.
+      - name: NCAAB spread-signal shadow (writes no pick)
+        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          python ncaab_fade_shadow.py --self-test
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "ncaab_fade_shadow.py" python ncaab_fade_shadow.py --days 1
+
       # == 2026-11-12 . NCAAB's TOTAL PROJECTION IS SIX POINTS LOW ==========
       # projected_total vs the real total, games with a POSTABLE close only:
       #
@@ -1141,6 +1175,13 @@ jobs:
           # SECOND time — 14 fixtures, 28 rows, with the line on the row
           # that never gets a score. Idempotent; prints "none" when clean.
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "repair_ncaab_fixture_integrity.py" python repair_ncaab_fixture_integrity.py --apply --delete-dupes
+          # 2026-11-29: grade the spread-signal shadow the moment the finals
+          # land. Read-only — it prints the forward record and writes
+          # nothing. It lives HERE rather than in the morning block because
+          # a shadow nobody reads is the same as no shadow
+          # ([[feedback_a_writer_in_no_workflow]]), and the resolver that
+          # makes it gradeable has just run two lines above.
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "ncaab_fade_shadow.py --report" python ncaab_fade_shadow.py --report --report-days 60
 
       # ══ 2026-11-14 · RECEIPT GRADING RAN BEFORE THE FINALS EXISTED ══
       # grade_public_receipts is sequenced in nightly_cross_sport.sh, which

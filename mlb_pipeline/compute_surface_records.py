@@ -1326,6 +1326,140 @@ SHARP_LEGACY_ERA_START = dt.date(2026, 8, 20)
 SHARP_LEGACY_FROZEN = {'MLB': (455, 297, 9, 110.73)}
 
 
+def _pick_game_read(market: str) -> list[dict]:
+    """The per-game READ on game detail, split BY MARKET. One market per call.
+
+    ══ 2026-11-29 · ONE POOLED ROW HID TWO SURFACES THAT DISAGREE ══════════
+    `pick_game_read` above already measures this surface (B74a, 2026-10-10)
+    and is not being replaced — it stays exactly as it is. What it cannot do
+    is answer the question Andy asked on 11-28, because of two choices in it:
+
+      1. IT POOLS EVERY MARKET into one row per sport. Measured separately on
+         NCAAB public_receipts, PRICED rows only, the halves point opposite
+         ways at nearly identical hit rates:
+
+             NCAAB  game_read  total   53.8%  n=249  ROI  +2.72%
+             NCAAB  game_read  ml      54.1%  n=294  ROI -13.08%
+             NCAAB  game_read  rl      48.6%  n=144  ROI  -7.24%
+
+         The ML read clears the -110 break-even on volume and still loses
+         13%, because it is all chalk at real prices. It is how
+         `Southern Illinois ML, conviction 72` at -270 became a parlay leg.
+         Pooled, these cancel ([[feedback_one_weight_cannot_carry_two_markets]]).
+
+      2. IT GRADES EVERYTHING AT A FLAT -110, and says so: "pick_odds exists
+         but is sparse on this surface, and assuming a price we do not have
+         is exactly the B73c mistake." That reasoning is sound for a totals
+         read, where -110 IS the posted price. It is not sound for a
+         moneyline: an ML at -270 scored as -110 is credited 0.909u per win
+         instead of 0.370u
+         ([[feedback_an_unpriced_moneyline_rate_is_not_a_record]]). Measured,
+         the same NCAAB ml rows read:
+
+             priced at the posted odds   54.1%  n=294  ROI -13.08%
+             graded at a flat -110       64.7%  n=408  ROI +23.52%
+
+         A 36-point ROI swing, and the flat-110 version is the one the app
+         has been showing. The pooled NCAAB `game_read` row reads +9.49% on
+         n=884 while EVERY market inside it is negative or barely positive.
+
+    So this picker is the PRICED, PER-MARKET view, and the two coexist: the
+    pooled flat-110 row keeps the larger denominator, this one keeps the real
+    price. Anyone comparing them must expect different n — stated here
+    because two records for one surface is otherwise a drift bug
+    ([[feedback_two_writers_two_words_for_a_flip]]).
+
+    PRICED ROWS ONLY, and the drop count is printed every run. 148 of the ml
+    rows and 391 of the total rows carry no `pick_odds`; they are reported
+    and excluded rather than assigned a price that was never posted. That is
+    why game_read_total is materially smaller than the pooled surface.
+
+    `surface` is free text and the primary key is (sport, surface,
+    window_key), so `game_read_ml` / `game_read_total` need no migration.
+
+    COVERAGE IS KEPT HERE, deliberately, against this module's own rule that
+    "coverage stubs never counted". That rule is right for a published-pick
+    surface, where COVERAGE means the engine declined and counting it would
+    invent a record for a bet nobody was offered. A game read is different:
+    it is a per-game informational read, app/index.tsx states "COVERAGE is
+    not a publishable tier", and on this surface COVERAGE is not a rejected
+    play — it IS the population. `pick_game_read` already makes the same
+    choice by not filtering on tier.
+
+    conviction 0 IS still excluded: that is a withdrawal, not a low score
+    ([[feedback_conviction_zero_is_a_withdrawal_not_a_low_score]]). On this
+    surface that exclusion matters more than usual — the 27 withdrawn NCAAB
+    ml rows went **26-1 (96.3%)**, so leaving them in lifts the pooled hit
+    rate on a population the engine had explicitly declined.
+
+    Preseason is excluded through the shared `_is_preseason` gate, same as
+    `pick_game_read` — 24 NFL game_read rows were preseason.
+    """
+    url = (f'{SB}/rest/v1/public_receipts'
+           f'?surface=eq.game_read&market=eq.{market}'
+           f'&result=in.(Win,Loss,Push,WIN,LOSS,PUSH)'
+           f'&select=id,sport,game_date,market,tier,conviction,pick_odds,result'
+           # OFFSET paging with no ORDER BY can repeat or skip a row
+           # ([[feedback_offset_paging_on_a_nonunique_key_fabricates]]).
+           f'&order=id.asc')
+    out: list[dict] = []
+    no_price = withdrawn = preseason = 0
+    try:
+        rows = list(_paged(url))
+    except Exception as e:                                     # noqa: BLE001
+        print(f'  ⚠ game_read_{market}: fetch failed ({type(e).__name__}) — '
+              f'emitting no rows rather than a partial record')
+        return []
+    for r in rows:
+        cls = _classify(r.get('result'))
+        if cls is None:
+            continue
+        try:
+            if r.get('conviction') is not None and float(r['conviction']) <= 0:
+                withdrawn += 1
+                continue
+        except (TypeError, ValueError):
+            pass
+        if r.get('pick_odds') is None:
+            no_price += 1
+            continue
+        sport = str(r.get('sport') or '').upper()
+        if not sport:
+            continue
+        try:
+            d = dt.date.fromisoformat(str(r['game_date'])[:10])
+        except Exception:
+            continue
+        if _is_preseason(sport, d):
+            preseason += 1
+            continue
+        out.append({'sport': sport, 'date': d,
+                    'result': cls, 'stake': 1.0,
+                    'payout': _american_win_payout(r.get('pick_odds'))})
+    if no_price or withdrawn or preseason:
+        print(f'  game_read_{market}: {len(out)} priced+graded · '
+              f'{no_price} dropped for no price · '
+              f'{withdrawn} withdrawn (conviction 0) · '
+              f'{preseason} preseason')
+    return out
+
+
+def pick_game_read_ml() -> list[dict]:
+    return _pick_game_read('ml')
+
+
+def pick_game_read_total() -> list[dict]:
+    return _pick_game_read('total')
+
+
+def pick_game_read_rl() -> list[dict]:
+    return _pick_game_read('rl')
+
+
+def pick_game_read_spread() -> list[dict]:
+    return _pick_game_read('spread')
+
+
 def pick_sharp_card() -> list[dict]:
     """Sharp Card composite (sides + props combined) — reads directly from
     daily_surface_records.sharp_card, the authoritative per-day rollup
@@ -1754,6 +1888,16 @@ SURFACES = {
     'nhl_sides':   pick_nhl_sides,
     'ncaab_sides': pick_ncaab_sides,
     'ufc_sides':   pick_ufc_sides,
+    # ══ 2026-11-29 · the per-game READ, split by market AND priced ════════
+    # `game_read` above stays as it is: pooled across markets, flat -110.
+    # These are the per-market view at the real posted price, because pooled
+    # and flat-110 are exactly what hid NCAAB ml at 64.8%/-8.80% beside
+    # total at 54.9%/+5.48%. See _pick_game_read for the full reasoning and
+    # for why the denominators differ from the pooled row.
+    'game_read_ml':     pick_game_read_ml,
+    'game_read_total':  pick_game_read_total,
+    'game_read_rl':     pick_game_read_rl,
+    'game_read_spread': pick_game_read_spread,
 }
 
 
