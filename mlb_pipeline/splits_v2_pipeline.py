@@ -38,6 +38,11 @@ def today_et() -> str:
     return (datetime.now(timezone.utc) - timedelta(hours=4)).strftime("%Y-%m-%d")
 
 
+# Module-level so the collapse can be measured against its own absence on
+# IDENTICAL inputs. Flipping it is the only honest before/after: re-running
+# the whole aggregator also pulls fresh feed data and mixes the two effects.
+COLLAPSE_RELABELLED = True
+
 SPORT_CTX_TABLE = {
     "MLB":   "mlb_game_context",
     "NFL":   "nfl_game_context",
@@ -612,6 +617,60 @@ def compute_splits_summary(sport: str, game_id: str) -> dict:
     # cleatz_signals.sharp_bets_pct, which is the root of all three symptoms.
     UNRELIABLE_SOURCES = {"cz"}
 
+    # ══ 2026-11-29 · `oc` IS A RELABELLED COPY OF `so` ══════════════════
+    # write_line_snapshot.py reads <sport>_game_context.oddscrowd_snapshot and
+    # stamps EVERY row 'source': 'oddscrowd' (line 193). That column stopped
+    # being OddsCrowd-only long ago: its payload now carries the real source
+    # inside `raw`, and for college basketball it is ScoresAndOdds on every
+    # row — 928 of 928 NCAAB line_snapshot rows under source='oddscrowd'
+    # carry raw.source='so' since 2026-11-01 (NBA 93%, NHL 83%, NFL 0%).
+    # archive_public_splits then reads those back into oc_* columns, so the
+    # same feed arrives here twice under two names.
+    #
+    # MEASURED: on a shared NCAAB game, 41 of 41 game_ids overlap and 8 of 8
+    # values are byte-identical. `sources_present` listed BOTH on 45.5% of
+    # NCAAB / 50.7% of NBA / 57.3% of NHL written summaries.
+    #
+    # WHAT IT COST, measured by running this function twice on IDENTICAL v2
+    # rows with COLLAPSE_RELABELLED off then on (2026-11-29, 66 games):
+    #
+    #   sources_agree fell on 30 of 294 cells, ALWAYS downward
+    #     3 -> 2 on 28,  2 -> 1 on 2      (NBA 26, NHL 4, NCAAB 0 today)
+    #   triple_confirmed shrank on 12 games (10 NBA, 2 NHL)
+    #   money/bets averages moved on 78 cells: mean 0.37pp, max 1.8pp
+    #
+    # I first wrote here that the averages were SAFE because averaging a value
+    # with an identical copy returns the same mean. That is wrong whenever a
+    # THIRD source is present: mean(oc=V, so=V, fr=X) double-weights V, while
+    # mean(so=V, fr=X) weights each voice once. The shift is small but real,
+    # and it was always in the direction of over-weighting ScoresAndOdds.
+    #
+    # The vote count is the serious part. `triple_confirmed` fires at >= 3,
+    # so a TWO-voice game could reach the three-voice flag on a duplicate.
+    #
+    # NCAAB shows 0 changed cells today only because its archive window
+    # (captured_at >= game_date T00:00 UTC = 7pm ET the night before) pulls
+    # the PREVIOUS evening's slate, so today's oc rows carry yesterday's
+    # game_ids. Historically both names were listed on 45.5% of NCAAB rows.
+    #
+    # Collapsed on EVIDENCE, not on the name: an 'oc' reading is dropped only
+    # where 'so' reports the SAME (market, side, metric) with an equal value.
+    # NFL's oc rows are genuine OddsCrowd and differ, so they survive — a
+    # blanket oc->so rename would have thrown away a real source
+    # (feedback_a_guards_blast_radius).
+    _dupes = 0
+    for (mkt, side, src, metric), row in list(latest.items()):
+        if src != "oc" or not COLLAPSE_RELABELLED:
+            continue
+        twin = latest.get((mkt, side, "so", metric))
+        if twin is not None and twin.get("value") == row.get("value"):
+            del latest[(mkt, side, src, metric)]
+            _dupes += 1
+    if _dupes:
+        summary_dupe_note = _dupes
+    else:
+        summary_dupe_note = 0
+
     # Aggregate per (market, side)
     summary = {"captured_at": ts_max}
     sources_present = set()
@@ -635,6 +694,10 @@ def compute_splits_summary(sport: str, game_id: str) -> dict:
             summary[mkt][side] = side_out
 
     summary["sources_present"] = sorted(sources_present)
+    if summary_dupe_note:
+        # Auditable: a reader can tell a two-voice game from one that only
+        # looked like three.
+        summary["relabelled_duplicates_dropped"] = summary_dupe_note
 
     # Triple-confirmed flags: 3+ sources with money OR bets on same side
     triple = []
