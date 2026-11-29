@@ -82,6 +82,61 @@ def _page(table: str, params: dict, cols: str, cap: int = 60000) -> list:
     return out
 
 
+def _page_keyset(table: str, params: dict, cols: str, key: str = 'id',
+                 cap: int = 2000000) -> tuple[list, bool]:
+    """(rows, complete). Keyset pagination — never OFFSET.
+
+    ══ WHY NOT _page ══════════════════════════════════════════════════════
+    OFFSET makes the database walk and discard every row before the window,
+    so cost grows with depth and a deep page eventually exceeds the
+    statement timeout. Measured here 2026-11-29: an OFFSET walk of
+    line_history died at **41,000 rows** with
+    `57014 canceling statement due to statement timeout`, and the caller
+    could not tell a truncated scan from a complete one — it concluded "396
+    of 400 pairs are not in line_history" off a PARTIAL read.
+    line_history is also the single largest read in this repo (643.5 GiB in
+    get_io_audit, all of it OFFSET paging over this table).
+
+    A keyset walk asks for `key > last_seen` each time, which is an index
+    seek at constant cost regardless of depth.
+
+    Returns `complete` so a caller can never silently reason about a
+    truncated scan again — the whole point of the bug above
+    ([[feedback_deep_offset_paging_times_out]],
+     [[feedback_offset_paging_on_a_nonunique_key_fabricates]]).
+    `key` must be UNIQUE, or a `gt` cursor skips every row sharing the
+    boundary value; `id` is the table's primary key.
+    """
+    out: list = []
+    cursor = None
+    want = cols if key in cols.split(',') else f'{key},{cols}'
+    while True:
+        q = dict(params)
+        q['select'] = want
+        q['order'] = f'{key}.asc'
+        q['limit'] = 1000
+        if cursor is not None:
+            q[key] = f'gt.{cursor}'
+        r = requests.get(f'{SB}/rest/v1/{table}', headers=H_READ, params=q,
+                         timeout=120)
+        if r.status_code != 200:
+            print(f'  ! {table} keyset HTTP {r.status_code}: {r.text[:180]}')
+            return out, False
+        chunk = r.json() or []
+        if not isinstance(chunk, list) or not chunk:
+            break
+        out += chunk
+        cursor = chunk[-1].get(key)
+        if cursor is None:
+            print(f'  ! {table}: no {key} on the last row — cannot continue')
+            return out, False
+        if len(chunk) < 1000:
+            break
+        if len(out) >= cap:
+            return out, False
+    return out, True
+
+
 def plan(ctx_rows: list, res_rows: list, resolve) -> tuple[list, dict]:
     """(patches, stats). Pure, so --self-test can drive it with literals."""
     # TWO PASSES, and the self-test is why. Registering forward+reversed per
@@ -398,6 +453,16 @@ def main() -> int:
                 'game_date,home_team,away_team,close_spread,close_total',
                 cap=5000)
 
+    # `played` is needed by the per-date line_history read below, which
+    # asks only for the dates that actually have a gap.
+    played = [g for g in res if g.get('home_score') is not None
+              and g.get('away_score') is not None]
+    print(f'  with final scores: {len(played)}')
+    print(f'  missing close_spread: '
+          f'{sum(1 for g in played if g.get("close_spread") is None)}'
+          f' · missing close_total: '
+          f'{sum(1 for g in played if g.get("close_total") is None)}')
+
     # ══ 2026-11-29 · CONTEXT IS NOT THE SOURCE ══════════════════════════
     # Measured on the first run of this script: of 404 result rows missing a
     # closing spread, context could fill FOUR. 246 of those games have no
@@ -427,25 +492,62 @@ def main() -> int:
     #     stops the walk long before deep offsets.
     # ([[feedback_deep_offset_paging_times_out]],
     #  [[feedback_92pct_of_line_history_is_a_restatement]])
-    _season_lo = f'{a.season.split("-")[0]}-10-01T00:00:00'
-    _bounds = {'sport': 'eq.NCAAB', 'commence_time': f'gte.{_season_lo}'}
-    lh = _page('line_history',
-               {**_bounds, 'market': 'eq.spread', 'side': 'eq.home'},
-               'matchup,side,line,commence_time', cap=60000)
-    lh_tot = _page('line_history',
-                   {**_bounds, 'market': 'eq.total', 'side': 'eq.over'},
-                   'matchup,side,line,commence_time', cap=60000)
+    # ══ ASK PER DATE, NEVER SCAN THE TABLE ══════════════════════════════
+    # Both a full OFFSET walk and a full keyset walk of line_history die on
+    # `57014 canceling statement due to statement timeout` — the filters
+    # (commence_time / market / side) are not what the table is indexed for,
+    # so ordering by `id` over them still scans. Measured cost of the three
+    # shapes, same filters:
+    #     game_id prefix, one date   200, 1000 rows, 3.5s
+    #     order=id.asc  limit 1      200,    1 row,  0.6s
+    #     no order      limit 1      200,    1 row,  0.4s
+    # The prefix is selective and cheap, so the walk is driven by the ~30
+    # dates that actually need filling instead of the whole season.
+    #
+    # ⚠ The slug carries the UTC date, not the ET one:
+    # `ncaab_20261130_Montana_Arizona_St.` has commence_time 2026-11-30T02:00Z
+    # = 2026-11-29 ET. An evening game crosses midnight UTC, so each ET date
+    # needs BOTH `YYYYMMDD` and the next day's prefix or the late slate is
+    # invisible.
+    import datetime as _dt2
+    need_dates = sorted({g['game_date'] for g in played
+                         if g.get('close_spread') is None
+                         or g.get('close_total') is None})
+    prefixes = set()
+    for d in need_dates:
+        try:
+            dd = _dt2.date.fromisoformat(d)
+        except ValueError:
+            continue
+        prefixes.add(dd.strftime('%Y%m%d'))
+        prefixes.add((dd + _dt2.timedelta(days=1)).strftime('%Y%m%d'))
+    print(f'  dates needing a line: {len(need_dates)} '
+          f'-> {len(prefixes)} game_id prefixes')
+    lh, lh_tot = [], []
+    incomplete = []
+    for pfx in sorted(prefixes):
+        for mkt, side, sink in (('spread', 'home', lh), ('total', 'over', lh_tot)):
+            rows, ok = _page_keyset(
+                'line_history',
+                {'sport': 'eq.NCAAB', 'game_id': f'like.ncaab_{pfx}*',
+                 'market': f'eq.{mkt}', 'side': f'eq.{side}'},
+                'matchup,side,line,commence_time')
+            sink.extend(rows)
+            if not ok:
+                incomplete.append(f'{pfx}/{mkt}')
+    if incomplete:
+        # A truncated scan is indistinguishable from a sparse table, and
+        # reasoning about one as if it were the other is how the previous run
+        # concluded "396 of 400 pairs are absent" off a partial read.
+        print(f'  ⛔ {len(incomplete)} line_history read(s) did NOT complete '
+              f'({", ".join(incomplete[:6])}) — refusing to report coverage '
+              f'or to write, because a truncated read looks exactly like '
+              f'missing data')
+        return 1
     ctx_extra = _ctx_rows_from_line_history(lh, lh_tot, resolve)
     print(f'  result rows {len(res)} · context rows {len(ctx)}'
           f' · line_history-derived rows {len(ctx_extra)}')
     ctx = list(ctx) + ctx_extra
-    played = [g for g in res if g.get('home_score') is not None
-              and g.get('away_score') is not None]
-    print(f'  with final scores: {len(played)}')
-    print(f'  missing close_spread: '
-          f'{sum(1 for g in played if g.get("close_spread") is None)}'
-          f' · missing close_total: '
-          f'{sum(1 for g in played if g.get("close_total") is None)}')
 
     patches, stats = plan(ctx, played, resolve)
     print(f'  fillable: {len(patches)}')

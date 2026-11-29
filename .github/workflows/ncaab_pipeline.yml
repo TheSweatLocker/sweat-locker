@@ -18,6 +18,34 @@ on:
     - cron: '23 20 * * *'   # 4pm  ET  — pre-tip refresh (Odds movement, externals)
     - cron: '23 11 * * *'   # 7am  ET  — overnight resolver (last night's finals + cohorts)
     - cron: '23 15 * * 1'   # 11am ET Mon — weekly KenPom refresh (uses existing ncaab_pipeline.py)
+    #
+    # ══ 2026-11-29 · CATCH-UP SLOTS ════════════════════════════════════════
+    # On 2026-11-29 the 10am slate build and the 4pm refresh BOTH failed to
+    # fire and the day's only run was the 7am slot, 8.5h late. Three daily
+    # slots was not enough redundancy when GitHub drops them.
+    #
+    # These two map to mode=catchup, which matches none of the mode-GATED
+    # build steps — the Panel model, the Monte Carlo simulator, the 4-lens
+    # resolver, the splits scrape and the trends pull all require
+    # `full` or `card_only`, so a catchup run does not redo them.
+    #
+    # It is NOT a no-op, and that is deliberate: 19 steps in this workflow
+    # carry no mode gate at all, and they happen to be exactly the ones that
+    # were empty on the morning of 11-29 — team-form/venue-split enrichment
+    # (the ATS L10 columns), the splits v2 aggregator, the spread/total juice
+    # promotion, last-10 form, alignment and jerry_reads grading. So a
+    # catchup run repairs those on its own, and the readiness check below
+    # promotes it to a full build when the lenses are missing too.
+    #
+    # Cost is therefore a few minutes on a healthy day, not seconds — paid
+    # twice daily to stop a dropped slot costing a whole slate again.
+    #
+    # :41, not :00 or :23. 56.7% of this repo's cron firings sit on :00, the
+    # most contended minute on GitHub's scheduler, and :23 is already taken
+    # by the four above — stacking a retry on the same minute as the slot it
+    # is meant to cover defeats the point.
+    - cron: '41 16 * * *'   # 11:41am ET — catch-up after the 10am slot
+    - cron: '41 18 * * *'   #  1:41pm ET — catch-up before the early tips
   workflow_dispatch:
     inputs:
       mode:
@@ -125,9 +153,57 @@ jobs:
               '23 11 * * *')  echo "mode=resolver_only" >> $GITHUB_OUTPUT ;;
               '23 20 * * *')  echo "mode=card_only"     >> $GITHUB_OUTPUT ;;
               '23 15 * * 1')  echo "mode=kenpom_only"   >> $GITHUB_OUTPUT ;;
+              '41 16 * * *')  echo "mode=catchup"       >> $GITHUB_OUTPUT ;;
+              '41 18 * * *')  echo "mode=catchup"       >> $GITHUB_OUTPUT ;;
               *)             echo "mode=full"          >> $GITHUB_OUTPUT ;;
             esac
           fi
+
+      # ══ 2026-11-29 · A MISSED SLOT HAD NO CATCH-UP PATH ════════════════
+      # Each cron slot above owns its work EXCLUSIVELY, so when a slot does
+      # not fire that work is never done by any other run. On 2026-11-29 the
+      # only run of the day was the 7am slot, 8.5h late at 19:27Z, as
+      # `resolver_only` — it graded last night and skipped the slate build.
+      # The 10am ('23 14') and 4pm ('23 20') slots never fired at all.
+      #
+      # One missed cron emptied FOUR datasets at once, because they are all
+      # steps in this workflow: mc_probabilities 0/45, panel_prediction 0/45,
+      # splits_summary 0/45, season ATS 0/45. The engine holdout is
+      # "<2 lens agreement -> no play", so with mc and panel empty the play
+      # rate fell from 79-87% to 47% and 24 of 38 games got nothing.
+      #
+      # So ANY run now asks whether today's slate is actually built, and
+      # escalates ITSELF to `full` when it is not. Every build step is an
+      # upsert; the enrichers refuse past dates and tipped games on their
+      # own; the resolver leaves a tipped pick frozen. A late escalation
+      # repairs what it can and cannot corrupt what has started.
+      #
+      # continue-on-error: this is a decision input, not a gate. If the
+      # readiness read itself fails it prints escalate=true and the run does
+      # the full build, which is the safe direction.
+      - name: Slate readiness — escalate a missed slot to a full build
+        id: readiness
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          cd mlb_pipeline
+          python ncaab_slate_readiness.py --self-test
+          python ncaab_slate_readiness.py | tee /tmp/readiness.out
+          grep -E '^escalate=' /tmp/readiness.out >> $GITHUB_OUTPUT || true
+
+      - name: Apply escalation
+        id: effective_mode
+        run: |
+          MODE="${{ steps.mode.outputs.mode }}"
+          if [ "${{ steps.readiness.outputs.escalate }}" = "true" ]              && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            echo "::warning::slate not ready — escalating mode '$MODE' to 'full'"
+            MODE=full
+          fi
+          echo "cron mode '${{ steps.mode.outputs.mode }}' -> effective '$MODE'"
+          echo "mode=$MODE" >> $GITHUB_OUTPUT
 
       # ────── KENPOM (Monday 11am ET only — paid API discipline) ──────
       # ══ 2026-10-21 · DAILY IN NOV/DEC, WEEKLY AFTER ══
@@ -157,7 +233,7 @@ jobs:
       # and a date condition that silently evaluates false is the kind of
       # thing that looks like a working weekly cron for a month.
       - name: KenPom refresh (daily early season, weekly after)
-        if: steps.mode.outputs.mode == 'kenpom_only' || steps.mode.outputs.mode == 'full'
+        if: steps.effective_mode.outputs.mode == 'kenpom_only' || steps.effective_mode.outputs.mode == 'full'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -172,6 +248,10 @@ jobs:
           # sample; weekly (Monday = kenpom_only) from January, when 25+
           # games in means two more barely move adj_em.
           MONTH=$(date -u +%m)
+          # RAW mode on purpose, not effective: an ESCALATED run has a stale
+          # or missing slate, so it should refresh ratings even in January
+          # when the cadence is otherwise weekly. Reading effective here
+          # would make an escalated run SKIP the refresh it most needs.
           if [ "${{ steps.mode.outputs.mode }}" = "full" ] \
              && [ "$MONTH" != "11" ] && [ "$MONTH" != "12" ]; then
             echo "month $MONTH: outside the early-season window — ratings refresh is weekly (Monday) now"
@@ -215,7 +295,7 @@ jobs:
       # DELIBERATELY NOT continue-on-error. A permanently-green name check is
       # exactly what let five of these through.
       - name: NCAAB name integrity (must be green)
-        if: steps.mode.outputs.mode != 'resolver_only'
+        if: steps.effective_mode.outputs.mode != 'resolver_only'
         env:
           SUPABASE_URL:  ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY:  ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -231,7 +311,7 @@ jobs:
       # on EVERY USER'S DEVICE, with the key in the bundle and no shared
       # cache, which is one subscription hit once per install per day.
       - name: KenPom fanmatch (daily, app cache)
-        if: steps.mode.outputs.mode != 'resolver_only'
+        if: steps.effective_mode.outputs.mode != 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -247,7 +327,7 @@ jobs:
       # experience_edge_*. Ctx enricher runs daily below (before card build)
       # so newly scheduled games pick up populated fields.
       - name: Pull NCAAB roster physicality (Mon only)
-        if: steps.mode.outputs.mode == 'kenpom_only'
+        if: steps.effective_mode.outputs.mode == 'kenpom_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -277,7 +357,7 @@ jobs:
       # different cadences is comparing a fresh rating to a six-day-old one
       # (feedback_a_pair_needs_same_measure_and_scale).
       - name: NCAAB — KenPom snapshot write
-        if: steps.mode.outputs.mode == 'kenpom_only' || steps.mode.outputs.mode == 'full'
+        if: steps.effective_mode.outputs.mode == 'kenpom_only' || steps.effective_mode.outputs.mode == 'full'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -288,7 +368,7 @@ jobs:
           python ncaab_kenpom_snapshot.py
 
       - name: NCAAB — Torvik snapshot write
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'kenpom_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'kenpom_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -298,7 +378,7 @@ jobs:
           python ncaab_torvik_pull.py
 
       - name: NCAAB — Haslam snapshot write
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'kenpom_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'kenpom_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -314,7 +394,7 @@ jobs:
       # mode runs the full weekly-Monday routine (2026-07-25 fix —
       # was gated on schedule only, making manual runs skip enrichment).
       - name: Refresh NCAAB alias enrichment (Mon + manual)
-        if: (steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'kenpom_only') && (github.event.schedule == '23 15 * * 1' || github.event_name == 'workflow_dispatch')
+        if: (steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'kenpom_only') && (github.event.schedule == '23 15 * * 1' || github.event_name == 'workflow_dispatch')
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -324,7 +404,7 @@ jobs:
 
       # ────── ODDS PULL ──────
       - name: Pull Odds API NCAAB lines
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'odds_only' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'odds_only' || steps.effective_mode.outputs.mode == 'card_only'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -335,7 +415,7 @@ jobs:
 
       # ────── GAME CONTEXT ──────
       - name: Build NCAAB game context
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -405,7 +485,7 @@ jobs:
       # after-its-readers ordering bug as compute_align_status_ncaab on
       # 11-11.
       - name: NCAAB venue + neutral-site flag (ESPN)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -438,7 +518,7 @@ jobs:
       # days early would freeze a line against a projection still being
       # rebuilt.
       - name: NCAAB spread-signal shadow (writes no pick)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -506,7 +586,7 @@ jobs:
       # NOT continue-on-error: a missing column is the one failure that
       # silently blanks a sport, which is exactly what should stop a run.
       - name: NCAAB — verify client-read columns exist
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -520,7 +600,7 @@ jobs:
       # tendency signal. 10 team_form_season signals seeded in
       # 20260817_ncaab_season_signals.sql.
       - name: Pull NCAAB season trends from teamrankings
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -530,7 +610,7 @@ jobs:
           python pull_teamrankings_trends.py --sport NCAAB
 
       - name: Enrich NCAAB game context with season trends
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -574,7 +654,7 @@ jobs:
       # NCAAF pattern shipped tonight). Silent no-op during offseason
       # (no games in ctx → 0 correlations). Populates on Nov 3+.
       - name: ScoresAndOdds — scrape NCAAB splits
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -732,7 +812,7 @@ jobs:
       # tracked, but at least the numbers now appear in the log every night
       # instead of a prop script reporting success.
       - name: Refresh NCAAB signal_registry from graded games (write-gated)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -744,7 +824,7 @@ jobs:
       # 2026-09-02: Split — per-source calibration for NCAAB. Silent
       # no-op until Nov 3 season start.
       - name: Refresh external source calibration (NCAAB)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -754,7 +834,7 @@ jobs:
           python audit_external_source_calibration.py --sport NCAAB
 
       - name: Refresh sharp-source calibration (NCAAB)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -765,7 +845,7 @@ jobs:
 
       # 2026-09-02: Split — signal-pattern rolling hit rates (NCAAB).
       - name: Refresh signal pattern registry (NCAAB)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -775,7 +855,7 @@ jobs:
           python compute_signal_patterns.py --sport NCAAB
 
       - name: NCAAB — Panel model (KenPom + Torvik + Haslam average)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -793,7 +873,7 @@ jobs:
       # team_stats_rolling ranks same-morning. Was full||card_only which
       # meant efficiency refresh missed the post-grading window.
       - name: NCAAB — Materialize panel to ncaab_team_efficiency
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only' || steps.effective_mode.outputs.mode == 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -827,7 +907,7 @@ jobs:
       # refreshes NCAAB rows within them alongside all other sports.
       # See project_rolling_rollup_architecture_901 + migrations 20260901d/e/f.
       - name: Refresh team_recent_games matview
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -838,7 +918,7 @@ jobs:
             -H "Content-Type: application/json" \
             -d '{}'
       - name: Refresh team_situational_records matview
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -857,7 +937,7 @@ jobs:
             exit 1
           fi
       - name: Refresh team_stats_rolling matview
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -884,7 +964,7 @@ jobs:
       #
       # Off-season no-op: ncaab_game_context is empty → 0 games → early exit.
       - name: NCAAB — Monte Carlo simulator
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -895,7 +975,7 @@ jobs:
 
       # ────── JERRY GAME READS ──────
       - name: Generate NCAAB game reads (Jerry)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -931,7 +1011,7 @@ jobs:
       # 4 lenses today: KenPom-in-context + MC + Panel + Jerry.
       # V4 XGBoost slot reserved for Feb 2027 (project_ncaab_v4_deferred_814).
       - name: NCAAB — 4-lens primary_play resolver
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -956,7 +1036,7 @@ jobs:
       # Report only: --strict is deliberately NOT passed, so a looser
       # night is visible in the log without failing the pipeline.
       - name: Shadow NCAAB calibrated conviction
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1005,7 +1085,7 @@ jobs:
       # 2026-11-18 forward board reported CHANGED 0, i.e. this is inert
       # today and exists to catch the next one.
       - name: Apply defensive-gate fixes to stored picks (post-pass, NCAAB)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1018,7 +1098,7 @@ jobs:
             python apply_pick_gates_post_pass.py --sport NCAAB --apply
 
       - name: Sync NCAAB jerry_reads from ctx
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1076,7 +1156,7 @@ jobs:
       # for a day (feedback_exit_1_after_0s_is_an_import_crash). --detector,
       # so a failure is recorded as a finding and the slate still ships.
       - name: Test other-market guard (pure functions)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         run: |
           cd mlb_pipeline
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
@@ -1084,7 +1164,7 @@ jobs:
             python test_other_market_guard.py
 
       - name: Audit read/pick consistency (NCAAB)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1124,7 +1204,7 @@ jobs:
           curl -s -X POST "$SUPABASE_URL/rest/v1/rpc/refresh_home_road_tendencies"             -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY"             -H "Content-Type: application/json"             -d '{"p_sport": "NCAAB"}'
 
       - name: Price NCAAB jerry_reads
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1135,7 +1215,7 @@ jobs:
 
       # ────── EXTERNAL PICKS AGGREGATION ──────
       - name: External source aggregation pull
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1154,7 +1234,7 @@ jobs:
       # moment the season opens. Wired now so 11-03 launch does not repeat what
       # NFL just went through — offseason it simply prints "nothing to check".
       - name: Externals watchdog (NCAAB)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1165,7 +1245,7 @@ jobs:
 
       # ────── CONSENSUS FADE DETECTOR ──────
       - name: Detect consensus-fade alerts (NCAAB)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'card_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1176,7 +1256,7 @@ jobs:
 
       # ────── RESOLVE COMPLETED GAMES (ESPN) ──────
       - name: Resolve completed games + refresh outcomes
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1224,7 +1304,7 @@ jobs:
       # well as in the nightly is safe — it grades whatever became
       # gradeable ([[project_mlb_pipeline_yml_owns_shared_surfaces_1103]]).
       - name: Grade public receipts now that NCAAB finals are in
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1262,7 +1342,7 @@ jobs:
       # non-null column and reads back every field it sets, so it is safe to
       # run on every cron.
       - name: Stamp NCAAB model projection onto results
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1288,7 +1368,7 @@ jobs:
 
       # ────── RESOLVE EXTERNAL PICKS ──────
       - name: Resolve NCAAB external picks (post-game)
-        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'resolver_only'
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1299,7 +1379,7 @@ jobs:
 
       # ────── ON-DEMAND: BACKFILL ──────
       - name: Backfill historical NCAAB season
-        if: steps.mode.outputs.mode == 'backfill' && github.event.inputs.backfill_season != ''
+        if: steps.effective_mode.outputs.mode == 'backfill' && github.event.inputs.backfill_season != ''
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
