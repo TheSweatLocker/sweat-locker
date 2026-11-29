@@ -199,8 +199,44 @@ def parse_card(market: str, idx: int, card_html: str, sport: str) -> dict | None
 # SO uses short team names ("Cardinals", "Phillies"). Our ctx tables use
 # full names ("St. Louis Cardinals", "Philadelphia Phillies"). Lookup:
 # for each game_id today, take home_team/away_team and match by
-# endswith(so_short) or substring. Cheap + robust for MLB. Cross-sport
-# extension will need per-sport alias tables (Phase 3).
+# endswith(so_short) or substring. Cheap + robust for MLB.
+#
+# == 2026-11-29 - NCAAB GETS THE ALIAS TABLE ("Phase 3", finally) =======
+# The last-word key below is actively WRONG for college basketball, not
+# merely weak. Ten of 48 NCAAB home teams in today's horizon end in the
+# token "st.", so the key ('st.', 'st.') claimed FOUR different games:
+#
+#     South Dakota St. @ Fresno St.      Tennessee St. @ Oklahoma St.
+#     Morehead St. @ East Tennessee St.  North Dakota St. @ Boise St.
+#
+# `idx` is a dict, so the last insert wins and the other three resolve to
+# a game they are not. That puts ScoresAndOdds money flow on the WRONG
+# FIXTURE - the exact failure ncaab_team_resolver was built to prevent
+# ("a wrong team is a wrong game"), and the shape that corrupted 11,646
+# rows in project_external_handler_sport_blind_1003.
+#
+# So for NCAAB: no last-word key at all, and the join runs through
+# ncaab_team_aliases (365 rows) via ncaab_team_resolver, which REFUSES an
+# ambiguous name instead of guessing. Other sports keep their old
+# behaviour untouched - MLB's "Cardinals" short names depend on it.
+
+_NCAAB_CANON_CACHE: dict = {}
+
+
+def _ncaab_canon(name):
+    """Canonical NCAAB team name, or None. None means skip, never guess."""
+    if name in _NCAAB_CANON_CACHE:
+        return _NCAAB_CANON_CACHE[name]
+    try:
+        from ncaab_team_resolver import resolve as _r
+        v = _r(name)
+    except Exception as e:
+        print('  ! ncaab_team_resolver unavailable (%s) - NCAAB cards can '
+              'only correlate on an EXACT ctx name match' % e)
+        v = None
+    _NCAAB_CANON_CACHE[name] = v
+    return v
+
 
 def _load_game_id_index(sport: str, game_date: str) -> dict:
     """Return {(away_short, home_short): game_id} for games in a horizon
@@ -216,29 +252,136 @@ def _load_game_id_index(sport: str, game_date: str) -> dict:
     except ValueError:
         start = _dt.now().date()
     end = (start + _td(days=10)).isoformat()
-    r = requests.get(f"{SB}/rest/v1/{tbl}",
-                     headers=H_READ,
-                     params={"and": f"(game_date.gte.{start.isoformat()},game_date.lte.{end})",
-                             "select": "game_id,home_team,away_team",
-                             "limit": 200},
-                     timeout=15)
-    if r.status_code != 200: return {}
+    # Paged on game_id.asc (unique per ctx row, so the walk cannot repeat or
+    # skip one). The old limit=200 is LATENT rather than live - today's
+    # 10-day horizon holds 48 games - but it silently truncates the index on
+    # any day the schedule is built further ahead, and a missing key reads
+    # exactly like "the source did not publish that game".
+    rows = []
+    for _off in range(0, 6000, 1000):
+        r = requests.get(f"{SB}/rest/v1/{tbl}",
+                         headers=H_READ,
+                         params={"and": f"(game_date.gte.{start.isoformat()},game_date.lte.{end})",
+                                 "select": ("game_id,home_team,away_team,is_neutral_site"
+                                            if sport.upper() == "NCAAB"
+                                            else "game_id,home_team,away_team"),
+                                 "order": "game_id.asc",
+                                 "limit": 1000, "offset": _off},
+                         timeout=30)
+        if r.status_code != 200:
+            print(f"  ! {tbl} horizon read HTTP {r.status_code}: {r.text[:160]}")
+            break
+        chunk = r.json() or []
+        if not isinstance(chunk, list):
+            break
+        rows += chunk
+        if len(chunk) < 1000:
+            break
+
+    is_ncaab = sport.upper() == "NCAAB"
     idx = {}
-    for row in r.json() or []:
+    canon = {}
+    canon_rev = {}          # neutral-site games ONLY - see _resolve_oriented
+    collisions = 0
+    unresolvable = 0
+    neutral_n = 0
+    for row in rows:
         if not isinstance(row, dict): continue
-        h = row.get("home_team",""); a = row.get("away_team","")
+        h = row.get("home_team", ""); a = row.get("away_team", "")
         gid = row.get("game_id")
-        if h and a and gid:
-            # Store multiple keys: full name, last word (short), lower
+        if not (h and a and gid):
+            continue
+        idx[(a.lower(), h.lower())] = gid
+        if is_ncaab:
+            ca, ch = _ncaab_canon(a), _ncaab_canon(h)
+            if not (ca and ch):
+                unresolvable += 1
+                continue
+            # First writer wins, and a second claim on the same key is
+            # reported rather than silently overwritten.
+            if (ca, ch) in canon and canon[(ca, ch)] != gid:
+                collisions += 1
+                print(f"  ! two ctx games share ({ca} @ {ch}) - keeping the "
+                      f"first; neither is guessed at")
+            else:
+                canon.setdefault((ca, ch), gid)
+                # A reversed key is registered ONLY for a neutral site, where
+                # orientation is genuinely not a fact. At a real home game a
+                # feed that disagrees is a DEFECT, and flipping it would hide
+                # that defect instead of surfacing it.
+                if row.get("is_neutral_site"):
+                    neutral_n += 1
+                    canon_rev.setdefault((ch, ca), gid)
+        else:
+            # Last-word short key: MLB/NFL rely on it. NEVER for NCAAB.
             idx[(a.split()[-1].lower(), h.split()[-1].lower())] = gid
-            idx[(a.lower(), h.lower())] = gid
+    if is_ncaab:
+        print(f"  NCAAB alias index: {len(canon)} canonical pairs from "
+              f"{len(rows)} ctx games ({unresolvable} unresolvable, "
+              f"{collisions} collisions, {neutral_n} neutral-site reversible)")
+        idx["__canon__"] = canon
+        idx["__canon_rev__"] = canon_rev
     return idx
 
 
 def _resolve_game_id(idx: dict, away_short: str, home_short: str) -> str | None:
     if not away_short or not home_short: return None
-    return (idx.get((away_short.lower(), home_short.lower()))
-            or idx.get((away_short.split()[-1].lower(), home_short.split()[-1].lower())))
+    hit = idx.get((away_short.lower(), home_short.lower()))
+    if hit:
+        return hit
+    # NCAAB: alias table, then stop. No last-word fallback - see the header.
+    canon = idx.get("__canon__")
+    if canon is not None:
+        ca, ch = _ncaab_canon(away_short), _ncaab_canon(home_short)
+        return canon.get((ca, ch)) if (ca and ch) else None
+    return idx.get((away_short.split()[-1].lower(),
+                    home_short.split()[-1].lower()))
+
+
+def _flip_side(side: str) -> str:
+    """HOME<->AWAY only. OVER/UNDER are orientation-independent."""
+    return {"HOME": "AWAY", "AWAY": "HOME"}.get(side, side)
+
+
+def _resolve_oriented(idx: dict, left: str, right: str):
+    """(game_id, flipped) for a card listed as `left @ right`.
+
+    == 2026-11-29 - NEUTRAL-SITE ORIENTATION =============================
+    SO and ncaab_game_context disagree about which team is nominally home
+    at a NEUTRAL SITE, and both are defensible there. Measured today, the
+    only 4 NCAAB cards that still failed to correlate after the alias fix
+    were two such games, both flagged is_neutral_site=True in ctx:
+
+        SO 'Merrimack @ Colgate'     ctx 'Colgate @ Merrimack'
+                                     (David S. Mack Complex)
+        SO 'UMass Lowell @ Radford'  ctx 'Radford @ UMass Lowell'
+                                     (Bender Arena)
+
+    That matches feedback_orientation_is_not_a_fact_at_a_neutral_site:
+    27 of 27 NCAAB orientation flips were neutral-site, 0 of 893 home
+    games. Totals already tried both orderings here, which is why the
+    Colgate/Merrimack TOTAL landed while its ml and rl were dropped.
+
+    ! A REVERSED MATCH INVERTS HOME/AWAY. SO's HOME is our AWAY, so the
+    caller MUST flip the side labels - mapping it silently is the shape
+    that corrupted 11,646 rows in
+    project_external_handler_sport_blind_1003. Forward match is always
+    tried first, so a genuine A@H plus H@A can never shadow each other.
+    """
+    gid = _resolve_game_id(idx, left, right)
+    if gid:
+        return gid, False
+    # Reversed is allowed ONLY where ctx says the game is at a neutral site.
+    # Other sports have no __canon_rev__ entry at all, so their behaviour is
+    # unchanged: forward or nothing.
+    rev = idx.get("__canon_rev__")
+    if rev:
+        ca, cb = _ncaab_canon(left), _ncaab_canon(right)
+        if ca and cb:
+            gid = rev.get((ca, cb))
+            if gid:
+                return gid, True
+    return None, False
 
 
 def to_v2_rows(cards: list[dict], gid_idx: dict, sport: str,
@@ -248,16 +391,19 @@ def to_v2_rows(cards: list[dict], gid_idx: dict, sport: str,
     for c in cards:
         teams = c.get("teams") or {}
         left = teams.get("left"); right = teams.get("right")
-        # For ML/RL, left=AWAY, right=HOME → we resolve game_id via (left, right)
+        # For ML/RL, left=AWAY, right=HOME. A reversed match is accepted but
+        # its side labels MUST be flipped - see _resolve_oriented.
         if c["market"] in ("ml", "rl"):
-            gid = _resolve_game_id(gid_idx, left or "", right or "")
+            gid, flipped = _resolve_oriented(gid_idx, left or "", right or "")
         else:
-            # Totals — try both orderings, SO events sometimes flip
+            # Totals - either ordering is fine and OVER/UNDER never flip.
             gid = (_resolve_game_id(gid_idx, left or "", right or "")
                    or _resolve_game_id(gid_idx, right or "", left or ""))
+            flipped = False
         if not gid:
-            continue  # can't correlate — skip
+            continue  # can't correlate - skip
         for side, metrics in (c.get("sides") or {}).items():
+            side = _flip_side(side) if flipped else side
             for metric, val in metrics.items():
                 if val is None: continue
                 rows.append({
@@ -271,7 +417,8 @@ def to_v2_rows(cards: list[dict], gid_idx: dict, sport: str,
                     "value": float(val),
                     "source_url": f"https://www.scoresandodds.com/{sport.lower()}/consensus-picks",
                     "raw_scrape": {"so_slug": c.get("so_slug"), "so_event": c.get("so_event"),
-                                   "left_team": left, "right_team": right},
+                                   "left_team": left, "right_team": right,
+                                   "orientation_flipped": bool(flipped)},
                 })
     return rows
 
@@ -321,7 +468,13 @@ def run(sport: str, game_date: str, dry: bool) -> int:
     print(f"  parsed {len(parsed)} cards successfully")
 
     gid_idx = _load_game_id_index(sport, game_date)
-    print(f"  {len(gid_idx)//2} games in {SPORT_CTX_TABLE.get(sport)} today (index has {len(gid_idx)} lookup keys)")
+    _canon = gid_idx.get("__canon__")
+    _keys = len(gid_idx) - sum(1 for k in ("__canon__", "__canon_rev__")
+                               if k in gid_idx)
+    _games = len(_canon) if _canon is not None else _keys // 2
+    print(f"  {_games} games in {SPORT_CTX_TABLE.get(sport)} horizon "
+          f"({_keys} exact keys"
+          + (f" + {len(_canon)} alias pairs)" if _canon is not None else ")"))
 
     snapshot_ts = datetime.now(timezone.utc).isoformat()
     rows = to_v2_rows(parsed, gid_idx, sport, snapshot_ts)
