@@ -722,6 +722,44 @@ NCAAB_ML_JUICE_MAX = -300.0
 _UNKNOWN_PRICE_FAV_SPREAD = 20.0
 
 
+#: Key the suppression paths write onto the context so a DELIBERATE
+#: withdrawal is distinguishable from an absent pick. Never a DB column —
+#: `upsert_context` pops it before the payload is assembled.
+WITHDRAWN_KEY = '_pick_withdrawn'
+_SUPPRESS_KEY = '_suppressed_reason'
+
+
+def _withdraw(ctx, reason: str) -> None:
+    """Record WHY a market was suppressed, for the publish lock to read.
+
+    == WHY THIS EXISTS (2026-11-30) =====================================
+    Andy, on the Rider @ Connecticut screen: the app was showing
+    'Connecticut ML' on a team laying 44.5 with no posted moneyline. The
+    engine had already stopped picking it — a rebuild returned None for
+    that game and for two others — and `pick_lock.preserve_published`
+    handed all three back:
+
+        [LOCK] keeping published 'Connecticut ML' (rebuild wanted 'None')
+        [LOCK] keeping published 'Fairleigh Dickinson ML' (wanted 'None')
+        [LOCK] keeping published 'Montana St. ML'        (wanted 'None')
+
+    The lock is right to hold a published pick against a rebuild — that is
+    the whole point of it ([[feedback_frozen_artifact_vs_live_reference]]).
+    But it could not tell these apart:
+
+        rebuild returned None because the feed was empty   -> HOLD
+        rebuild returned None because we SUPPRESSED it     -> RELEASE
+
+    A bare None is ambiguous, and treating every None as a withdrawal
+    would let one feed outage wipe every published pick on the slate. So
+    the withdrawal has to say so out loud. Same shape as the existing
+    TOP_PICK_BARRED release in pick_lock: a suppression that any
+    'keep what we had' path can undo is not a suppression.
+    """
+    if isinstance(ctx, dict) and reason:
+        ctx[_SUPPRESS_KEY] = reason
+
+
 def compute_primary_play(ctx, alias_map=None):
     """Analog of mlb_game_context.compute_primary_play. Spreads/totals/ML
     only (no NCAAB props in v1).
@@ -796,6 +834,8 @@ def compute_primary_play(ctx, alias_map=None):
               f"{NCAAB_ML_JUICE_MAX:g} juice cap (breakeven "
               f"{100.0 * abs(_ml_price) / (abs(_ml_price) + 100.0):.1f}%) "
               f"— falling through to totals")
+        _withdraw(ctx, f"ml past the {NCAAB_ML_JUICE_MAX:g} juice cap "
+                       f"at {_ml_price:g}")
     # A FAVOURITE with NO price past the spread threshold: the missing price
     # is the sentinel, not a feed gap. See the constant's note.
     elif _ml_price is None and close_spread is not None:
@@ -813,6 +853,8 @@ def compute_primary_play(ctx, alias_map=None):
                       f"{abs(_spr):g} has NO posted moneyline — treated as "
                       f"past the juice cap, not as a feed gap "
                       f"— falling through to totals")
+                _withdraw(ctx, f"ml on a favourite laying {abs(_spr):g} "
+                               f"with no posted moneyline")
 
     # 1. PRIME ML — confluence + meaningful spread edge above trap zone
     if conf >= 4 and abs_edge >= 2.0 and not ml_blocked:
@@ -1138,6 +1180,12 @@ def build_context_row(event, team_stats, alias_map, stored_orientation=None):
         "sweat_tier": tier,
     }
     row["primary_play"] = compute_primary_play(row, alias_map)
+    # A suppression only counts as a WITHDRAWAL if it actually left us with
+    # no pick. When the engine fell through to a total and picked one, the
+    # ml suppression did its job and the lock has nothing to release.
+    _why = row.pop(_SUPPRESS_KEY, None)
+    if _why and not row["primary_play"]:
+        row[WITHDRAWN_KEY] = _why
     return row
 
 
@@ -1228,8 +1276,33 @@ def upsert_context(rows):
     from pgrst_strip_retry import post_with_strip_retry
     _warned_once = False
     for row in rows:
-        # Strip None values to preserve existing column values on re-runs
+        # Strip None values to preserve existing column values on re-runs.
+        # WITHDRAWN_KEY is an in-process signal for the publish lock above,
+        # not a column — popped here rather than left to the strip-retry,
+        # which would cost a 400 round trip and a schema-lag warning that
+        # is not true.
+        _withdrawn = row.pop(WITHDRAWN_KEY, None)
+        row.pop(_SUPPRESS_KEY, None)
         clean = {k: v for k, v in row.items() if v is not None}
+        # ══ 2026-11-30 · THE None-STRIP IS A SECOND, SILENT LOCK ════════
+        # Releasing the publish lock was not enough. `preserve_published`
+        # correctly declined to restore 'Connecticut ML' and left
+        # primary_play as None — and this comprehension then dropped the
+        # key from the payload, so the upsert never mentioned the column
+        # and the OLD value survived in the database. The row still read
+        # 'Connecticut ML' after a run whose log said RELEASED.
+        #
+        # Omitting a key and writing NULL are different statements. The
+        # strip exists so a partial rebuild cannot blank columns it did
+        # not compute, which is right — but a DELIBERATE withdrawal has to
+        # be able to say "there is no pick" out loud, or the guard against
+        # accidental blanking becomes a guarantee that a dead pick is
+        # immortal ([[feedback_a_dead_value_keyed_on_itself_is_immortal]]).
+        #
+        # Scoped to an announced withdrawal only: every other None still
+        # strips exactly as before.
+        if _withdrawn and row.get('primary_play') is None:
+            clean['primary_play'] = None
         r, stripped = post_with_strip_retry(
             f"{SUPABASE_URL}/rest/v1/ncaab_game_context?on_conflict=game_id",
             WRITE_HEADERS, [clean], timeout=15)

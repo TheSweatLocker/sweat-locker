@@ -232,6 +232,37 @@ def preserve_published(sport: str, table: str, context: dict,
                 return False   # let the fresh pick through
         except Exception:
             pass  # never block the lock on this check failing
+
+        # ══ 2026-11-30 · A WITHDRAWAL IS NOT A GAP ══════════════════════
+        # Andy, on the Rider @ Connecticut screen: the app was showing
+        # 'Connecticut ML' on a team laying 44.5 with NO posted moneyline.
+        # The engine had already stopped picking it — the rebuild returned
+        # None — and this function handed it straight back, three times on
+        # one slate:
+        #
+        #   [LOCK] keeping published 'Connecticut ML' (rebuild wanted None)
+        #   [LOCK] keeping published 'Fairleigh Dickinson ML'  (same)
+        #   [LOCK] keeping published 'Montana St. ML'          (same)
+        #
+        # Holding a published pick against a rebuild is this function's
+        # whole job, so the rule cannot be "any None releases": one empty
+        # feed read would then wipe every published pick on the slate.
+        # The distinction is whether the engine DECIDED to drop it.
+        #
+        # So the writer announces a deliberate suppression on the context
+        # (WITHDRAWN_KEY) and the lock honours it. A bare None with no
+        # announcement is still treated as a gap and still HELD — the
+        # defensive default is unchanged. Exactly the TOP_PICK_BARRED
+        # shape above: a suppression any 'keep what we had' path can undo
+        # is not a suppression.
+        _withdrawn = context.get('_pick_withdrawn')
+        if _withdrawn and not context.get(field):
+            _was = (published.get('label') if isinstance(published, dict)
+                    else published)
+            print(f'  [LOCK] RELEASED {gid}: the engine withdrew this pick '
+                  f'({_withdrawn}) - a withdrawal is not a gap, so the '
+                  f'published {_was!r} is NOT restored')
+            return False
         new = context.get(field)
         old_lbl = published.get('label') if isinstance(published, dict) else published
         new_lbl = new.get('label') if isinstance(new, dict) else new
