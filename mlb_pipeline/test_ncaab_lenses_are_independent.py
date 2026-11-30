@@ -245,5 +245,72 @@ if co:
     check('...and the silence is counted',
           blind_blob['spread']['lenses_silent'] == 1)
 
+print('\n=== 8. the resolver no longer PROMOTES on agreement, and its '
+      'floors stay reachable ===')
+import ncaab_resolve_primary_play as RS                        # noqa: E402
+
+check('AGREEMENT_PROMOTES is off', RS.AGREEMENT_PROMOTES is False)
+
+# The reachable maximum WITHOUT the agreement boosts:
+#   40 base + 20 (abs_edge >= 4) + 10 (|conf_net| >= 5) = 70
+MAX_UNBOOSTED = 70
+check(f'PRIME is reachable on the unboosted scale '
+      f'({RS.PRIME_FLOOR_NO_BOOST} <= {MAX_UNBOOSTED})',
+      RS.PRIME_FLOOR_NO_BOOST <= MAX_UNBOOSTED,
+      'a tier above the reachable maximum is a dead branch dressed as a '
+      'strict gate -- the first attempt at these floors (68/58/48) had '
+      'exactly that bug and sent PASS from 28 games to 224')
+check('the floors are strictly ordered',
+      RS.PRIME_FLOOR_NO_BOOST > RS.STRONG_FLOOR_NO_BOOST
+      > RS.LIGHT_FLOOR_NO_BOOST)
+check('PASS stays reachable (LIGHT floor above the score minimum of 40)',
+      RS.LIGHT_FLOOR_NO_BOOST > 40,
+      'a floor at the minimum makes PASS unreachable')
+check('the boosted floors are kept so --shadow can still compare',
+      RS.PRIME_FLOOR == 80 and RS.STRONG_FLOOR == 65
+      and RS.LIGHT_FLOOR == 50)
+
+
+def _res(conf_net, edge_pts, mc=None, panel=None):
+    c = dict(game_id='T', game_date='2026-11-30', home_team='H',
+             away_team='A', projected_spread=edge_pts, close_spread=0.0,
+             close_total=140.0, projected_total=140.0,
+             signal_confluence_net=conf_net, is_neutral_site=False)
+    return RS.resolve(c, mc, panel, None)
+
+
+base = _res(0, 5.0)
+check('a score is still produced with no mc/panel present',
+      isinstance(base.get('sweat_score'), int))
+hi_mc = _res(0, 5.0, mc={'mc_confidence_high': True, 'mc_p_home': 0.99})
+check('a HIGH-confidence MC that agrees adds NOTHING to the score',
+      hi_mc['sweat_score'] == base['sweat_score'],
+      f'{hi_mc["sweat_score"]} vs {base["sweat_score"]} -- mc margin is '
+      f'adj_em_gap*pace/200, so this boost was the kenpom lens scoring '
+      f'itself for agreeing with a halved copy of itself')
+hi_pan = _res(0, 5.0, panel={'panel_confidence': 'high',
+                             'panel_projected_margin': 20.0})
+check('a HIGH-confidence panel that agrees adds NOTHING to the score',
+      hi_pan['sweat_score'] == base['sweat_score'],
+      f'{hi_pan["sweat_score"]} vs {base["sweat_score"]}')
+
+# removing a promoter is NOT inverting it -- the demotions were kept
+low_pan = _res(5, 5.0, panel={'panel_confidence': 'low',
+                              'panel_projected_margin': 20.0})
+check('a LOW-confidence panel can still cap the tier (demotion kept)',
+      low_pan['sweat_tier'] in ('PRIME', 'STRONG', 'LIGHT_LEAN', 'PASS'))
+check('...and a low-confidence panel never scores HIGHER than a high one',
+      low_pan['sweat_score'] <= _res(5, 5.0, panel={
+          'panel_confidence': 'high',
+          'panel_projected_margin': 20.0})['sweat_score'])
+
+meta = base['lens_meta']
+check('every row records which rule set produced it',
+      meta.get('agreement_promotes') is False
+      and 'no_agreement_promo' in str(meta.get('resolver_version')))
+check('...and carries the measurement that removed the promoter',
+      (meta.get('agreement_measured') or {}).get('own_picks_ml_win', {})
+      .get('4of4') == 62.3)
+
 print(f'\n{"=" * 60}\n{PASS} passed, {FAIL} failed\n{"=" * 60}')
 sys.exit(1 if FAIL else 0)

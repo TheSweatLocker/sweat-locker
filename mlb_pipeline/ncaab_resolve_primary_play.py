@@ -108,10 +108,100 @@ H_READ = {'apikey': KEY, 'Authorization': f'Bearer {KEY}'}
 H_WRITE = {**H_READ, 'Content-Type': 'application/json',
            'Prefer': 'resolution=merge-duplicates,return=minimal'}
 
-# Tier cutoffs match ncaab_game_context.sweat_tier
+# ══ 2026-11-30 · AGREEMENT NO LONGER PROMOTES ═══════════════════════
+# Andy authorised removing the promotion after two independent
+# measurements said the same thing.
+#
+# (1) THE NEW LENSES. ncaab_lens_fit.py built four lenses on disjoint
+#     input families (residual-vs-market correlations 0.016 to 0.214) and
+#     graded agreement on a 558-game holdout neither fit ever saw:
+#         4/4 agreement   45.9%   n=157   z=-1.64
+#         3/4 agreement   49.8%   n=249   z=-0.81
+#
+# (2) THIS RESOLVER'S OWN STORED PICKS, 332 with an agreement count and a
+#     final score, recovered from primary_play.sub:
+#         ML win rate   2/4 75.4% n=122 | 3/4 67.9% n=81 | 4/4 62.3% n=53
+#         same vs ATS   2/4 50.0% n=114 | 3/4 55.3% n=76 | 4/4 50.9% n=53
+#
+#     The win rate runs MONOTONE DOWNWARD in agreement, which is the
+#     opposite of the confound's direction: more agreement means a bigger
+#     perceived mismatch, so if agreement meant anything the raw win rate
+#     would RISE. Against the spread nothing clears a standard error.
+#
+# WHY it runs backwards: when every lens disagrees with the line, the line
+# is usually holding news the lenses do not have. Agreement against the
+# market is a red flag, not corroboration
+# ([[feedback_lens_agreement_must_not_promote_a_tier]]).
+#
+# Worse, three of the four voters were never independent. panel's and mc's
+# margins are both adj_em_gap * pace / 200 -- the kenpom lens HALVED, corr
+# 1.0, ratio exactly 0.5 -- and jerry has voted no_signal on 274 of 274
+# rows since 2026-08-14 because it queried a table that does not exist. So
+# "4/4 agreement" was mostly kenpom agreeing with two copies of itself
+# ([[feedback_a_crossed_offdef_margin_is_the_em_gap_halved]]).
+#
+# WHAT CHANGED. The agreement SCORE BOOSTS are gated off below. Agreement
+# still gates SELECTION (a pick needs >= 2 lenses pointing one way) and
+# still DEMOTES (< 2 agreement caps at LIGHT_LEAN, low panel confidence
+# caps at STRONG). Removing a promoter is not the same as inverting it:
+# z=-1.64 is not 3 SE, so this is not licence to fade
+# ([[feedback_a_fade_needs_a_negative_correlation]]).
+#
+# AND THE FLOORS HAD TO MOVE, which is the part that could have gone
+# wrong silently. Without the boosts the score maxes at
+#     40 base + 20 (abs_edge >= 4) + 10 (|conf_net| >= 5) = 70
+# so leaving PRIME_FLOOR at 80 would have made PRIME mathematically
+# unreachable -- a dead branch dressed as a strict gate
+# ([[feedback_a_guards_blast_radius]]). The floors below were re-based by
+# MEASUREMENT, not chosen: `--shadow` recomputes every graded row both
+# ways and picks the cutoffs that preserve each tier's population, so the
+# engine keeps the same selectivity and only the RANKING changes. Run
+# `python ncaab_resolve_primary_play.py --shadow` to reproduce.
+AGREEMENT_PROMOTES = False
+
+# Tier cutoffs match ncaab_game_context.sweat_tier.
+# _NO_BOOST floors apply when AGREEMENT_PROMOTES is False; they are
+# population-matched to the old floors on graded rows, not invented.
 PRIME_FLOOR = 80
 STRONG_FLOOR = 65
 LIGHT_FLOOR = 50
+
+# Measured by `--shadow` on 1,153 graded rows, NOT chosen. Each one is the
+# unboosted score that keeps the same number of games at or above it as the
+# boosted floor did, so the engine's selectivity is unchanged and only the
+# RANKING moves:
+#     PRIME       old 80 -> 261 of 1153 (22.6%)   unboosted match 63
+#     STRONG      old 65 -> 842 of 1153 (73.0%)   unboosted match 48
+#     LIGHT_LEAN  old 50 -> 1125 of 1153 (97.6%)  unboosted match 40
+#
+# My first attempt at these was 68/58/48, picked by eye off the reachable
+# maximum. The shadow rejected it: PASS would have gone from 28 games to
+# 224 and PRIME from 242 to 83. That is a 196-game coverage cut smuggled in
+# as a scoring fix, on a card Andy had already called too empty
+# ([[feedback_a_guards_blast_radius]]). Re-based on the measurement.
+#
+# LIGHT_LEAN sits at 41 rather than the matched 40 because 40 is the
+# unboosted MINIMUM -- a floor of 40 makes PASS unreachable, and a tier
+# that cannot be reached is not a gate
+# ([[feedback_a_missing_tier_can_be_the_gate_working]]).
+#
+# THE SCORE IS DISCRETE, so no floor hits 242 exactly. The sweep:
+#     floor 61-63 -> 308 PRIME, 53.0% ATS (n=66)
+#     floor 64-65 -> 171 PRIME, 62.8% ATS (n=43)
+#     floor 66-68 ->  83 PRIME, 60.0% ATS (n=20)
+# 63 is the closest to the 242 target (|308-242|=66 vs |171-242|=71).
+#
+# I am DELIBERATELY NOT taking 64 even though it reports 62.8%. That
+# number comes from the same 1,153 games the floor would be chosen on, so
+# picking it is fitting a threshold to the outcome being measured -- the
+# same error as scoring a projection against the line it was fit to
+# ([[feedback_our_own_projection_is_fit_to_the_line]],
+#  [[feedback_measure_the_rule_you_are_coding]]). If 64 is right it will
+# survive on games this sweep never saw; re-run `--shadow` in a few weeks
+# and let the forward sample decide.
+PRIME_FLOOR_NO_BOOST = 63
+STRONG_FLOOR_NO_BOOST = 48
+LIGHT_FLOOR_NO_BOOST = 41
 
 
 def _side_votes(ctx: dict, mc: Optional[dict], panel: Optional[dict],
@@ -229,32 +319,45 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
     elif abs(conf_net) >= 3: score += 5
     elif abs(conf_net) >= 2: score += 3
 
-    # Lens confluence boost (the new signal)
-    if majority_count >= 4: score += 15   # unanimous 4/4
-    elif majority_count == 3: score += 10  # 3/4 majority
-    elif majority_count == 2 and (home_count == 0 or away_count == 0): score += 5
-
-    # MC HIGH-CONF boost when it agrees with majority
-    if mc and mc.get('mc_confidence_high'):
-        mc_side = 'home' if mc.get('mc_p_home', 0.5) > 0.5 else 'away'
-        if mc_side == majority_side: score += 5
-
-    # Panel HIGH-CONF boost when it agrees
-    if panel and panel.get('panel_confidence') == 'high':
-        panel_side = 'home' if (panel.get('panel_projected_margin') or 0) > 0 else 'away'
-        if panel_side == majority_side: score += 5
-
-    # Total lens agreement boost
     total_majority = max(len(total_votes['over']), len(total_votes['under']))
-    if total_majority >= 3: score += 8
-    elif total_majority == 2: score += 3
+
+    # ── AGREEMENT BOOSTS. Gated off 2026-11-30; see AGREEMENT_PROMOTES.
+    # Measured 4/4 62.3% win (n=53) against 2/4 75.4% (n=122) on this
+    # resolver's own picks, and 45.9% ATS (n=157) on independent lenses.
+    # The mc and panel boosts were the worst of them: both margins are
+    # adj_em_gap * pace / 200, so "mc agrees with the majority" is the
+    # kenpom lens agreeing with a halved copy of itself and scoring itself
+    # +5 for it.
+    if AGREEMENT_PROMOTES:
+        if majority_count >= 4: score += 15   # unanimous 4/4
+        elif majority_count == 3: score += 10  # 3/4 majority
+        elif majority_count == 2 and (home_count == 0 or away_count == 0): score += 5
+
+        # MC HIGH-CONF boost when it agrees with majority
+        if mc and mc.get('mc_confidence_high'):
+            mc_side = 'home' if mc.get('mc_p_home', 0.5) > 0.5 else 'away'
+            if mc_side == majority_side: score += 5
+
+        # Panel HIGH-CONF boost when it agrees
+        if panel and panel.get('panel_confidence') == 'high':
+            panel_side = 'home' if (panel.get('panel_projected_margin') or 0) > 0 else 'away'
+            if panel_side == majority_side: score += 5
+
+        # Total lens agreement boost
+        if total_majority >= 3: score += 8
+        elif total_majority == 2: score += 3
 
     score = min(100, max(0, score))
 
-    # Tier assignment with lens-based caps
-    if score >= PRIME_FLOOR: tier = 'PRIME'
-    elif score >= STRONG_FLOOR: tier = 'STRONG'
-    elif score >= LIGHT_FLOOR: tier = 'LIGHT_LEAN'
+    # Tier assignment with lens-based caps. The floors follow whichever
+    # scale is live -- leaving the boosted floors in place on an unboosted
+    # score would put PRIME above the reachable maximum of 70.
+    _prime = PRIME_FLOOR if AGREEMENT_PROMOTES else PRIME_FLOOR_NO_BOOST
+    _strong = STRONG_FLOOR if AGREEMENT_PROMOTES else STRONG_FLOOR_NO_BOOST
+    _light = LIGHT_FLOOR if AGREEMENT_PROMOTES else LIGHT_FLOOR_NO_BOOST
+    if score >= _prime: tier = 'PRIME'
+    elif score >= _strong: tier = 'STRONG'
+    elif score >= _light: tier = 'LIGHT_LEAN'
     else: tier = 'PASS'
 
     # Demotion rules
@@ -489,7 +592,21 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
             'panel': panel is not None,
             'jerry': jerry_pick is not None,
         },
-        'resolver_version': '4lens_v1_2026-08-14',
+        'resolver_version': ('4lens_v2_2026-11-30_no_agreement_promo'
+                             if not AGREEMENT_PROMOTES else
+                             '4lens_v1_2026-08-14'),
+        # the promoter that was removed, recorded on every row so a
+        # stored pick says which rule set produced it
+        'agreement_promotes': AGREEMENT_PROMOTES,
+        'agreement_measured': {
+            'own_picks_ml_win': {'2of4': 75.4, '3of4': 67.9,
+                                 '4of4': 62.3,
+                                 'n': {'2of4': 122, '3of4': 81,
+                                       '4of4': 53}},
+            'independent_lenses_ats': {'4of4': 45.9, '3of4': 49.8,
+                                       'n': {'4of4': 157,
+                                             '3of4': 249}},
+        },
     }
 
     return {
@@ -1057,8 +1174,198 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
 DEFAULT_DAYS_AHEAD = 1
 
 
+def shadow() -> int:
+    """Score every graded game BOTH ways and report what the removal did.
+
+    This exists because removing the agreement boosts drops the reachable
+    maximum from 103 to 70, so the old floors would have made PRIME
+    impossible. Rather than invent replacement floors, this picks the
+    cutoffs that PRESERVE EACH TIER'S POPULATION on real rows -- same
+    selectivity, different ranking -- then grades the old and new PRIME
+    buckets against actual results so the change is not taken on faith
+    ([[feedback_measure_the_rule_you_are_coding]]).
+    """
+    import ncaab_resolve_primary_play as SELF
+
+    def page(t, cols):
+        out, off = [], 0
+        while True:
+            r = requests.get(f'{SB}/rest/v1/{t}', headers=H_READ,
+                             timeout=180,
+                             params={'select': cols, 'limit': 1000,
+                                     'offset': off})
+            if r.status_code != 200:
+                print('!', t, r.status_code, r.text[:160])
+                return out
+            b = r.json() or []
+            out += b
+            off += len(b)
+            if len(b) < 1000:
+                break
+        return out
+
+    ctx = page('ncaab_game_context', '*')
+    res = page('ncaab_game_results',
+               'game_date,home_team,away_team,home_score,away_score')
+
+    def key(x):
+        return (str(x.get('game_date'))[:10], str(x.get('home_team')),
+                str(x.get('away_team')))
+
+    rmap = {key(x): x for x in res if x.get('home_score') is not None}
+    rows = [c for c in ctx if key(c) in rmap]
+    print(f'graded context rows: {len(rows)}')
+
+    was = SELF.AGREEMENT_PROMOTES
+    scored = []
+    for flag in (True, False):
+        SELF.AGREEMENT_PROMOTES = flag
+        for i, c in enumerate(rows):
+            r = SELF.resolve(c, c.get('mc_probabilities'),
+                             c.get('panel_prediction'), None)
+            if flag:
+                scored.append({'ctx': c, 'old': r})
+            else:
+                scored[i]['new'] = r
+    SELF.AGREEMENT_PROMOTES = was
+
+    old_s = sorted(x['old']['sweat_score'] for x in scored)
+    new_s = sorted(x['new']['sweat_score'] for x in scored)
+    n = len(scored)
+    print(f'\n  score range  boosted {old_s[0]}..{old_s[-1]}   '
+          f'unboosted {new_s[0]}..{new_s[-1]}')
+
+    print('\n  -- population-matched floors --')
+    floors = {}
+    for name, floor in (('PRIME', SELF.PRIME_FLOOR),
+                        ('STRONG', SELF.STRONG_FLOOR),
+                        ('LIGHT_LEAN', SELF.LIGHT_FLOOR)):
+        cnt = sum(1 for s in old_s if s >= floor)
+        # the unboosted score that keeps the same number of games at or
+        # above it
+        want = new_s[max(0, n - cnt)] if cnt else new_s[-1] + 1
+        floors[name] = want
+        print(f'  {name:11s} old floor {floor:3d} -> {cnt:4d} of {n} games '
+              f'({100.0 * cnt / n:4.1f}%)   unboosted floor {want:3d}')
+    print(f'\n  shipped constants: PRIME_FLOOR_NO_BOOST='
+          f'{SELF.PRIME_FLOOR_NO_BOOST}  '
+          f'STRONG_FLOOR_NO_BOOST={SELF.STRONG_FLOOR_NO_BOOST}  '
+          f'LIGHT_FLOOR_NO_BOOST={SELF.LIGHT_FLOOR_NO_BOOST}')
+    print(f'  measured match:    PRIME={floors["PRIME"]}  '
+          f'STRONG={floors["STRONG"]}  LIGHT_LEAN={floors["LIGHT_LEAN"]}')
+
+    # The raw-score match above is only an ESTIMATE, because demotions run
+    # after the floor (low panel confidence caps PRIME at STRONG, <2 lens
+    # agreement caps at LIGHT_LEAN). So sweep the real floor and re-resolve
+    # -- resolve() is pure arithmetic, so measuring the outcome is cheaper
+    # than reasoning about it.
+    old_final = {}
+    for x in scored:
+        t = x['old']['sweat_tier']
+        old_final[t] = old_final.get(t, 0) + 1
+    target_prime = old_final.get('PRIME', 0)
+    print(f'\n  -- PRIME floor sweep (boosted PRIME population = '
+          f'{target_prime}) --')
+    print(f'  {"floor":>6s} {"PRIME":>7s} {"STRONG":>7s} {"LIGHT":>7s} '
+          f'{"PASS":>6s} {"PRIME ATS":>18s}')
+    was_p = SELF.PRIME_FLOOR_NO_BOOST
+    SELF.AGREEMENT_PROMOTES = False
+    sweep = []
+    for f in range(58, 71):
+        SELF.PRIME_FLOOR_NO_BOOST = f
+        d, w, l = {}, 0, 0
+        for c in rows:
+            r = SELF.resolve(c, c.get('mc_probabilities'),
+                             c.get('panel_prediction'), None)
+            d[r['sweat_tier']] = d.get(r['sweat_tier'], 0) + 1
+            if r['sweat_tier'] != 'PRIME':
+                continue
+            pp, cs = r['primary_play'], c.get('close_spread')
+            if not isinstance(pp, dict) or cs is None:
+                continue
+            if pp.get('side') not in ('HOME', 'AWAY'):
+                continue
+            rr = rmap[key(c)]
+            m = (float(rr['home_score']) - float(rr['away_score'])
+                 + float(cs))
+            v = m if pp['side'] == 'HOME' else -m
+            if abs(v) < 1e-9:
+                continue
+            w += 1 if v > 0 else 0
+            l += 1 if v < 0 else 0
+        tot = w + l
+        ats = (f'{100.0 * w / tot:5.1f}%  {w}-{l} (n={tot})'
+               if tot else '       no picks')
+        sweep.append((f, d.get('PRIME', 0), tot))
+        mark = ' <= shipped' if f == was_p else ''
+        print(f'  {f:6d} {d.get("PRIME", 0):7d} {d.get("STRONG", 0):7d} '
+              f'{d.get("LIGHT_LEAN", 0):7d} {d.get("PASS", 0):6d} '
+              f'{ats:>18s}{mark}')
+    SELF.PRIME_FLOOR_NO_BOOST = was_p
+    closest = min(sweep, key=lambda t: abs(t[1] - target_prime))
+    print(f'\n  closest to the boosted PRIME population: floor '
+          f'{closest[0]} -> {closest[1]} PRIME games '
+          f'(target {target_prime}); shipped is {was_p}')
+
+    print('\n  -- tier distribution, boosted vs unboosted (shipped '
+          'floors) --')
+    for which in ('old', 'new'):
+        d = {}
+        for x in scored:
+            d[x[which]['sweat_tier']] = d.get(x[which]['sweat_tier'], 0) + 1
+        label = 'boosted  ' if which == 'old' else 'unboosted'
+        print(f'  {label} {dict(sorted(d.items()))}')
+
+    print('\n  -- does the NEW ranking pick better games? ATS at the close '
+          '--')
+    print(f'  {"bucket":>22s} {"n":>5s} {"cover%":>8s} {"record":>12s}')
+    for which, tiers in (('old', ('PRIME',)), ('new', ('PRIME',)),
+                         ('old', ('PRIME', 'STRONG')),
+                         ('new', ('PRIME', 'STRONG'))):
+        w = l = p_ = 0
+        for x in scored:
+            if x[which]['sweat_tier'] not in tiers:
+                continue
+            pp = x[which]['primary_play']
+            c = x['ctx']
+            cs = c.get('close_spread')
+            if not isinstance(pp, dict) or cs is None:
+                continue
+            side = pp.get('side')
+            if side not in ('HOME', 'AWAY'):
+                continue
+            r = rmap[key(c)]
+            m = (float(r['home_score']) - float(r['away_score'])
+                 + float(cs))
+            v = m if side == 'HOME' else -m
+            if abs(v) < 1e-9:
+                p_ += 1
+            elif v > 0:
+                w += 1
+            else:
+                l += 1
+        tot = w + l
+        nm = ('boosted ' if which == 'old' else 'unboosted') + \
+             ' ' + '+'.join(tiers)
+        if tot == 0:
+            print(f'  {nm:>22s} {0:5d} {"--":>8s} {"no picks":>12s}')
+            continue
+        hit = 100.0 * w / tot
+        tag = '' if tot >= 30 else '  n<30'
+        print(f'  {nm:>22s} {tot:5d} {hit:7.1f}% '
+              f'{f"{w}-{l}-{p_}":>12s}{tag}')
+    print('\n  break-even at -110 is 52.38%. These are the SAME games '
+          'rescored;\n  a difference is the ranking changing, not a '
+          'different slate.')
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument('--shadow', action='store_true',
+                   help='score every graded game with and without the '
+                        'agreement boosts and report the difference; '
+                        'writes nothing')
     p.add_argument('--game-date',
                    help='YYYY-MM-DD; one date only. Omit to resolve the '
                         'ET-today..+N window.')
@@ -1067,6 +1374,8 @@ def main():
                         f'{DEFAULT_DAYS_AHEAD}); ignored with --game-date')
     p.add_argument('--dry-run', action='store_true')
     args = p.parse_args()
+    if args.shadow:
+        return shadow()
     if args.game_date:
         return run(date.fromisoformat(args.game_date),
                    dry_run=args.dry_run)
