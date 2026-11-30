@@ -4067,6 +4067,38 @@ const yesterday = fmt(new Date(now - 24*60*60*1000));
   const NCAAB_ADJ_EM_SLOPE = 0.8715;
   const NCAAB_HFA_POINTS = 2.5;
 
+  // ══ 2026-11-30 · POSSESSIONS, NOT A FIXED SLOPE OR A FLAT -2.5 ══
+  // Andy: "we are not meeting the mark on the kenpom data we have".
+  // adj_em is a per-100-POSSESSION margin, so turning it into points needs
+  // THIS game's possession count; a fixed slope is that conversion frozen
+  // at one pace. And `avg(tempo) - 2.5` was a flat fudge that put a -4.76
+  // point systematic bias on every NCAAB total, which manufactures UNDER
+  // leans that are an offset rather than a read.
+  //
+  // Fitted on a TIME-SPLIT holdout (train <= 2026-11-22 n=806, holdout
+  // n=346), against ACTUAL results, never against the line:
+  //
+  //   margin:  gap*0.8715 + 2.5      MAE 9.71 / bias +0.82
+  //            gap*pace/100 + 4.55   MAE 9.49 / bias +0.83
+  //   total:   avg(tempo) - 2.5      MAE 14.96 / bias -4.76
+  //            KenPom pace + 0.68    MAE 13.89 / bias -1.66
+  //            (the market itself)   MAE 13.59
+  //
+  // These MUST stay in step with ncaab_game_context —
+  // `python ncaab_game_context.py --self-test` reads this file and fails
+  // on drift. That check is what caught a /3 divisor sitting here for 13
+  // days, so do not change one side alone.
+  const NCAAB_LEAGUE_AVG_TEMPO = 70.501;
+  const NCAAB_HFA_POINTS_KP = 4.553;
+  const NCAAB_TOTAL_DEBIAS = 0.676;
+
+  // KenPom's possession model: two slow teams produce a game slower than
+  // either plays alone, which an average cannot express. Falls back to the
+  // plain average when a tempo is missing — never to the old -2.5.
+  const ncaabPace = (tA: number, tB: number) =>
+    (tA && tB) ? (tA * tB) / NCAAB_LEAGUE_AVG_TEMPO
+               : ((tA || 0) + (tB || 0)) / 2 || null;
+
   const getSweatTier = (score, serverTier?: string) => {
     // Prefer server tier when provided — MLB games ship sweat_tier in
     // mlb_game_context (computed by play_of_day._sweat_tier with full
@@ -4206,7 +4238,7 @@ spreadEdge = postedSpread !== null ? predictedSpread + postedSpread : 0;
   fourFactorBoost = exploitableEdges.length * 4; // up to +16 pts
 
   // PACE / TOTALS SIGNAL
-  const projPossessions = (awayTeam.tempo + homeTeam.tempo) / 2 - 2.5;
+  const projPossessions = ncaabPace(awayTeam.tempo, homeTeam.tempo);
   const bothEliteDef = awayTeam.adjDERank <= 50 && homeTeam.adjDERank <= 50;
   const slowerTeamSlow = Math.max(awayTeam.tempoRank, homeTeam.tempoRank) >= 200;
   const underLean = bothEliteDef && slowerTeamSlow;
@@ -4261,8 +4293,16 @@ modelMismatch = Math.min(85, modelMismatch);
   // The SERVER path (ncaab_game_context.compute_projections) does read
   // is_neutral_site and is authoritative; this only runs when server
   // sweat_score is missing.
-  predictedSpread = (homeTeam.adjEM - awayTeam.adjEM) * NCAAB_ADJ_EM_SLOPE
-                    + NCAAB_HFA_POINTS;
+  // 2026-11-30: possession-scaled, mirroring
+  // ncaab_game_context.compute_projections. The fixed-slope form is kept
+  // only for the no-tempo case, exactly as the server keeps it.
+  {
+    const _p = ncaabPace(awayTeam.tempo, homeTeam.tempo);
+    predictedSpread = _p
+      ? (homeTeam.adjEM - awayTeam.adjEM) * _p / 100 + NCAAB_HFA_POINTS_KP
+      : (homeTeam.adjEM - awayTeam.adjEM) * NCAAB_ADJ_EM_SLOPE
+        + NCAAB_HFA_POINTS;
+  }
   // `spreads` (above) is Math.abs(point) -- a MAGNITUDE, which cannot express
   // a side, so it read every away favourite as a home one. Take the signed
   // home point, exactly as the fanmatch path above does.
@@ -4297,9 +4337,11 @@ modelMismatch = Math.min(85, modelMismatch);
   const exploitableEdges = ffMatchups.filter(m => m.diff < -EXPLOIT_THRESHOLD);
   fourFactorBoost = exploitableEdges.length * 4;
 
-  const projPossessions = (awayTeam.tempo + homeTeam.tempo) / 2 - 2.5;
-  projectedTotal = ((((awayTeam.adjOE + homeTeam.adjOE) / 2) +
-                     ((awayTeam.adjDE + homeTeam.adjDE) / 2)) / 2 / 100 * projPossessions * 2).toFixed(1);
+  const projPossessions = ncaabPace(awayTeam.tempo, homeTeam.tempo);
+  // + the measured de-bias, same constant the server applies.
+  projectedTotal = (((((awayTeam.adjOE + homeTeam.adjOE) / 2) +
+                     ((awayTeam.adjDE + homeTeam.adjDE) / 2)) / 2 / 100 * projPossessions * 2)
+                     + NCAAB_TOTAL_DEBIAS).toFixed(1);
 
   efgMismatch = ffMatchups
     .sort((a,b) => Math.abs(b.diff) - Math.abs(a.diff))

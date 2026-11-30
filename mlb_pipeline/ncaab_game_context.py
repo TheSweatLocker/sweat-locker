@@ -353,7 +353,32 @@ ADJ_EM_TO_MARGIN = 0.97
 #: patched.
 #:
 #: Re-tune ONLY these two numbers, and only against actual margins.
+#:
+#: Retained for the no-tempo fallback path only. The live path uses
+#: NCAAB_HFA_POINTS_KP, below.
 NCAAB_HFA_POINTS = 2.5
+
+#: ══ 2026-11-30 · FITTED ON A TIME-SPLIT HOLDOUT ═══════════════════════
+#: train <= 2026-11-22 (n=806), holdout n=346. All three fitted on train
+#: ONLY and reported on the holdout, so none of them has seen its own test.
+#:
+#: Our own stored tempo's league mean. NOT KenPom's published figure: the
+#: possession formula has to be consistent with the inputs we feed it, and
+#: borrowing a constant fitted to a different tempo population would put two
+#: scales in one column.
+NCAAB_LEAGUE_AVG_TEMPO = 70.501
+
+#: Home edge for the possession-scaled spread. Larger than the 2.5 above
+#: because a fixed slope was absorbing part of the home edge; once the slope
+#: becomes this game's possessions, the venue term has to carry it alone.
+#: Holdout: MAE 9.49, bias +0.83 (the fixed-slope form ran 9.71 / +0.82).
+NCAAB_HFA_POINTS_KP = 4.553
+
+#: The measured residual on the possession-scaled total. Fitted on train at
+#: +0.676; the holdout keeps a -1.66 residual, so this is a PARTIAL
+#: correction and is reported as one. It is not stable enough to call the
+#: total unbiased -- only much less biased than the -4.76 it replaced.
+NCAAB_TOTAL_DEBIAS = 0.676
 
 try:
     from ncaab_conviction import ADJ_EM_SLOPE
@@ -446,24 +471,83 @@ def compute_projections(home, away, neutral=False):
     # 2026-11-29: the venue term. See NCAAB_HFA_POINTS above for why it was
     # absent, what it cost, and why the magnitude is 2.5 rather than the
     # 3.63 its sibling module fitted against a different window.
-    out["projected_spread"] = round(
-        out["adj_em_gap"] * ADJ_EM_SLOPE
-        + (0.0 if neutral else NCAAB_HFA_POINTS), 2)
-    out["projection_hfa_applied"] = 0.0 if neutral else NCAAB_HFA_POINTS
-
-    if None not in (h_oe, a_oe, h_de, a_de, h_tempo, a_tempo):
-        pace = (float(h_tempo) + float(a_tempo)) / 2.0 - 2.5
+    # ══ 2026-11-30 · PACE IS A POSSESSION MODEL, NOT AN AVERAGE MINUS 2.5 ══
+    # Andy: "we are not meeting the mark on the kenpom data we have".
+    # Measured on a TIME-SPLIT holdout (train <= 2026-11-22, n=806;
+    # holdout n=346), predicting the ACTUAL total:
+    #
+    #   pace model                      holdout MAE    bias
+    #   avg(tempo) - 2.5   (was here)       14.96     -4.76
+    #   avg(tempo)                          14.60     +0.65
+    #   KenPom  ht*at/lg_avg                13.95     -2.33
+    #   KenPom  + 0.68 de-bias              13.89     -1.66
+    #   the market's own close_total        13.59
+    #
+    # The `- 2.5` was a flat fudge and it was the ENTIRE source of a -4.76
+    # point systematic bias: every NCAAB total we published was ~5 points
+    # low, which manufactures UNDER leans that are an offset, not a read
+    # ([[feedback_a_constant_offset_reads_like_an_edge]]). On Rider @
+    # Connecticut it produced "138.4 vs line 138.5 -> lean UNDER"; de-biased
+    # the same game projects ~144 and leans OVER.
+    #
+    # KenPom's possession formula is the principled replacement: two slow
+    # teams produce a slower game than either plays alone, which an average
+    # cannot express. LEAGUE_AVG_TEMPO is fitted on our own stored tempo, not
+    # KenPom's published number -- consistency with our inputs is what the
+    # formula needs.
+    if None not in (h_tempo, a_tempo):
+        pace = float(h_tempo) * float(a_tempo) / NCAAB_LEAGUE_AVG_TEMPO
         out["pace_avg"] = round(pace, 2)
-        # Per-team point projection: own offense vs opp defense, scaled by pace
-        # home_pts ≈ (home_oe + away_de) / 2 / 100 * pace
-        # This is the symmetric efficiency formula; the divisor by 2 matches
-        # client logic. Per-team breakout (vs aggregated total) lets us
-        # compute spread + total from the same source.
+    else:
+        pace = None
+
+    # ══ THE SPREAD USES PER-GAME POSSESSIONS, NOT A FIXED SLOPE ══
+    # adj_em is a per-100-possession margin, so converting it to points
+    # requires THIS game's possession count. A fixed slope is that
+    # conversion frozen at one pace. Same holdout, predicting actual margin:
+    #
+    #   gap * 0.8715 + 2.5        (was here)   MAE 9.71   bias +0.82
+    #   gap * pace/100 + 4.55                  MAE 9.49   bias +0.83
+    #
+    # The fitted HFA is larger (4.55 vs 2.5) because the slope no longer
+    # absorbs part of the home edge. Falls back to the fixed slope when
+    # tempo is missing -- a projection on the old constant beats none.
+    _hfa = 0.0 if neutral else NCAAB_HFA_POINTS_KP
+    if pace is not None:
+        out["projected_spread"] = round(
+            out["adj_em_gap"] * pace / 100.0 + _hfa, 2)
+    else:
+        _hfa = 0.0 if neutral else NCAAB_HFA_POINTS
+        out["projected_spread"] = round(
+            out["adj_em_gap"] * ADJ_EM_SLOPE + _hfa, 2)
+    out["projection_hfa_applied"] = _hfa
+
+    if pace is not None and None not in (h_oe, a_oe, h_de, a_de):
+        # Symmetric efficiency: own offense vs opponent defense, at this
+        # game's possessions. The de-bias constant is fitted on train and
+        # validated on the holdout above; it is a measured offset, not a
+        # tuning knob.
         h_pts = ((float(h_oe) + float(a_de)) / 2.0 / 100.0) * pace
         a_pts = ((float(a_oe) + float(h_de)) / 2.0 / 100.0) * pace
-        out["model_pred_home_points"] = round(h_pts, 1)
-        out["model_pred_away_points"] = round(a_pts, 1)
-        out["projected_total"] = round(h_pts + a_pts, 1)
+        total = h_pts + a_pts + NCAAB_TOTAL_DEBIAS
+        out["projected_total"] = round(total, 1)
+        # ══ ONE PROJECTION, NOT TWO ══════════════════════════════════════
+        # These two columns used to be an INDEPENDENT estimate of the same
+        # game, and the app showed both at once: on Rider @ Connecticut
+        # Jerry's narrative read "Connecticut projects 76.8; Rider 61.6"
+        # (margin 15.2) while the Predicted Score panel directly above it
+        # read 91.2 - 47.2 (margin 44.0), both summing to the same total.
+        # Two projections, one screen, 28.8 points apart.
+        #
+        # The per-team split was also the WEAKER estimator: predicting
+        # actual margin it ran MAE 12.34 / bias -6.85 against the adj_em
+        # form's 9.49 / +0.83. So the total is split BY the projected
+        # spread rather than estimated separately -- the panel's arithmetic,
+        # which was always the better number
+        # ([[feedback_a_derived_column_can_hold_two_models]]).
+        _ps = out["projected_spread"]
+        out["model_pred_home_points"] = round((total + _ps) / 2.0, 1)
+        out["model_pred_away_points"] = round((total - _ps) / 2.0, 1)
     return out
 
 
@@ -1461,22 +1545,53 @@ def _venue_term_self_test() -> int:
     neut = compute_projections(H, A, neutral=True)
     ps_h, ps_n = home['projected_spread'], neut['projected_spread']
 
-    checks.append((abs((ps_h - ps_n) - NCAAB_HFA_POINTS) < 0.005 + 1e-9,
-                   f'home court adds exactly NCAAB_HFA_POINTS '
-                   f'({NCAAB_HFA_POINTS})',
+    checks.append((abs((ps_h - ps_n) - NCAAB_HFA_POINTS_KP) < 0.005 + 1e-9,
+                   f'home court adds exactly NCAAB_HFA_POINTS_KP '
+                   f'({NCAAB_HFA_POINTS_KP})',
                    f'home {ps_h} - neutral {ps_n} = {ps_h - ps_n}'))
     # projected_spread is round(…, 2), so the tolerance is half a cent, not
     # 1e-6 — and the comparison is against the ROUNDED expectation so this
     # cannot pass on a value that merely looks close.
-    checks.append((ps_n == round(10.0 * ADJ_EM_SLOPE, 2),
-                   'neutral site is slope * adj_em_gap with no venue term',
-                   f'got {ps_n}, expected {round(10.0 * ADJ_EM_SLOPE, 2)}'))
+    # 2026-11-30: the slope is now THIS GAME's possessions, not a constant.
+    # adj_em is a per-100-possession margin, so the conversion to points is
+    # pace/100 (holdout MAE 9.49 vs the fixed slope's 9.71, n=346).
+    _pace = 70.0 * 68.0 / NCAAB_LEAGUE_AVG_TEMPO
+    checks.append((ps_n == round(10.0 * _pace / 100.0, 2),
+                   'neutral site is adj_em_gap scaled by THIS '
+                   'game possessions, with no venue term',
+                   f'got {ps_n}, expected {round(10.0 * _pace / 100.0, 2)}'))
+    # Two below-average-tempo teams must produce a game slower than their
+    # own average: that is the possession model, and an average cannot
+    # express it. This is what the flat `-2.5` was standing in for.
+    checks.append((home['pace_avg'] is not None
+                   and home['pace_avg'] < (70.0 + 68.0) / 2.0,
+                   'pace is a possession model, not an average',
+                   f"pace {home['pace_avg']} vs mean {(70.0 + 68.0) / 2.0}"))
+    checks.append((abs((home['model_pred_home_points']
+                        + home['model_pred_away_points'])
+                       - home['projected_total']) <= 0.2
+                   and abs((home['model_pred_home_points']
+                            - home['model_pred_away_points']) - ps_h) <= 0.2,
+                   'ONE projection: per-team points reconcile to the stored '
+                   'spread and total',
+                   f"{home['model_pred_home_points']}/"
+                   f"{home['model_pred_away_points']} vs "
+                   f"{ps_h}/{home['projected_total']}"))
     # The band of independent estimates: 2.21 (vs actual margins) at the low
     # end, 3.63 (ncaab_conviction's joint fit) at the high end.
-    checks.append((2.2 <= NCAAB_HFA_POINTS <= 3.63,
-                   'NCAAB_HFA_POINTS is inside the measured band [2.2, 3.63]',
-                   f'{NCAAB_HFA_POINTS} is outside the evidence'))
-    checks.append((home['projection_hfa_applied'] == NCAAB_HFA_POINTS
+    # The possession-scaled form needs a LARGER venue term: the fixed slope
+    # was absorbing part of the home edge, so once the slope becomes pace
+    # the term has to carry it alone. Fitted 4.553 on train, holdout bias
+    # +0.83. Band widened to span the fixed-slope estimates and this one.
+    checks.append((2.2 <= NCAAB_HFA_POINTS_KP <= 5.0,
+                   'NCAAB_HFA_POINTS_KP is inside the measured band '
+                   '[2.2, 5.0]',
+                   f'{NCAAB_HFA_POINTS_KP} is outside the evidence'))
+    checks.append((NCAAB_TOTAL_DEBIAS > 0,
+                   'the total de-bias RAISES the projection (it corrected a '
+                   '-4.76 shortfall)',
+                   f'{NCAAB_TOTAL_DEBIAS}'))
+    checks.append((home['projection_hfa_applied'] == NCAAB_HFA_POINTS_KP
                    and neut['projection_hfa_applied'] == 0.0,
                    'projection_hfa_applied reports the venue assumption',
                    f"home={home['projection_hfa_applied']} "
@@ -1586,6 +1701,31 @@ def _client_parity_self_test() -> int:
     # The divisor must be gone from the client's NCAAB branch.
     checks.append(("(homeTeam.adjEM - awayTeam.adjEM) / 3" not in src,
                    "client no longer divides adjEM gap by 3", "divisor present"))
+
+    # ══ 2026-11-30 · THE NEW CONSTANTS MUST MATCH TOO ══════════════════
+    # This block is the only thing standing between the server and the app
+    # showing two different projections for the same game -- it is what
+    # caught a /3 divisor sitting in the client for 13 days. Three new
+    # constants and a new pace function arrived together, so all four are
+    # pinned here rather than trusting that whoever changes one changes both.
+    for _name, _val in (("NCAAB_LEAGUE_AVG_TEMPO", NCAAB_LEAGUE_AVG_TEMPO),
+                        ("NCAAB_HFA_POINTS_KP", NCAAB_HFA_POINTS_KP),
+                        ("NCAAB_TOTAL_DEBIAS", NCAAB_TOTAL_DEBIAS)):
+        checks.append((f"const {_name} = {_val};" in src,
+                       f"client {_name} == pipeline {_val}",
+                       f"client does not declare {_name} = {_val}"))
+
+    # The flat -2.5 pace fudge was the entire source of a -4.76 point bias
+    # on every NCAAB total. It must not survive anywhere in the client.
+    _fudge = re.findall(r"tempo\s*\)\s*/\s*2\s*-\s*2\.5", src)
+    checks.append((not _fudge,
+                   "client no longer uses the flat avg(tempo) - 2.5 pace",
+                   f"{len(_fudge)} site(s) still subtract 2.5"))
+
+    # And it must be projecting with possessions, not the frozen slope.
+    checks.append(("ncaabPace(awayTeam.tempo, homeTeam.tempo)" in src,
+                   "client scales by THIS game possessions",
+                   "no ncaabPace() call found"))
 
     # Every spread-edge site must SUM. A difference on this pair doubles it.
     bad = re.findall(r"(?:predictedSpread|projectedSpread)\s*-\s*"
