@@ -50,6 +50,12 @@ load_dotenv()
 SB = os.environ.get('SUPABASE_URL')
 K = os.environ.get('SUPABASE_KEY')
 H_READ = {'apikey': K, 'Authorization': f'Bearer {K}'}
+#: ONE pooled connection for the whole run. The per-game fetch makes ~700
+#: requests, and with a fresh TLS handshake each the host reset the
+#: connection mid-run (`ConnectionResetError 10054`). A Session keeps one
+#: socket alive and is also what makes 700 indexed reads fast enough to be
+#: the cheap path at all.
+SESSION = requests.Session()
 H_WRITE = {**H_READ, 'Content-Type': 'application/json',
            'Prefer': 'return=minimal'}
 if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
@@ -135,6 +141,147 @@ def _page_keyset(table: str, params: dict, cols: str, key: str = 'id',
         if len(out) >= cap:
             return out, False
     return out, True
+
+
+#: One game's spread+total captures. A read that comes back UNDER its limit is
+#: provably complete with no ordering at all, which is the whole trick below.
+LH_GAME_LIMIT = 3000
+
+
+def _slug_prefixes(dates) -> list:
+    """ET dates -> the UTC `game_id` date prefixes that can hold them.
+
+    The slug carries the UTC date: `ncaab_20261130_Montana_Arizona_St.` has
+    commence_time 2026-11-30T02:00Z = 2026-11-29 ET. An evening tip crosses
+    midnight UTC, so each ET date needs BOTH `YYYYMMDD` and the next day's
+    prefix or the late slate is invisible. Pure, so --self-test drives it.
+    """
+    import datetime as _dt
+    out = set()
+    for d in dates:
+        try:
+            dd = _dt.date.fromisoformat(str(d))
+        except (ValueError, TypeError):
+            continue
+        out.add(dd.strftime('%Y%m%d'))
+        out.add((dd + _dt.timedelta(days=1)).strftime('%Y%m%d'))
+    return sorted(out)
+
+
+def _slug_date(game_id: str):
+    """`ncaab_20261130_Montana_Arizona_St.` -> '20261130', else None."""
+    parts = str(game_id or '').split('_')
+    if len(parts) < 3 or len(parts[1]) != 8 or not parts[1].isdigit():
+        return None
+    return parts[1]
+
+
+def _lh_window_start(sport: str = 'NCAAB'):
+    """Oldest commence_time line_history still holds, or None if unreadable.
+
+    ══ line_history IS NOT AN ARCHIVE ════════════════════════════════════
+    It is retention-trimmed. Measured 2026-11-29: the oldest NCAAB row is
+    `commence_time 2026-11-15T23:00Z`, a 14-day window, and the first
+    attempt at this backfill read 12 early-November games as "0 rows" and
+    would have reported them as absent from the feed rather than PURGED.
+    Of 401 result rows missing a closing line, 309 are older than the
+    window and cannot be filled from here at any cost.
+
+    Discovered at runtime, never hardcoded: a 14d->7d retention change is
+    already open against multisport_line_poller.yml:193, and a constant
+    would silently over-report reach the day it lands
+    ([[feedback_a_rolling_window_outlives_the_season]]).
+    """
+    r = requests.get(f'{SB}/rest/v1/line_history', headers=H_READ, timeout=60,
+                     params={'sport': f'eq.{sport}', 'select': 'commence_time',
+                             'order': 'commence_time.asc', 'limit': 1})
+    if r.status_code != 200:
+        print(f'  ! line_history window probe HTTP {r.status_code}: '
+              f'{r.text[:140]}')
+        return None
+    rows = r.json() or []
+    return (rows[0].get('commence_time') or None) if rows else None
+
+
+def _slug_game_ids(prefixes) -> tuple[set, bool]:
+    """(game_ids, complete) in the slug key space, from line_movement_flags.
+
+    ══ WHY NOT ASK line_history ITSELF ═══════════════════════════════════
+    `game_id` on line_history serves EQUALITY and nothing else. There is no
+    text_pattern_ops index, so every `like.ncaab_YYYYMMDD*` is a sequential
+    scan; it only looks cheap when LIMIT short-circuits it. Measured
+    2026-11-29, same filters, one date:
+
+        game_id=eq.<slug>                    200   0.4s   complete
+        like prefix, unordered, limit 1000   200   0.4s   CAPPED, partial
+        like prefix, complete scan           200   ~7.0s  at the timeout
+        like prefix + order=id.asc           500   8.7s   57014 timeout
+        26 sub-prefix reads, one date        ---   182.7s one bucket timed out
+
+    So the `like`+keyset shape the previous version used could not finish:
+    every one of its 58 reads returned `57014 canceling statement due to
+    statement timeout`. A full id-keyset walk DOES complete, at ~6.9s per
+    1000 rows over 120,061 spread/home rows -- 28 minutes of scanning on the
+    single heaviest-read table in the repo (643.5 GiB in get_io_audit) to
+    fill 92 games.
+
+    line_movement_flags stores the SAME slug key space and is 16,488 rows:
+    the whole NCAAB list is 6 keyset pages, 2.5s, and then every line read is
+    an indexed equality. That is ~700x less IO for the same answer.
+
+    ⚠ COVERAGE LIMIT, stated rather than hidden: a game only appears here if
+    it ever had a movement flag written, so this enumeration is a subset of
+    the feed, not the feed. It bounds what this backfill can reach; it is
+    never treated as proof a game had no line
+    ([[feedback_offset_paging_on_a_nonunique_key_fabricates]]).
+    """
+    want = set(prefixes)
+    rows, complete = _page_keyset('line_movement_flags', {'sport': 'eq.NCAAB'},
+                                  'game_id')
+    gids = {x['game_id'] for x in rows
+            if x.get('game_id') and _slug_date(x['game_id']) in want}
+    return gids, complete
+
+
+def _lh_rows_for_game(gid: str) -> tuple[list, list, bool]:
+    """(spread_home_rows, total_over_rows, complete) for ONE game.
+
+    ONE side per market: close_spread is a home handicap, so the away rows
+    are the same number negated, and mixing them would average +9.5 with
+    -9.5 to 0. Completeness needs no ordering and no second page -- a read
+    that returns fewer rows than its limit has returned everything, which is
+    exactly what a keyset walk is for when the filter is not indexed and
+    exactly what this filter does not need.
+    """
+    try:
+        r = SESSION.get(f'{SB}/rest/v1/line_history', headers=H_READ,
+                        timeout=90,
+                        params={'game_id': f'eq.{gid}',
+                                'market': 'in.(spread,total)',
+                                'side': 'in.(home,over)',
+                                'select': 'matchup,market,side,line,'
+                                          'commence_time',
+                                'limit': LH_GAME_LIMIT})
+    except requests.RequestException as e:
+        # A dropped socket is an INCOMPLETE read, never an empty one. Letting
+        # this raise is what it did on the first 701-game pass, and returning
+        # [] instead would file a live game as having no line at all.
+        print(f'  ! line_history {gid} transport error: {type(e).__name__}')
+        return [], [], False
+    if r.status_code != 200:
+        print(f'  ! line_history {gid} HTTP {r.status_code}: {r.text[:120]}')
+        return [], [], False
+    rows = r.json() or []
+    if not isinstance(rows, list):
+        return [], [], False
+    if len(rows) >= LH_GAME_LIMIT:
+        # Capped means there may be more, and a partial capture set can shift
+        # the modal line. Refuse rather than store a number off a truncated
+        # read ([[feedback_deep_offset_paging_times_out]]).
+        return [], [], False
+    sp = [x for x in rows if x.get('market') == 'spread']
+    to = [x for x in rows if x.get('market') == 'total']
+    return sp, to, True
 
 
 def plan(ctx_rows: list, res_rows: list, resolve) -> tuple[list, dict]:
@@ -427,6 +574,28 @@ def _self_test() -> int:
                   'close_total': None}], rs)
     cases.append(('reversed upgrade negates the handicap',
                   len(p) == 1 and p[0][1]['close_spread'] == -4.5))
+    # ── the slug key space (added 2026-11-29 with the per-game fetch) ──
+    p = _slug_prefixes(['2026-11-29'])
+    cases.append(('ET date asks for its own UTC day AND the next',
+                  p == ['20261129', '20261130']))
+    cases.append(('two adjacent ET dates do not duplicate a prefix',
+                  _slug_prefixes(['2026-11-28', '2026-11-29'])
+                  == ['20261128', '20261129', '20261130']))
+    cases.append(('a junk date is dropped, not crashed on',
+                  _slug_prefixes(['not-a-date', None, '2026-11-29'])
+                  == ['20261129', '20261130']))
+    cases.append(('month end rolls the year/month, not the day number',
+                  _slug_prefixes(['2026-12-31'])
+                  == ['20261231', '20270101']))
+    cases.append(('slug date parsed out of a name full of underscores',
+                  _slug_date('ncaab_20261130_Montana_Arizona_St.')
+                  == '20261130'))
+    cases.append(('a slug with no date segment is None, not a guess',
+                  _slug_date('ncaab_abc_Montana') is None
+                  and _slug_date('') is None
+                  and _slug_date(None) is None))
+    cases.append(('an md5-keyed id is not mistaken for a slug',
+                  _slug_date('a3f9c2e1b4d7') is None))
     bad = [n for n, ok in cases if not ok]
     for n, ok in cases:
         print(f'  {"PASS" if ok else "FAIL"}  {n}')
@@ -479,65 +648,71 @@ def main() -> int:
     # Context still goes FIRST: it is the frame every other consumer reads,
     # so where it has a number that number wins and the two tables stay
     # consistent. line_history only fills what context cannot.
+    # ⚠ AND IT IS RETENTION-TRIMMED. line_history is NOT a season archive:
+    # the oldest NCAAB row on 2026-11-29 is commence_time 2026-11-15, a
+    # 14-day window. 309 of the 401 result rows missing a line are older than
+    # that, so this script's ceiling is 92 games, not 401. The window is
+    # probed at runtime by _lh_window_start, never assumed
+    # ([[feedback_a_rolling_window_outlives_the_season]]).
     # ⚠ IO. line_history is the single biggest read in this repo (643.5 GiB
     # in get_io_audit, all of it OFFSET paging over this table), and a first
-    # attempt here paged 400k rows twice and never returned. Three bounds
-    # instead, all server-side:
-    #   * ONE side per market — 'home' for spread (close_spread is a home
-    #     handicap, so the away rows are the same number negated) and 'over'
-    #     for total. Halves each read.
-    #   * commence_time bounded to the season, not the whole table.
-    #   * 92% of line_history is a byte-identical restatement of the prior
-    #     capture, so a modal line needs nowhere near every row; the cap
-    #     stops the walk long before deep offsets.
+    # attempt here paged 400k rows twice and never returned. The fix is not a
+    # better walk, it is not walking: enumerate the slug key space from a
+    # 16,488-row table and then ask line_history one indexed equality per
+    # game. ~700x less IO than the id-keyset walk that does complete
     # ([[feedback_deep_offset_paging_times_out]],
     #  [[feedback_92pct_of_line_history_is_a_restatement]])
-    # ══ ASK PER DATE, NEVER SCAN THE TABLE ══════════════════════════════
-    # Both a full OFFSET walk and a full keyset walk of line_history die on
-    # `57014 canceling statement due to statement timeout` — the filters
-    # (commence_time / market / side) are not what the table is indexed for,
-    # so ordering by `id` over them still scans. Measured cost of the three
-    # shapes, same filters:
-    #     game_id prefix, one date   200, 1000 rows, 3.5s
-    #     order=id.asc  limit 1      200,    1 row,  0.6s
-    #     no order      limit 1      200,    1 row,  0.4s
-    # The prefix is selective and cheap, so the walk is driven by the ~30
-    # dates that actually need filling instead of the whole season.
-    #
-    # ⚠ The slug carries the UTC date, not the ET one:
-    # `ncaab_20261130_Montana_Arizona_St.` has commence_time 2026-11-30T02:00Z
-    # = 2026-11-29 ET. An evening game crosses midnight UTC, so each ET date
-    # needs BOTH `YYYYMMDD` and the next day's prefix or the late slate is
-    # invisible.
-    import datetime as _dt2
+    # ══ ENUMERATE THE KEY, THEN ASK PER GAME ════════════════════════════
+    # `game_id` on line_history serves EQUALITY ONLY -- see _slug_game_ids
+    # for the measured cost of every other shape, including the `like`
+    # prefix + keyset walk this block used to run, all 58 reads of which
+    # returned `57014 canceling statement due to statement timeout`.
     need_dates = sorted({g['game_date'] for g in played
                          if g.get('close_spread') is None
                          or g.get('close_total') is None})
-    prefixes = set()
-    for d in need_dates:
-        try:
-            dd = _dt2.date.fromisoformat(d)
-        except ValueError:
-            continue
-        prefixes.add(dd.strftime('%Y%m%d'))
-        prefixes.add((dd + _dt2.timedelta(days=1)).strftime('%Y%m%d'))
-    print(f'  dates needing a line: {len(need_dates)} '
-          f'-> {len(prefixes)} game_id prefixes')
+    # What can line_history even reach? It is retention-trimmed, so a game
+    # older than the window is not "missing from the feed", it is PURGED, and
+    # saying so is the difference between a gap and a defect.
+    win = _lh_window_start('NCAAB')
+    win_date = str(win)[:10] if win else None
+    if win_date:
+        reach = [d for d in need_dates if d >= win_date]
+        gone = [d for d in need_dates if d < win_date]
+        gaps = [g for g in played if g.get('close_spread') is None
+                or g.get('close_total') is None]
+        n_reach = sum(1 for g in gaps if g['game_date'] >= win_date)
+        n_gone = sum(1 for g in gaps if g['game_date'] < win_date)
+        print(f'  line_history holds commence_time >= {win_date} '
+              f'({len(reach)} of {len(need_dates)} needed dates)')
+        print(f'  reachable from line_history:     {n_reach} game(s)')
+        print(f'  older than the retention window: {n_gone} game(s) across '
+              f'{len(gone)} date(s) — PURGED, not absent from the feed; no '
+              f'amount of reading recovers these')
+        need_dates = reach
+    else:
+        print('  ! could not read the line_history window — asking for every '
+              'needed date, and a pre-retention date will simply return 0')
+
+    prefixes = _slug_prefixes(need_dates)
+    gids, gids_ok = _slug_game_ids(prefixes)
+    print(f'  dates to ask for: {len(need_dates)} -> {len(prefixes)} UTC '
+          f'prefixes -> {len(gids)} slug game_ids from line_movement_flags')
     lh, lh_tot = [], []
     incomplete = []
-    for pfx in sorted(prefixes):
-        for mkt, side, sink in (('spread', 'home', lh), ('total', 'over', lh_tot)):
-            rows, ok = _page_keyset(
-                'line_history',
-                {'sport': 'eq.NCAAB', 'game_id': f'like.ncaab_{pfx}*',
-                 'market': f'eq.{mkt}', 'side': f'eq.{side}'},
-                'matchup,side,line,commence_time')
-            sink.extend(rows)
-            if not ok:
-                incomplete.append(f'{pfx}/{mkt}')
+    if not gids_ok:
+        incomplete.append('line_movement_flags enumeration')
+    for gid in sorted(gids):
+        sp, to, ok = _lh_rows_for_game(gid)
+        if not ok:
+            incomplete.append(gid)
+            continue
+        lh.extend(sp)
+        lh_tot.extend(to)
+    print(f'  line_history rows: {len(lh)} spread/home · {len(lh_tot)} '
+          f'total/over')
     if incomplete:
         # A truncated scan is indistinguishable from a sparse table, and
-        # reasoning about one as if it were the other is how the previous run
+        # reasoning about one as if it were the other is how an earlier run
         # concluded "396 of 400 pairs are absent" off a partial read.
         print(f'  ⛔ {len(incomplete)} line_history read(s) did NOT complete '
               f'({", ".join(incomplete[:6])}) — refusing to report coverage '
@@ -548,6 +723,42 @@ def main() -> int:
     print(f'  result rows {len(res)} · context rows {len(ctx)}'
           f' · line_history-derived rows {len(ctx_extra)}')
     ctx = list(ctx) + ctx_extra
+
+    # ══ DID THE DERIVED ROWS LAND ON THE GAMES THAT NEED THEM? ══════════
+    # A derived-row COUNT is not a read: 668 rows were built and 2 games
+    # filled on the first pass, and without this the number looked like
+    # coverage ([[feedback_a_row_is_not_a_read]]). Printed every run so a
+    # key-space drift shows up as a miss count, not as a quiet zero.
+    _dk = {(d['game_date'], d['away_team'], d['home_team']): d
+           for d in ctx_extra}
+    _inw = [g for g in played
+            if (g.get('close_spread') is None or g.get('close_total') is None)
+            and (not win_date or g['game_date'] >= win_date)]
+    _f = _rv = 0
+    _miss = []
+    _nullv = 0
+    for _g in _inw:
+        _a, _h = resolve(_g.get('away_team')), resolve(_g.get('home_team'))
+        _d = _dk.get((_g['game_date'], _a, _h))
+        if _d is not None:
+            _f += 1
+        else:
+            _d = _dk.get((_g['game_date'], _h, _a))
+            if _d is not None:
+                _rv += 1
+            else:
+                _miss.append(_g)
+                continue
+        if _d.get('close_spread') is None and _d.get('close_total') is None:
+            _nullv += 1
+    print(f'  derived-key match on the {len(_inw)} in-window gaps: '
+          f'forward {_f} · reversed {_rv} · NO MATCH {len(_miss)}'
+          + (f' · matched but no line derived {_nullv}' if _nullv else ''))
+    for _g in _miss[:8]:
+        print(f'     no derived row: {_g["game_date"]} '
+              f'{_g["away_team"][:20]:20s}@{_g["home_team"][:20]:20s} -> '
+              f'{resolve(_g.get("away_team"))!r}@'
+              f'{resolve(_g.get("home_team"))!r}')
 
     patches, stats = plan(ctx, played, resolve)
     print(f'  fillable: {len(patches)}')
