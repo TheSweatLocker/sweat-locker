@@ -1,0 +1,318 @@
+{
+ "generated_for": "ncaab_lens_panel.py",
+ "holdout_cutoff": "2026-11-21",
+ "reject_at": 0.7,
+ "league_avg_tempo": 70.501,
+ "spread": {
+  "accepted": [
+   "market",
+   "ratings",
+   "style",
+   "physical"
+  ],
+  "lenses": {
+   "market": {
+    "w": [
+     0.413882479484422,
+     -0.2275555061781305,
+     0.7226401555491246,
+     -0.16518524820985483,
+     -0.48196573489630296
+    ],
+    "mu": [
+     -0.014863240156296965,
+     0.08331650135256982,
+     0.012223624887285817,
+     0.21009918845807032
+    ],
+    "sd": [
+     2.078252175466554,
+     0.349522066971879,
+     0.29869362776117064,
+     0.40737884023023
+    ],
+    "baseline": "close_spread",
+    "what": "line movement and money-vs-bets divergence -- no team stats",
+    "fnames": [
+     "line movement, open to close",
+     "money on the home side",
+     "money minus tickets (sharp divergence)",
+     "neutral site"
+    ],
+    "cols": [
+     "oddscrowd_snapshot",
+     "open_spread",
+     "splits_summary"
+    ],
+    "fit_n": 1109
+   },
+   "ratings": {
+    "w": [
+     11.75257278939989,
+     -1.3705469611120191,
+     9.820882088208828
+    ],
+    "mu": [
+     6.549758960805927,
+     0.21242124212421243
+    ],
+    "sd": [
+     10.156412370178433,
+     0.40902134176423793
+    ],
+    "baseline": "model",
+    "what": "KenPom net efficiency gap at this game's pace",
+    "fnames": [
+     "net efficiency gap, converted at this pace",
+     "neutral site"
+    ],
+    "cols": [
+     "away_adj_em",
+     "home_adj_em"
+    ],
+    "fit_n": 1111
+   },
+   "style": {
+    "w": [
+     0.6845482365586095,
+     5.18873673419195,
+     4.673788743206016,
+     1.2487356490734527,
+     -3.2632457896379203,
+     8.924257932446267
+    ],
+    "mu": [
+     0.23144788380274944,
+     0.7646570363272879,
+     1.2641730472724761,
+     1.2040736439770814,
+     0.23439099283520984
+    ],
+    "sd": [
+     6.770456845377329,
+     3.542440032064822,
+     6.469705413490091,
+     10.213390829763167,
+     0.42361758144927397
+    ],
+    "baseline": "model",
+    "what": "four factors only -- how they win, not how good they are",
+    "fnames": [
+     "shooting matchup (eFG%)",
+     "turnover edge",
+     "offensive-rebound edge",
+     "free-throw-rate edge",
+     "neutral site"
+    ],
+    "cols": [
+     "away_efg_d",
+     "away_efg_o",
+     "away_ftr_o",
+     "away_or_o",
+     "away_to_o",
+     "home_efg_d",
+     "home_efg_o",
+     "home_ftr_o",
+     "home_or_o",
+     "home_to_o"
+    ],
+    "fit_n": 977
+   },
+   "physical": {
+    "w": [
+     3.169899636296432,
+     1.348912683935051,
+     0.8664984357486841,
+     -3.805013189818351,
+     8.763520678685047
+    ],
+    "mu": [
+     0.34817603393425284,
+     0.2810922587486746,
+     -0.009066808059384937,
+     0.23966065747614
+    ],
+    "sd": [
+     0.9845651148098312,
+     1.1884959238245183,
+     0.4678376724841981,
+     0.4268763600086624
+    ],
+    "baseline": "model",
+    "what": "size and experience -- the roster, not the results",
+    "fnames": [
+     "height edge",
+     "frontcourt height edge",
+     "experience edge (class year)",
+     "neutral site"
+    ],
+    "cols": [
+     "away_avg_class_year",
+     "away_avg_ht_in",
+     "away_frontcourt_avg_ht",
+     "home_avg_class_year",
+     "home_avg_ht_in",
+     "home_frontcourt_avg_ht"
+    ],
+    "fit_n": 943
+   }
+  },
+  "holdout": {
+   "ratings": {
+    "holdout_n": 421,
+    "holdout_mae": 9.72440215839827,
+    "holdout_corr": 0.6255305807169986,
+    "holdout_bias": 0.5880073133566868,
+    "train_n": 690
+   },
+   "style": {
+    "holdout_n": 421,
+    "holdout_mae": 10.771221279104067,
+    "holdout_corr": 0.5094416719618884,
+    "holdout_bias": 1.6756036209376395,
+    "train_n": 556
+   },
+   "market": {
+    "holdout_n": 418,
+    "holdout_mae": 9.565107168156887,
+    "holdout_corr": 0.6473362054747561,
+    "holdout_bias": 0.67455989115407,
+    "train_n": 691
+   },
+   "physical": {
+    "holdout_n": 408,
+    "holdout_mae": 11.883448105525188,
+    "holdout_corr": 0.2736829722914173,
+    "holdout_bias": 1.9294695711053906,
+    "train_n": 535
+   }
+  }
+ },
+ "total": {
+  "accepted": [
+   "market",
+   "effsum",
+   "form"
+  ],
+  "lenses": {
+   "market": {
+    "w": [
+     1.1060755355146261,
+     -0.06905685927772892,
+     0.6939201989518163,
+     0.9400332484596564,
+     0.36666666666666653
+    ],
+    "mu": [
+     0.12454954954954958,
+     0.1154774774774774,
+     -0.037981981981982015,
+     0.2099099099099099
+    ],
+    "sd": [
+     3.020157284367746,
+     0.37145161669696575,
+     0.27475440243485355,
+     0.4072440786942411
+    ],
+    "baseline": "close_total",
+    "what": "total movement and over/under money -- no team stats",
+    "fnames": [
+     "total movement, open to close",
+     "money on the over",
+     "money minus tickets (sharp divergence)",
+     "neutral site"
+    ],
+    "cols": [
+     "oddscrowd_snapshot",
+     "open_total",
+     "splits_summary"
+    ],
+    "fit_n": 1110
+   },
+   "effsum": {
+    "w": [
+     8.378369923054581,
+     1.1266418468542736,
+     149.80755395683445
+    ],
+    "mu": [
+     148.52539279578508,
+     0.21223021582733814
+    ],
+    "sd": [
+     7.62982005528902,
+     0.4088869664310897
+    ],
+    "baseline": "model",
+    "what": "sum of all four off/def ratings at pace (orthogonal to the gap by algebra: corr 0.003)",
+    "fnames": [
+     "sum of all four ratings, at pace",
+     "neutral site"
+    ],
+    "cols": [
+     "away_adj_de",
+     "away_adj_oe",
+     "home_adj_de",
+     "home_adj_oe"
+    ],
+    "fit_n": 1112
+   },
+   "form": {
+    "w": [
+     5.8376662830939425,
+     -0.3356566577040484,
+     1.359397362995037,
+     148.80674846625766
+    ],
+    "mu": [
+     45.57200920245397,
+     0.816717791411043,
+     0.254601226993865
+    ],
+    "sd": [
+     22.3417121945743,
+     0.7372097287488779,
+     0.43563682375010876
+    ],
+    "baseline": "model",
+    "what": "how these two teams' games have actually scored",
+    "fnames": [
+     "season over-rate",
+     "over-rate in last 10",
+     "neutral site"
+    ],
+    "cols": [
+     "away_ou_l10_on_road_overs",
+     "away_season_over_pct",
+     "home_ou_l10_at_home_overs",
+     "home_season_over_pct"
+    ],
+    "fit_n": 652
+   }
+  },
+  "holdout": {
+   "effsum": {
+    "holdout_n": 422,
+    "holdout_mae": 13.713144513886899,
+    "holdout_corr": 0.5060981707156954,
+    "holdout_bias": -0.8672272849361726,
+    "train_n": 690
+   },
+   "form": {
+    "holdout_n": 269,
+    "holdout_mae": 14.8433425348684,
+    "holdout_corr": 0.4039444189781323,
+    "holdout_bias": 1.903284723238495,
+    "train_n": 383
+   },
+   "market": {
+    "holdout_n": 419,
+    "holdout_mae": 13.469340824944702,
+    "holdout_corr": 0.5236621415580286,
+    "holdout_bias": 1.1984828133713037,
+    "train_n": 691
+   }
+  }
+ }
+}

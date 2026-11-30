@@ -973,6 +973,40 @@ jobs:
           cd mlb_pipeline
           python ncaab_mc_simulator.py
 
+      # ══ 2026-11-30 · INDEPENDENT LENS PANEL ═══════════════════
+      # Writes ncaab_game_context.lens_panel: four spread lenses (ratings,
+      # style, market, physical) and three total lenses (market, effsum,
+      # form), each on a DISJOINT family of input columns, each fitted on a
+      # train block and reported on a holdout, each carrying its own
+      # per-feature reasoning and its own holdout MAE.
+      #
+      # WHY IT EXISTS. The panel + MC pair above is not two opinions. Both
+      # project with the crossed off/def form, and that form's margin is
+      # algebraically adj_em_gap * pace / 200 -- the KenPom lens halved
+      # (measured corr 1.0, ratio exactly 0.5). Their residual-vs-market
+      # correlation was +0.8093. What separated them numerically was lag
+      # (torvik's snapshot 26 days stale) and simulation noise, not
+      # perspective. The new roster's residual correlations are 0.016 to
+      # 0.214.
+      #
+      # IT MUST NOT PROMOTE A TIER. On a 558-game holdout, 4/4 lens
+      # agreement covered 45.9% (n=157) against 49.8% at 3/4 (n=249) --
+      # agreement runs the wrong way, so every blob carries
+      # engine_guidance.agreement_promotes = false with the numbers behind
+      # it. Runs AFTER mc/panel and BEFORE the resolver so the resolver can
+      # read it, and under run_step.sh so a failure reaches
+      # workflow_heartbeat instead of vanishing
+      # (feedback_read_step_failures_from_the_db).
+      - name: NCAAB — independent lens panel
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh"             --label "ncaab_lens_panel.py" python ncaab_lens_panel.py
+
       # ────── JERRY GAME READS ──────
       - name: Generate NCAAB game reads (Jerry)
         if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
