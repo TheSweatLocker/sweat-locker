@@ -374,6 +374,22 @@ NCAAB_LEAGUE_AVG_TEMPO = 70.501
 #: Holdout: MAE 9.49, bias +0.83 (the fixed-slope form ran 9.71 / +0.82).
 NCAAB_HFA_POINTS_KP = 4.553
 
+#: ══ 2026-11-30 · THE SPREAD PICK TYPE, AND WHY IT IS CAPPED ══════════
+#: Andy asked for the type because the engine scores off the spread edge and
+#: could only express it as an ml or a total. The type now exists. It is NOT
+#: bettable, and the measurement is why — n=1,113 graded games, breakeven
+#: 52.38%:
+#:
+#:     ALL spread picks      49.3%  ROI  -5.84%
+#:     backing the DOG       52.1%  ROI  -0.54%   n=691
+#:     backing the FAVOURITE 44.8%  ROI -14.50%   n=422   <-- refused in code
+#:
+#: The favourite side is refused outright. What remains is a coin flip, so
+#: the pick is computed, stored, shown and graded at COVERAGE while a shadow
+#: record accumulates — the same discipline the total cap uses. Lift this on
+#: the graded record, never on a hunch.
+NCAAB_SPREAD_TIER_CAP = "COVERAGE"
+
 #: The measured residual on the possession-scaled total. Fitted on train at
 #: +0.676; the holdout keeps a -1.66 residual, so this is a PARTIAL
 #: correction and is reported as one. It is not stable enough to call the
@@ -939,6 +955,79 @@ def compute_primary_play(ctx, alias_map=None):
                       f"— falling through to totals")
                 _withdraw(ctx, f"ml on a favourite laying {abs(_spr):g} "
                                f"with no posted moneyline")
+
+    # ══ 0. THE SPREAD — the read the engine actually computes ═════════
+    # Andy, 2026-11-30: "add the spread pick type too".
+    #
+    # Until now compute_primary_play could return only "ml" or "total".
+    # Conviction is driven by the SPREAD edge, so the engine computed a
+    # spread read, scored off it, and then had to express it as something
+    # else: on Rider @ Connecticut a 10.3-point spread edge scored PRIME 91
+    # and came out as "Under 139.5", a 3.6-point total edge. A model that
+    # cannot say the thing it believes is not a model anyone can grade.
+    #
+    # ══ WHAT THE SPREAD READ IS ACTUALLY WORTH ════════════════════════
+    # Backtested with the possession model on every graded game that
+    # carries efficiency and a close (n=1,113). Breakeven is 52.38%:
+    #
+    #   ALL spread picks          n=1113   49.3%   ROI  -5.84%
+    #   we back the FAVOURITE     n= 422   44.8%   ROI -14.50%   <-- ~3 SE
+    #   we back the DOG           n= 691   52.1%   ROI  -0.54%
+    #   dog AND edge >= 2         n= 388   52.6%   ROI  +0.37%
+    #
+    # And on a held-out slice the model never saw (n=335) the edge BANDS
+    # do not line up with the train bands at all -- train's best cell
+    # (3-5 pts, +3.95%) is holdout's worst (-12.19%), and holdout's best
+    # (2-3 pts, +9.83%) is train's -3.82%. Edge SIZE is noise here
+    # ([[feedback_measure_the_inputs_before_reweighting]]), so it is not
+    # used to tier the pick, only to decide there is one.
+    #
+    # So two things follow, and neither is optional:
+    #   * The favourite side is REFUSED. 44.8% on n=422 is about three
+    #     standard errors below breakeven -- the clearest losing cell in
+    #     this sport we have measured.
+    #   * What is left (the dog side) is a COIN FLIP, not an edge. It is
+    #     capped at COVERAGE exactly like ml and total: computed, stored,
+    #     visible, graded -- and NOT bettable until a shadow record earns
+    #     it. Adding the type makes the read expressible and measurable;
+    #     it does not assert the read is profitable, because it is not.
+    #
+    # Placed FIRST because the spread is the primary read. An ml or total
+    # fallback below is a weaker expression of the same view.
+    if (spread_edge is not None and close_spread is not None
+            and abs_edge >= 2.0):
+        _sp_side = "HOME" if spread_edge > 0 else "AWAY"
+        _sp_team = home_team if _sp_side == "HOME" else away_team
+        _sp_line = (float(close_spread) if _sp_side == "HOME"
+                    else -float(close_spread))
+        if _sp_line < 0:
+            # Backing the favourite: the measured losing cell. Refuse and
+            # say so, so the publish lock can tell this from a feed gap.
+            _withdraw(ctx, f"spread on the FAVOURITE ({_sp_team} "
+                           f"{_sp_line:+g}) — measured 44.8% on n=422, "
+                           f"~3 SE below the 52.38% breakeven")
+            print(f"    spread suppressed: backing the favourite "
+                  f"{_sp_team} {_sp_line:+g} — 44.8% on n=422")
+        else:
+            return {
+                "type": "spread",
+                "tier": NCAAB_SPREAD_TIER_CAP,
+                "side": _sp_side,
+                "line": _sp_line,
+                "label": f"{_sp_team} {_sp_line:+g}",
+                "sub": (f"Model projects {ctx.get('projected_spread'):+.1f} "
+                        f"vs market {-float(close_spread):+.1f} "
+                        f"({abs_edge:.1f} pts) — INFO ONLY: our NCAAB spread "
+                        f"read runs 52.1% on n=691 backing dogs, against a "
+                        f"52.38% breakeven, and has no graded record yet"),
+                "signal_floor": 70,
+                "_spread_cap": {
+                    "from": "STRONG", "to": NCAAB_SPREAD_TIER_CAP,
+                    "basis": "n=1113 all 49.3% / -5.84%; dog side 52.1% "
+                             "n=691; favourite side 44.8% n=422 and is "
+                             "refused outright; edge-size bands do not "
+                             "replicate out of sample"},
+            }
 
     # 1. PRIME ML — confluence + meaningful spread edge above trap zone
     if conf >= 4 and abs_edge >= 2.0 and not ml_blocked:
@@ -1508,8 +1597,27 @@ def _juice_gate_self_test() -> int:
         # is the 25.5-point DOG. My first draft of this case used
         # close_spread +25.5, which makes AWAY the favourite -- the gate
         # blocked it and was right to. The case was wrong, not the gate.
+        # 2026-11-30: the spread pick type now runs BEFORE ml and claims
+        # any dog-side read with an edge >= 2.0, so the original form of
+        # this case (spread -25.5, proj -30.0) correctly returns `spread`.
+        #
+        # It cannot simply be re-tuned to a smaller edge on the same line,
+        # and the arithmetic is worth writing down: edge = proj + close.
+        # With close = -25.5, a SMALL edge needs proj ~ +23.8 -- a positive
+        # projection, which makes our ml side the HOME FAVOURITE, which the
+        # unknown-price rule then blocks (correctly). Keeping proj negative
+        # to stay on the dog forces |edge| > 25.5, which the spread branch
+        # claims. So on a big line there is no reachable dog-side ml.
+        #
+        # The case's real intent -- an unknown price on the DOG side is a
+        # feed gap, not a sentinel -- survives on a SHORT line, where both
+        # can be true at once: home laying 1.0, model on the away dog by
+        # half a point, edge 1.5 (>= the STRONG ml bar, < the 2.0 spread
+        # bar), and 1.0 is nowhere near the 20-point unknown-price rule.
         ("unknown price, DOG side, IS ml",
-         ctx(ml_home=None, spread=-25.5, proj=-30.0), True),
+         ctx(ml_home=None, spread=-1.0, proj=-0.5, conf=2), True),
+        ("dog read with a 2.0+ edge is a SPREAD, not an ml",
+         ctx(ml_home=None, spread=-25.5, proj=-30.0), False),
     ]
     failures = 0
     for name, c, want_ml in cases:

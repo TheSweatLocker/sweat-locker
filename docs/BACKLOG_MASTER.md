@@ -5825,3 +5825,53 @@ compared as the two sides of one market
 requires both halves of a family, but the schema asymmetry remains and any
 other reader doing a per-column alias search hits the same trap. Audit
 readers of `nfl_game_context` ML columns, or add the missing twin.
+
+## 2026-11-30 — queued by Andy during the NCAAB engine work
+
+Andy, mid-session: *"Add to list/queue the visual rework of nba/ncaab game
+card when clicking on matchup, also add ufc card and overall product review,
+we havent discussed that in a while but first we need to finish the under the
+hood engine concept we discussed for ncaab, then it probably needs to be
+compared against nba to see where we stand with both as a whole."*
+
+**Sequence is explicit and is not to be reordered:** finish the NCAAB engine
+first, then the NCAAB-vs-NBA comparison, then the visual work.
+
+- **B258 · NCAAB vs NBA engine comparison — where do we actually stand**
+  Once the NCAAB panel lands, run the same measurement battery against NBA
+  and put them side by side: projection accuracy vs the market (MAE, bias,
+  corr), ATS/OU record by edge band on a time-split holdout, which pick types
+  each sport can emit, and which tier caps each carries. NBA showed STRONG
+  tiers in the 14-day scan where NCAAB showed none, so the two are not in the
+  same state and the gap has never been quantified. Blocked on B259.
+
+- **B259 · The NCAAB decision layer (the panel)** — in progress 2026-11-30.
+  Four lenses (KenPom efficiency, four factors, Monte Carlo, money flow),
+  each emitting its own spread read, total read and confidence, stored per
+  game so disagreement is visible and gradeable. The engine then decides from
+  the panel PLUS ATS trends, regression, MC probabilities and money-flow
+  TREND; lens agreement becomes an input to conviction. Jerry is repointed to
+  narrate that decision rather than forming a parallel one.
+
+- **B260 · Visual rework: the NBA / NCAAB game card (matchup detail)**
+  Andy: *"Dont love how the cards look or read. The goal is to be informative
+  even to the most casual bettor"* and *"the game card is not helpful to users
+  and needs to be up to par to MLB."* Known concrete defects from the
+  2026-11-30 QA of Rider @ Connecticut, all on one screen:
+    * "range across models" rendered `47.2–47.2` — a range with no range in
+      it, because only one lens reported
+    * `V4 not reporting · MC not reporting`, and every MC probability box
+      (home/away win, over/under, mean, std) showing `—`
+    * `SITUATIONAL RECORDS` header with no content under it
+    * PER-MODEL PREDICTIONS showing per-team columns as `—`
+    * `PROJ 63.8 blend` under two teams at 66.5 and 66.0 — the label says
+      "blend" for what is a possession model, which reads as broken
+    * every LINE MOVEMENT tile reading `no open`
+    * `SPREAD H —`, `UCONN ML —`, `RID ML —` with only the total priced
+  Benchmark is the MLB card. Depends on B259 for the panel content.
+
+- **B261 · UFC card** — scope not yet discussed. Andy flagged it as due for
+  the same treatment; no measurement or design work started.
+
+- **B262 · Overall product review** — Andy: *"we havent discussed that in a
+  while."* A full pass across surfaces rather than a single defect.

@@ -135,5 +135,102 @@ def main() -> int:
     return 1 if bad_c else 0
 
 
+
+
+
+def spread_type_tests() -> int:
+    """The spread pick type: it exists, it refuses the favourite, and it is
+    not bettable.
+
+    == WHY (2026-11-30) ==================================================
+    Andy: "add the spread pick type too". Before this, compute_primary_play
+    could return only "ml" or "total", so a 10.3-point spread edge on
+    Rider @ Connecticut scored PRIME 91 and came out as "Under 139.5".
+
+    The measurement that shapes it (n=1,113 graded, breakeven 52.38%):
+        ALL 49.3% / -5.84%   DOG 52.1% n=691   FAV 44.8% n=422
+    The favourite side is ~3 SE below breakeven, so it is refused; what is
+    left is a coin flip, so it is capped at COVERAGE. This test exists so
+    neither of those can be loosened by accident.
+    """
+    import io
+    import contextlib
+    import ncaab_game_context as G
+    cases = []
+
+    def ctx(proj, close, home='Connecticut', away='Rider'):
+        return {'projected_spread': proj, 'close_spread': close,
+                'home_team': home, 'away_team': away,
+                'signal_confluence_net': 0,
+                'close_home_ml': None, 'close_away_ml': None}
+
+    # Rider @ UConn: we project 34.19, market -44.5 -> edge -10.31 -> AWAY.
+    # Rider is the DOG (+44.5), so this is the allowed side.
+    with contextlib.redirect_stdout(io.StringIO()):
+        p = G.compute_primary_play(ctx(34.19, -44.5))
+    cases.append(('a spread pick is produced at all',
+                  bool(p) and p.get('type') == 'spread'))
+    cases.append((f'it takes the DOG side (got {p and p.get("label")!r})',
+                  bool(p) and p.get('label') == 'Rider +44.5'))
+    cases.append(('the line is the dog price, not the home handicap',
+                  bool(p) and p.get('line') == 44.5))
+    cases.append(('side is AWAY', bool(p) and p.get('side') == 'AWAY'))
+    cases.append((f'it is capped at COVERAGE, not bettable '
+                  f'(got {p and p.get("tier")!r})',
+                  bool(p) and p.get('tier') == 'COVERAGE'))
+    cases.append(('the cap carries its measured basis',
+                  bool(p) and 'n=422' in str(p.get('_spread_cap'))))
+
+    # The favourite side must be REFUSED, and must announce the withdrawal.
+    c = ctx(-34.0, -44.5)          # we like HOME... but home is the fav
+    c2 = ctx(50.0, -44.5)          # we project MORE than the market -> HOME fav
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pf = G.compute_primary_play(c2)
+    cases.append(('backing the FAVOURITE never returns a spread pick',
+                  not (pf and pf.get('type') == 'spread')))
+    cases.append(('the favourite refusal is announced on the context',
+                  bool(c2.get(G._SUPPRESS_KEY))))
+    cases.append(('the refusal names the measured record',
+                  'n=422' in str(c2.get(G._SUPPRESS_KEY))))
+    cases.append(('the refusal is logged', 'suppressed' in buf.getvalue()))
+
+    # An away FAVOURITE must be refused too, not just a home one.
+    c3 = ctx(-50.0, 10.0)          # market has AWAY favoured by 10
+    with contextlib.redirect_stdout(io.StringIO()):
+        pa = G.compute_primary_play(c3)
+    cases.append(('an AWAY favourite is refused the same way',
+                  not (pa and pa.get('type') == 'spread')))
+
+    # A home DOG must be allowed.
+    c4 = ctx(6.0, 3.0)             # market has HOME +3, we like HOME
+    with contextlib.redirect_stdout(io.StringIO()):
+        ph = G.compute_primary_play(c4)
+    cases.append((f'a HOME dog is allowed (got {ph and ph.get("label")!r})',
+                  bool(ph) and ph.get('type') == 'spread'
+                  and ph.get('line') == 3.0))
+
+    # Below threshold -> no spread pick, falls through.
+    with contextlib.redirect_stdout(io.StringIO()):
+        # edge = proj + close = 43.0 + (-44.5) = -1.5 -> AWAY (the dog),
+        # magnitude 1.5, under the 2.0 threshold. (-43.0 would be an edge of
+        # -87.5, which is what this case asserted by mistake at first.)
+        ps = G.compute_primary_play(ctx(43.0, -44.5))
+    cases.append(('an edge under 2.0 does not produce a spread pick',
+                  not (ps and ps.get('type') == 'spread')))
+
+    cases.append(('the cap constant is COVERAGE',
+                  G.NCAAB_SPREAD_TIER_CAP == 'COVERAGE'))
+
+    bad = [n for n, ok in cases if not ok]
+    for n, ok in cases:
+        print(f'  {"PASS" if ok else "FAIL"}  {n}')
+    print(f'  {len(cases) - len(bad)}/{len(cases)} spread-type cases')
+    return 1 if bad else 0
+
+
 if __name__ == '__main__':
-    raise SystemExit(main())
+    _a = main()
+    print()
+    _b = spread_type_tests()
+    raise SystemExit(1 if (_a or _b) else 0)
