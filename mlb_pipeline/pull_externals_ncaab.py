@@ -97,7 +97,7 @@ SOURCE_REGISTRY = {
     },
     'oddscrowd': {
         'fade_flag': 'trust', 'ttl_hours': 12,
-        'base_url': 'https://oddscrowd.com/games/upcoming/basketball',
+        'base_url': 'https://oddscrowd.com/games/upcoming/ncaab',
         'label': 'OddsCrowd CBB',
     },
     'scoresandodds': {
@@ -592,7 +592,17 @@ def fetch_oddscrowd(slate: list, game_date: str, aliases: dict) -> tuple:
     page (mixed with NBA); slate + team-name matching filters cleanly."""
     from externals_oddscrowd import fetch_oddscrowd_generic
     picks_dicts, status = fetch_oddscrowd_generic(
-        sport_url_slug='basketball',
+        # == 2026-11-30 . THE LEAGUE SLUG FIX NEVER REACHED NCAAB ==
+        # externals_oddscrowd was fixed on 2026-10-07 to take the
+        # LEAGUE slug, and its own note says "the callers now pass
+        # the LEAGUE slug" -- NFL and NCAAF were updated, NCAAB was
+        # not. Measured today, same minute:
+        #     /games/upcoming/ncaab        33 NCAAB game links
+        #     /games/upcoming/basketball   12, and it is a catch-all
+        #                                  that mixes in NHL
+        # oddscrowd NCAAB has been frozen since 2026-11-10 on that
+        # one word ([[feedback_fix_every_writer_to_the_table]]).
+        sport_url_slug='ncaab',
         league_slug='ncaab',
         sport_code='NCAAB',
         game_date=game_date,

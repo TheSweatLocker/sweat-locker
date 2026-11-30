@@ -130,6 +130,12 @@ def fetch_oddscrowd_generic(
         _d = _base + _td2(days=_i)
         _k = (_d.strftime('%B').lower(), str(_d.day), str(_d.year))
         accepted_dates.add(_k)
+        # 2026-11-30: the redesigned <title> abbreviates the month
+        # ("Nov 30, 2026" where it used to say "November 30 2026"), so the
+        # date gate has to accept both spellings or every page is dropped
+        # before it is parsed.
+        accepted_dates.add((_d.strftime('%b').lower(), str(_d.day),
+                            str(_d.year)))
         extra_slugs.append(f'-{league_slug}-{_k[0]}-{_k[1]}-{_k[2]}')
 
     # Discover known game URLs from list page for THIS sport + today OR
@@ -217,9 +223,29 @@ def fetch_oddscrowd_generic(
             if r.status_code != 200:
                 continue
 
-            # Verify sport + date via <title> tag
-            tm = re.search(r'<title>\s*Best Odds - (.+?) at (.+?) - ([A-Za-z]+)\s+(\d+)\s+(\d{4})',
-                           r.text)
+            # Verify sport + date via <title> tag.
+            #
+            # ══ 2026-11-30 · THE TITLE FORMAT CHANGED TOO ══════════════
+            #   was:  <title>Best Odds - Montana at Arizona State -
+            #                November 30 2026
+            #   now:  <title>Montana vs Arizona State Best Odds -
+            #                Nov 30, 2026
+            # The old pattern matched ZERO of 33 live pages, so every one
+            # was dropped here, before any parsing. That is why oddscrowd
+            # reported "0 picks from 33 fetches" even after the listing
+            # slug and the detail layout were both fixed -- three separate
+            # breaks stacked on one feed, and each hid the next
+            # ([[feedback_a_lens_can_be_dark_behind_a_404]]).
+            #
+            # Both forms are accepted; the new one is tried first because
+            # it is what the site serves today.
+            tm = re.search(
+                r'<title>\s*(.+?)\s+vs\.?\s+(.+?)\s+Best Odds\s*[-–]\s*'
+                r'([A-Za-z]+)\.?\s+(\d+),?\s+(\d{4})', r.text)
+            if not tm:
+                tm = re.search(
+                    r'<title>\s*Best Odds - (.+?) at (.+?) - '
+                    r'([A-Za-z]+)\s+(\d+)\s+(\d{4})', r.text)
             if not tm:
                 continue
             away_name, home_name = tm.group(1).strip(), tm.group(2).strip()
@@ -238,6 +264,70 @@ def fetch_oddscrowd_generic(
 
             soup = BeautifulSoup(r.text, 'html.parser')
             text = soup.get_text('\n', strip=True)
+
+            # ══ 2026-11-30 · THE DETAIL PAGE WAS REDESIGNED ═════════════
+            # The legacy block below needs
+            #   Moneyline / Moneyline / <a> / <b> / Bets / N% / N% / Money
+            # and that no longer exists: "Bets %", "Money %", "consensus"
+            # and "handle" each appear ZERO times on a live page.
+            #
+            # This surfaced only after the listing bug was fixed. NCAAB
+            # was passing sport_url_slug='basketball' (a catch-all that
+            # mixes in NHL) instead of 'ncaab'; with the right slug the
+            # crawler found 33 NCAAB games and STILL produced 0 picks.
+            # One bug was hiding the other, which is why oddscrowd read as
+            # "site is dead" in every sport since 2026-11-10.
+            #
+            # oddscrowd_detail_v2 handles the new per-team layout and
+            # returns None when it does not apply, so an old-layout page
+            # still falls through to the parser below rather than being
+            # dropped ([[feedback_fallback_select_must_degrade_per_column]]).
+            try:
+                from oddscrowd_detail_v2 import parse_detail, to_picks
+                _v2 = parse_detail(text)
+            except ImportError:
+                _v2 = None
+            if _v2:
+                for _p in to_picks(_v2):
+                    if _p.get('pick_side') is None:
+                        continue          # total carries no split; not a pick
+                    _sf = _p['surface']
+                    _aw, _hm = _v2['away'], _v2['home']
+                    _dv = _p['divergence_pp']
+                    if _dv is None:
+                        _fade = 'neutral'
+                    elif _dv >= 10:
+                        _fade = 'boost'
+                    elif _dv >= -5:
+                        _fade = 'neutral'
+                    else:
+                        _fade = 'fade'
+                    picks_by_key[(gid, _sf)] = {
+                        'game_id': gid,
+                        'sport': sport_code,
+                        'game_date': game_date,
+                        'source': 'oddscrowd',
+                        'surface': _sf,
+                        'pick_side': _p['pick_side'],
+                        'pick_line': _p['pick_line'],
+                        'odds_american': _p['odds_american'],
+                        'confidence': (f"money {_p['money_pct']}% / bets "
+                                       f"{_p['bets_pct']}% "
+                                       f"(div {_dv:+d}pp)"),
+                        'raw_text': (
+                            f'OddsCrowd {_sf}: AWAY money '
+                            f"{_aw['money_pct']}%/public {_aw['public_pct']}% · "
+                            f"HOME money {_hm['money_pct']}%/public "
+                            f"{_hm['public_pct']}%"),
+                        'source_url': url,
+                        'fade_flag': _fade,
+                        'money_pct': _p['money_pct'],
+                        'bets_pct': _p['bets_pct'],
+                        'divergence_pp': _dv,
+                    }
+                time.sleep(pace_secs)
+                continue
+
             anchor = text.find('Odds Comparison')
             if anchor == -1:
                 continue

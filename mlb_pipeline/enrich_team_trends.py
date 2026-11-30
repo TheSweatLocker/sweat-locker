@@ -221,7 +221,62 @@ def run_for_sport(sport: str, game_date: str, season: str, dry_run: bool = False
         print(f'  [{sport}] no trends yet for {season} — run pull_teamrankings_trends.py --sport {sport} first')
         return 0, 0, 0
 
-    trends_by_key = {_norm(t['team']): t for t in trends}
+    # ══ 2026-11-30 · NCAAB HAS A REAL ALIAS TABLE; USE IT ═══════════════
+    # MLB and NBA each got a hardcoded alias dict inside _norm when their
+    # join came back 0%. NCAAB never did, so it ran on normalisation alone
+    # and silently lost every team whose trends spelling is abbreviated:
+    #
+    #   context            team_season_trends     _norm match
+    #   Connecticut        UConn                  no
+    #   Fairleigh Dickinson F Dickinson           no
+    #   Houston Christian  Hou Christian          no
+    #   Southeast Missouri SE Missouri St         no
+    #
+    # Measured tonight: 7/10 home and 8/10 away on a 10-game slate, so the
+    # ATS, O/U and cover-rate badges Andy compared against Action Network
+    # were simply absent on those games.
+    #
+    # The fix is NOT a third hardcoded dict. ncaab_team_aliases is a
+    # 365-row table and ncaab_team_resolver.resolve() already reads it --
+    # it bridges 19 of these 20 names. Building another map beside it is
+    # how we ended up with 27 separate indexes
+    # ([[feedback_a_missing_column_forces_two_name_spaces_into_one]]).
+    #
+    # resolve() returns None rather than a near-miss, which matters here:
+    # "Connecticut" is one fuzzy step from "C Connecticut" (Central
+    # Connecticut), and a wrong match writes another team's record onto
+    # the card. An unresolved name falls back to _norm, so a missing alias
+    # degrades to the old behaviour instead of fabricating a row.
+    _resolve = None
+    if sport == 'NCAAB':
+        try:
+            from ncaab_team_resolver import resolve as _resolve
+        except ImportError as _e:                              # noqa: BLE001
+            print(f'  [{sport}] ⚠ ncaab_team_resolver unavailable ({_e}) — '
+                  f'falling back to normalisation only; abbreviated '
+                  f'spellings will not match')
+
+    def _key(name):
+        # A resolved canonical is ALREADY unique -- do not push it back
+        # through _norm. _norm strips 'university' and 'college', so
+        # 'Boston University' and 'Boston College' both became 'boston'
+        # and one school's ATS record would have landed on the other.
+        # Resolve first, and if it answers, trust its answer whole.
+        if _resolve and name:
+            r = _resolve(name)
+            if r:
+                return ('canon:' + r.strip().lower())
+        return _norm(name)
+
+    trends_by_key = {}
+    for t in trends:
+        k = _key(t['team'])
+        if k in trends_by_key and trends_by_key[k].get('team') != t['team']:
+            print(f'  [{sport}] ⚠ alias collision on {k!r}: '
+                  f'{trends_by_key[k].get("team")!r} vs {t["team"]!r} — '
+                  f'keeping the first, NOT last-write-wins')
+            continue
+        trends_by_key[k] = t
 
     # ══ 2026-11-29 · A SEASON RECORD CANNOT EXCEED GAMES PLAYED ══════════
     # The guards below already stop a POST-game aggregate landing on a
@@ -366,8 +421,8 @@ def run_for_sport(sport: str, game_date: str, season: str, dry_run: bool = False
     now_iso = datetime.now(timezone.utc).isoformat()
     matched_h = matched_a = written = 0
     for g in games:
-        h_tr = trends_by_key.get(_norm(g.get('home_team','')))
-        a_tr = trends_by_key.get(_norm(g.get('away_team','')))
+        h_tr = trends_by_key.get(_key(g.get('home_team', '')))
+        a_tr = trends_by_key.get(_key(g.get('away_team', '')))
         if h_tr: matched_h += 1
         if a_tr: matched_a += 1
         # ══ 2026-09-27 · NEVER WRITE None OVER A POPULATED FIELD ══

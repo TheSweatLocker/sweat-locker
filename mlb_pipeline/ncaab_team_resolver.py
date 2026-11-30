@@ -185,6 +185,52 @@ def _fetch_alias_rows():
     return out
 
 
+#: Tokens that are NEVER a mascot. Dropping one of these does not remove
+#: a nickname -- it removes the word that says WHICH school this is, and
+#: the shortened name then lands on a different, usually much bigger,
+#: program.
+#:
+#: == 2026-11-30 · MEASURED, 367 NCAAB teams in team_season_trends =======
+#: The mascot-strip loop below assumed every trailing token was a mascot.
+#: `_suffix_claims_another` only refused when the DROPPED token was itself
+#: a school alias, and "so" / "tech" / "intl" / "es" are not, so the guard
+#: passed and the loop answered with the wrong school:
+#:
+#:     Texas So     (Texas Southern)        -> Texas
+#:     Tenn Tech    (Tennessee Tech)        -> Tennessee
+#:     Georgia So   (Georgia Southern)      -> Georgia
+#:     Florida Intl (FIU)                   -> Florida
+#:     Maryland ES  (Maryland East. Shore)  -> Maryland
+#:     SIU Edward   (SIU Edwardsville)      -> Southern Illinois
+#:
+#: Seven canonical names were each claimed by two different schools, 14
+#: rows in all. Any writer keyed on resolve() without a collision check was
+#: putting a small school's record onto a major program, or the reverse --
+#: the same class of defect as the mascot bug, reached by a different path
+#: ([[feedback_ncaab_game_results_holds_fabricated_fixtures]]).
+#:
+#: Refusing is correct here: resolve() returning None is the documented
+#: contract and the caller skips the row. A wrong school is a wrong game.
+_QUALIFIER_TOKENS = {
+    # compass + central, in the spellings the feeds actually use
+    'n', 'no', 'north', 'northern', 's', 'so', 'south', 'southern',
+    'e', 'ea', 'east', 'eastern', 'w', 'west', 'western',
+    'c', 'cent', 'central', 'nw', 'ne', 'sw', 'se', 'mid', 'middle',
+    'upper', 'lower',
+    # institutional qualifiers
+    'tech', 'technical', 'poly', 'polytechnic', 'intl', 'international',
+    'a&m', 'am', 'agm', 'christian', 'baptist', 'catholic', 'methodist',
+    'military', 'maritime', 'institute',
+    # campus qualifiers that name a DIFFERENT campus
+    'es', 'edward', 'edwardsville', 'martin', 'chattanooga', 'dominguez',
+    'bakersfield', 'fullerton', 'northridge', 'pomona', 'sacramento',
+    'stanislaus', 'monterey', 'channel', 'islands', 'beach', 'rock',
+    'springs', 'rio', 'grande', 'valley', 'shore', 'county', 'city',
+    'panhandle', 'commonwealth', 'dominion', 'atlantic', 'pacific',
+    'gulf', 'coast', 'coastal', 'bluff', 'pine',
+}
+
+
 def _suffix_claims_another(dropped: list, canon: str):
     """(key, other_canonical) if the tokens we are about to DROP name a
     different school, else None.
@@ -240,7 +286,14 @@ def resolve(name, *, with_method: bool = False):
             break
         if cand in _LOOKUP:
             canon = _LOOKUP[cand]
-            claim = _suffix_claims_another(parts[-cut:], canon)
+            # A qualifier is not a mascot. Dropping it renames the school.
+            _dropped = parts[-cut:]
+            _qual = [t for t in _dropped if t in _QUALIFIER_TOKENS]
+            if _qual:
+                return ((None, f'refused: {_qual[0]!r} is a school '
+                         f'qualifier, not a mascot -- stripping it would '
+                         f'name {canon!r}') if with_method else None)
+            claim = _suffix_claims_another(_dropped, canon)
             if claim:
                 # Refuse rather than guess. None means the caller skips the
                 # row, which is the documented contract; a wrong school
