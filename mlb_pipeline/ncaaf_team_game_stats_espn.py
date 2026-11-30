@@ -213,8 +213,10 @@ def espn_games(date: str) -> list:
 
 
 def _resolve(team: dict):
+    # NOT team['name']: that is ESPN's MASCOT field, and matching on it
+    # resolved non-FBS visitors onto random FBS schools (2026-11-29).
     for cand in (team.get('location'), team.get('displayName'),
-                 team.get('shortDisplayName'), team.get('name')):
+                 team.get('shortDisplayName')):
         if cand:
             r = resolve_ncaaf_team(cand)
             if r:

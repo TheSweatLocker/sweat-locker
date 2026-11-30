@@ -104,6 +104,28 @@ def _build_ncaaf_cache() -> dict:
         if n and n not in index:
             index[n] = canon
 
+    # ══ 2026-11-29 · A NICKNAME NAMES MANY SCHOOLS ════════════════════
+    # Nicknames used to be inserted inline, into by_key AND by_nickname, on
+    # a first-write-wins `_add`. Two consequences, both measured:
+    #
+    #   * 'Bulldogs' was a by_KEY hit, so it resolved at the EXACT-match
+    #     stage long before the guarded PASS 2 below ever ran -- 16 of 16
+    #     bare mascots tested resolved, e.g. Bulldogs->Georgia,
+    #     Tigers->LSU, Vikings->Portland State.
+    #   * a nickname could shadow a REAL name (canonical/location/alt) of a
+    #     different school, purely on row order.
+    #
+    # Same defect that wrote 178 phantom NCAAB rows on 2026-11-29, where a
+    # non-D-I visitor's mascot resolved onto a random D-I school
+    # ([[feedback_ncaab_game_results_holds_fabricated_fixtures]]).
+    #
+    # So: real names first, nicknames last, and a nickname claimed by more
+    # than one school is DROPPED rather than handed to whichever row loaded
+    # first. PASS 2 already documents the hazard ("Bulldogs = 15+ teams...
+    # whichever team happened to hit by_nickname first") -- this makes the
+    # index itself refuse, instead of relying on every caller to never ask.
+    nick_claims: dict[str, set[str]] = {}
+
     for row in rows:
         canon = row.get('canonical_name')
         if not canon: continue
@@ -114,9 +136,10 @@ def _build_ncaaf_cache() -> dict:
         loc = row.get('location') or ''
         nick = row.get('nickname') or ''
         _add(loc, canon)
-        _add(nick, canon)
         if loc: _add(loc, canon, by_location)
-        if nick: _add(nick, canon, by_nickname)
+        if nick:
+            nn = _norm(nick)
+            if nn: nick_claims.setdefault(nn, set()).add(canon)
         alt = row.get('alt_names') or []
         if isinstance(alt, list):
             for a in alt:
@@ -126,8 +149,34 @@ def _build_ncaaf_cache() -> dict:
             for a in alt.split(','):
                 _add(a.strip(), canon)
 
+    ambiguous_nicks = sorted(k for k, v in nick_claims.items() if len(v) > 1)
+    for nn, owners in nick_claims.items():
+        if len(owners) > 1:
+            continue                      # names many schools -> names none
+        only = next(iter(owners))
+        _add(nn, only)
+        _add(nn, only, by_nickname)
+
+    # An ambiguous mascot also arrives through `alt_names`, which is added
+    # unconditionally above, so skipping the `nickname` column alone is not
+    # enough: measured after the first pass, 'Panthers' still resolved (to
+    # Ohio Dominican, via its alt_names) and 'Wolves' to West Georgia. Evict
+    # those keys too -- but never one that is some school's REAL name
+    # (canonical/full_name/location/abbrev), so nothing legitimate is lost.
+    real_name_keys = set()
+    for row in rows:
+        for f in ('canonical_name', 'full_name', 'location', 'abbrev'):
+            v = _norm(row.get(f) or '')
+            if v: real_name_keys.add(v)
+    for nn in ambiguous_nicks:
+        if nn in real_name_keys:
+            continue
+        by_key.pop(nn, None)
+        by_nickname.pop(nn, None)
+
     return {'by_key': by_key, 'by_nickname': by_nickname,
-            'by_location': by_location, 'canonicals': canonicals}
+            'by_location': by_location, 'canonicals': canonicals,
+            'ambiguous_nicknames': set(ambiguous_nicks)}
 
 
 def _get_cache() -> dict:

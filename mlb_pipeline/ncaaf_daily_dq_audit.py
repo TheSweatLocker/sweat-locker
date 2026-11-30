@@ -157,7 +157,7 @@ def audit(days: int = 7, dry_run: bool = False) -> None:
                     espn_names = set()
                     for ev in r.json().get('events') or []:
                         for c in (ev.get('competitions') or [{}])[0].get('competitors') or []:
-                            for k in ('displayName','shortDisplayName','name'):
+                            for k in ('displayName','shortDisplayName'):  # not 'name' = mascot
                                 v = (c.get('team') or {}).get(k)
                                 if v: espn_names.add(v)
                     if not espn_names: continue
