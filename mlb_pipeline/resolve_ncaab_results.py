@@ -71,6 +71,42 @@ def _et_now():
 
 # ─── alias loading ────────────────────────────────────────────────
 
+# ══ 2026-11-29 · A MASCOT IS NOT A TEAM NAME ══════════════════════════════
+# `alt_names` holds bare nicknames, and this dict was built last-write-wins,
+# so a key claimed by several schools silently resolved to whichever alias row
+# loaded last. Measured on the live table: **58 keys claimed by 2+ different
+# canonical teams**, every one a bare mascot --
+#
+#     'bulldogs' -> UNC Asheville   (claimed by 14 schools)
+#     'tigers'   -> Tennessee St.   (12)
+#     'wildcats' -> New Hampshire   (10)
+#     'eagles'   -> Eastern Michigan (10)
+#     'panthers' -> FIU              (8)
+#
+# Combined with resolve_team's `name` fallback (ESPN's MASCOT field), a D-I
+# team's exhibition against a non-D-I school -- whose espn_id is not in this
+# table -- resolved the visitor to a random D-I school and wrote a game that
+# never happened. Proven against the live ESPN payload:
+#
+#     Lawrence Vikings   @ Green Bay         -> stored as Portland St.
+#     Coast Guard Bears  @ Sacred Heart      -> stored as Central Arkansas
+#     SUNY Old Westbury Panthers @ Stony Brook -> stored as FIU
+#     Colorado College Tigers @ N. Colorado  -> stored as Tennessee St.
+#
+# And because the winner of a mascot key CHANGES as alias rows are edited
+# ('vikings' was Cleveland St. in early November, Portland St. by the 14th),
+# the same ESPN event got a second composed game_id on a later run -- which is
+# why these arrive in pairs across different runs rather than as duplicates.
+# 31 such rows in 15 clone sets, 2026-11-29
+# ([[feedback_ncaab_game_results_holds_fabricated_fixtures]]).
+#
+# An ambiguous key is now DROPPED, not assigned: resolving to None skips the
+# event and logs a gap, which is the correct outcome for a non-D-I opponent.
+# None of the 58 is a real school name, so nothing legitimate loses a route
+# ([[feedback_a_display_label_became_an_identity_key]],
+#  [[feedback_a_second_name_matcher_was_aiming_wrong]]).
+
+
 def load_alias_lookups() -> tuple[dict, dict]:
     """Returns (by_espn_id, by_name) lookup dicts.
       by_espn_id: {espn_id_str: canonical_name}  — primary matcher (bulletproof)
@@ -86,16 +122,29 @@ def load_alias_lookups() -> tuple[dict, dict]:
     if r.status_code != 200:
         print(f'  ⚠ alias fetch failed: {r.status_code}')
         return {}, {}
-    by_espn, by_name = {}, {}
+    by_espn = {}
+    claims: dict = {}
+
+    def _claim(key, canon):
+        if not key:
+            return
+        claims.setdefault(str(key).lower(), set()).add(canon)
+
     for row in r.json():
         canon = row['canonical_name']
         if row.get('espn_id'):
             by_espn[str(row['espn_id'])] = canon
-        by_name[canon.lower()] = canon
-        if row.get('odds_api_name'):
-            by_name[row['odds_api_name'].lower()] = canon
+        _claim(canon, canon)
+        _claim(row.get('odds_api_name'), canon)
         for alt in (row.get('alt_names') or []):
-            if alt: by_name[alt.lower()] = canon
+            _claim(alt, canon)
+    by_name = {k: next(iter(v)) for k, v in claims.items() if len(v) == 1}
+    ambiguous = sorted(k for k, v in claims.items() if len(v) > 1)
+    if ambiguous:
+        print(f'  dropped {len(ambiguous)} AMBIGUOUS name key(s) claimed by '
+              f'2+ schools (a mascot is not a team name): '
+              f'{", ".join(ambiguous[:8])}'
+              + (' ...' if len(ambiguous) > 8 else ''))
     return by_espn, by_name
 
 
@@ -104,7 +153,9 @@ def resolve_team(espn_team: dict, by_espn: dict, by_name: dict) -> Optional[str]
     eid = str(espn_team.get('id')) if espn_team.get('id') else None
     if eid and eid in by_espn:
         return by_espn[eid]
-    for k in ('location', 'displayName', 'shortDisplayName', 'name'):
+    # NOT 'name': that is ESPN's MASCOT field, and matching on it
+    # relabelled non-D-I visitors as D-I schools (see above).
+    for k in ('location', 'displayName', 'shortDisplayName'):
         v = espn_team.get(k)
         if v and v.lower() in by_name:
             return by_name[v.lower()]
