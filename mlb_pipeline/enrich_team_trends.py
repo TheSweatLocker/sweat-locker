@@ -255,6 +255,60 @@ def run_for_sport(sport: str, game_date: str, season: str, dry_run: bool = False
             print(f'  [{sport}] ⚠ ncaab_team_resolver unavailable ({_e}) — '
                   f'falling back to normalisation only; abbreviated '
                   f'spellings will not match')
+    elif sport == 'NFL':
+        # ══ 2026-12-01 · NFL JOINED ON NOTHING, SAME AS NCAAB ═══════════
+        # Measured: `[NFL] 1/1 patched · home match 0/1 · away 0/1`. The
+        # row was PATCHED and every trend field in it stayed null, because
+        # nfl_game_context stores ABBREVIATIONS ("CHI", "DAL", "TB", "NE")
+        # while team_season_trends stores CITIES ("Chicago", "Dallas",
+        # "Tampa Bay", "New England"). _norm lowercases and strips
+        # "university"/"college" — nothing that bridges those — so the
+        # join was 0% and had been for as long as both tables existed.
+        #
+        # That is why 30 NFL columns read 0% today against a 93% norm:
+        # away_ats_last4, home_covers_as_fav_pct, team_trends_updated_at
+        # and the rest. The timestamp was written every run, which is
+        # exactly what made it look healthy
+        # ([[feedback_a_row_is_not_a_read]]).
+        #
+        # nfl_team_aliases already solves this: 32 rows carrying
+        # canonical_name, city, full_name, odds_api_name, espn_name and
+        # alt_names. Probed before use — it resolves 32 of 32 trends
+        # spellings AND 32 of 32 context abbreviations. Built, not
+        # hardcoded, so a fourth alias dict does not join the three
+        # already inside _norm
+        # ([[feedback_a_missing_column_forces_two_name_spaces_into_one]]).
+        try:
+            _r = requests.get(f'{SB}/rest/v1/nfl_team_aliases',
+                              headers=H_READ, timeout=20,
+                              params={'select': 'canonical_name,full_name,'
+                                                'city,odds_api_name,'
+                                                'espn_name,alt_names',
+                                      'limit': 100})
+            _rows = _r.json() if _r.status_code == 200 else []
+            if not _rows:
+                raise RuntimeError(f'nfl_team_aliases returned '
+                                   f'{_r.status_code}, {len(_rows)} rows')
+            _map = {}
+            for _x in _rows:
+                _canon = _x.get('canonical_name')
+                if not _canon:
+                    continue
+                for _f in ('canonical_name', 'full_name', 'city',
+                           'odds_api_name', 'espn_name'):
+                    if _x.get(_f):
+                        _map[str(_x[_f]).strip().lower()] = _canon
+                for _a in (_x.get('alt_names') or []):
+                    _map[str(_a).strip().lower()] = _canon
+
+            def _resolve(_n, _m=_map):                         # noqa: E306
+                return _m.get(str(_n or '').strip().lower())
+            print(f'  [{sport}] nfl_team_aliases: {len(_rows)} teams, '
+                  f'{len(_map)} spellings')
+        except Exception as _e:                                # noqa: BLE001
+            print(f'  [{sport}] ⚠ nfl_team_aliases unavailable ({_e}) — '
+                  f'falling back to normalisation only, which matches 0%; '
+                  f'trend columns will stay null')
 
     def _key(name):
         # A resolved canonical is ALREADY unique -- do not push it back

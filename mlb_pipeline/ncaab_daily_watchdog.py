@@ -213,34 +213,68 @@ def run_sport(sport, gd, quiet):
     # ([[feedback_football_and_the_rest_name_columns_differently]]).
     # A column that has never been filled is not broken, it is unused.
     cols = sorted({k for c in (today + prior) for k in c})
-    broken, degraded, checked_cols = [], [], 0
+
+    def _filled(rows, col):
+        return sum(1 for c in rows if c.get(col) not in (None, '', [], {}))
+
+    # ══ 2026-12-01 · A NULL IS NOT ALWAYS A FAILED WRITER ═══════════════
+    # First run of this check flagged 12 NFL columns as "writer did not
+    # run". It had. CAR @ TB's home QB is Jalon Daniels, a rookie with two
+    # career home starts who has never faced Carolina, so every
+    # home_qb_vs_team_* field is CORRECTLY null — and all of the
+    # away_qb_vs_team_* equivalents were populated, which is the proof the
+    # writer ran.
+    #
+    # So a home_/away_ column is only reported when BOTH SIDES are empty.
+    # One side empty while its mirror is full is data about that team, not
+    # a broken pipeline. A detector that cries wolf gets muted, which
+    # costs more than the check is worth
+    # ([[feedback_measure_a_detectors_tests_before_trusting_severity]]).
+    def _mirror(col):
+        if col.startswith('home_'):
+            return 'away_' + col[5:]
+        if col.startswith('away_'):
+            return 'home_' + col[5:]
+        return None
+
+    broken, degraded, one_sided, checked_cols = [], [], [], 0
     for col in cols:
         if col in ('game_id', 'game_date', 'home_team', 'away_team'):
             continue
-        p_fill = (sum(1 for c in prior if c.get(col) not in
-                      (None, '', [], {})) / len(prior)) if prior else 0.0
+        p_fill = (_filled(prior, col) / len(prior)) if prior else 0.0
         if p_fill < 0.50:
             continue                      # never reliably written: not ours
         checked_cols += 1
-        t_fill = sum(1 for c in today if c.get(col) not in
-                     (None, '', [], {})) / len(today)
+        t_fill = _filled(today, col) / len(today)
         if t_fill == 0.0:
+            mir = _mirror(col)
+            if mir and mir in cols and _filled(today, mir) > 0:
+                one_sided.append(col)     # writer ran; this side has no data
+                continue
             broken.append((col, p_fill))
         elif t_fill < p_fill * 0.5:
             degraded.append((col, t_fill, p_fill))
     if broken:
         shown = ', '.join(f'{c} ({p:.0%} recently)' for c, p in broken[:6])
         say('FAIL', 'column fill',
-            f"{len(broken)} of {checked_cols} normally-written columns are EMPTY on today's slate - its writer did not run: {shown}"
+            f"{len(broken)} of {checked_cols} normally-written columns EMPTY "
+            f"across all {len(today)} game(s) today, both sides - its "
+            f"writer did not run: {shown}"
             + (' …' if len(broken) > 6 else ''))
     if degraded:
         shown = ', '.join(f'{c} {t:.0%} vs {p:.0%}'
                           for c, t, p in degraded[:5])
         say('WARN', 'column fill',
             f'{len(degraded)} columns well below their norm: {shown}')
+    if one_sided:
+        say('INFO', 'column fill',
+            f'{len(one_sided)} column(s) empty on one side only while the '
+            f'mirror is populated — the writer ran and that team has no '
+            f'such history (e.g. a QB who has never faced this opponent)')
     if not broken and not degraded:
         say('OK', 'column fill',
-            f'{checked_cols} normally-written columns all present today')
+            f'{checked_cols} normally-written columns present across '
+            f'{len(today)} game(s)')
 
     # ── 4. external sources, each against its OWN norm ───────────
     ep = page('external_picks',
@@ -256,11 +290,27 @@ def run_sport(sport, gd, quiet):
             continue
         med = statistics.median(hist)
         active_days = sum(1 for v in hist if v > 0)
-        if med >= 2 and t == 0 and active_days >= LOOKBACK_DAYS * 0.4:
+        _live = [d for d, v in days.items() if v > 0 and d < gd]
+        last_day = max(_live) if _live else None
+        # ══ 2026-12-01 · SAY WHICH WAY ROUND IT IS ════════════════════
+        # This read "0 picks today against a median of 20 on 13 of the
+        # last 13 days", which scans as "dark for 13 days". It means the
+        # opposite: ACTIVE on 13 of 13 and dark only today. CBS/NBA was
+        # healthy through 11-29 (21 picks) and produced 0 on 11-30, and
+        # the alert made it look like a fortnight-long outage.
+        #
+        # med >= 3 for a FAIL, not 2: a source averaging two picks a day
+        # legitimately posts none on a one-game slate.
+        if med >= 3 and t == 0 and active_days >= LOOKBACK_DAYS * 0.4:
             say('FAIL', f'source · {src}',
-                f'0 picks today against a median of {med:.0f} on '
-                f'{active_days} of the last {len(hist)} days — this is '
-                f'the oddscrowd failure mode: status 200, zero yield')
+                f'produced on {active_days} of the last {len(hist)} days '
+                f'(median {med:.0f}/day) and ZERO today — stopped '
+                f'between {last_day or "?"} and now. This is the '
+                f'oddscrowd failure mode: status 200, zero yield')
+        elif med >= 2 and t == 0 and active_days >= LOOKBACK_DAYS * 0.4:
+            say('WARN', f'source · {src}',
+                f'0 today; it averages only {med:.0f}/day so a quiet day '
+                f'is plausible (active {active_days} of {len(hist)})')
         elif med >= 4 and t < med * 0.35:
             say('WARN', f'source · {src}',
                 f'{t} picks today against a median of {med:.0f}')
