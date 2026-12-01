@@ -8977,11 +8977,144 @@ function NBAFourFactorsCard({ctx, homeTeam, awayTeam}: any) {
 // so TO%/OR%/FTR stay offence-vs-offence and the card now SAYS so instead
 // of implying a matchup ([[feedback_a_pair_needs_same_measure_and_scale]]).
 // h2h stays unread on purpose: 38 of 55 games have 0 prior meetings.
+// ══ 2026-12-01 · THE ENGINE'S OWN CALL, WITH THE RECORD THAT EARNED IT ══
+// Andy: "is this game card deal a hard code change or will it populate for
+// users now?" It would not have — nothing in this file read engine_score or
+// lens_panel, and index.tsx never selected them.
+//
+// Shows the composite engine's call ONLY when it is a play. The backtest,
+// across 24 configurations on holdouts of 370-634 games:
+//     all holdout games   51.8%  -- no edge, so most games are NOT a play
+//     top 20% by conf     56.8%  -- clears 52.38% in 21 of 24
+// so a stored score outside the top band is shown as context, never as a
+// recommendation. Totals are scored but shipped=false and are not rendered
+// as a call at all.
+function NCAABEngineCard({ctx, homeTeam, awayTeam}: any) {
+  const es = safeJSON(ctx?.engine_score) || {};
+  const sp = es?.spread || {};
+  if (sp?.p_home_cover == null) return null;
+  const cs = Number(ctx?.close_spread);
+  const side = sp.side === 'HOME' ? 'HOME' : 'AWAY';
+  const team = side === 'HOME' ? homeTeam : awayTeam;
+  const line = Number.isFinite(cs)
+    ? (side === 'HOME' ? cs : -cs) : null;
+  const lineTxt = line == null ? ''
+    : `${line > 0 ? '+' : ''}${line}`;
+  const pSide = side === 'HOME' ? sp.p_home_cover : 1 - sp.p_home_cover;
+  const shipped = sp.shipped === true;
+  return (
+    <Section title="Engine call"
+             hint={shipped ? 'in the measured band' : 'context only'}>
+      <Text style={{color: shipped ? C.good : C.textDim,
+                    fontSize: 20, fontWeight: '800', marginBottom: 2}}>
+        {shipped ? `${team} ${lineTxt}` : 'No play'}
+      </Text>
+      <Text style={{color: C.textDim, fontSize: 12, marginBottom: 6}}>
+        {shipped
+          ? (line != null && line > 0
+              ? `Take ${team} with the points.`
+              : `Take ${team} to win by more than ${Math.abs(line ?? 0)}.`)
+          : `The engine leans ${team} but is not confident enough to bet it.`}
+      </Text>
+      <Text style={{color: C.textDim, fontSize: 11}}>
+        {`confidence ${(pSide * 100).toFixed(0)}% · ${sp.band} band`}
+      </Text>
+      <Text style={{color: C.textDim, fontSize: 10, marginTop: 6,
+                    fontStyle: 'italic'}}>
+        {shipped
+          ? 'Backtested: this band covered 56.8% on average and beat the 52.38% break-even in 21 of 24 configurations. Betting every game it scores is 51.8%, which is why only this band is a play.'
+          : 'Only the engine’s most confident fifth is a play. Across every game it scores the record is 51.8%, below the 52.38% needed.'}
+      </Text>
+    </Section>
+  );
+}
+
+// ══ 2026-12-01 · FOUR READS THAT ARE ALLOWED TO DISAGREE ════════════════
+// The old panel showed "1 models · 1 distinct reads" and a range of
+// 47.2-47.2 because its members were one model printed twice: the crossed
+// off/def margin is adj_em_gap * pace / 200, the ratings lens halved,
+// correlation 1.0. These four are built on DISJOINT inputs and their
+// residual-vs-market correlations are 0.016 to 0.214.
+//
+// The spread between them is the point, not a defect to apologise for —
+// in the fitted engine the disagreement widths (ls_range, lt_range) are
+// among the strongest features. And agreement is NOT confirmation: 4/4
+// agreement covered 45.9% on n=157.
+const NCAAB_LENS_PLAIN: Record<string, string> = {
+  ratings:  'how good each team is per possession',
+  style:    'how they win — shooting, turnovers, the glass',
+  market:   'where the betting money is going',
+  physical: 'height, frontcourt size and experience',
+  effsum:   'the scoring environment both teams create',
+  form:     'how this pairing’s games have actually scored',
+};
+
+function NCAABLensPanelCard({ctx, homeTeam, awayTeam}: any) {
+  const lp = safeJSON(ctx?.lens_panel) || {};
+  const sp = lp?.spread || {};
+  const reads = (sp?.reads || []).filter((r: any) => r?.reporting);
+  if (!reads.length) return null;
+  const silent = (sp?.reads || []).filter((r: any) => !r?.reporting);
+  return (
+    <Section title="Four reads on this game"
+             hint={sp?.read_range != null
+               ? `${Number(sp.read_range).toFixed(1)} pts apart` : undefined}>
+      <Text style={{color: C.textDim, fontSize: 11, marginBottom: 8}}>
+        Each model looks at completely different data, so they are allowed
+        to disagree. How far apart they land is itself one of the most
+        useful things we measure.
+      </Text>
+      {reads.map((r: any, i: number) => {
+        const ed = Number(r?.edge_vs_market);
+        const leansHome = r?.side === 'HOME';
+        const leanTeam = leansHome ? homeTeam : awayTeam;
+        return (
+          <View key={i} style={{flexDirection: 'row', alignItems: 'flex-start',
+                                marginBottom: 7}}>
+            <View style={{flex: 1}}>
+              <Text style={{color: C.text, fontSize: 13, fontWeight: '700'}}>
+                {r?.label || r?.name}
+              </Text>
+              <Text style={{color: C.textDim, fontSize: 10}}>
+                {NCAAB_LENS_PLAIN[r?.name] || ''}
+              </Text>
+            </View>
+            <Text style={{color: C.textDim, fontSize: 12, width: 54,
+                          textAlign: 'right'}}>
+              {Number.isFinite(Number(r?.projection))
+                ? Number(r.projection).toFixed(1) : '—'}
+            </Text>
+            <Text style={{color: leansHome ? C.home ?? C.text : C.away ?? C.text,
+                          fontSize: 12, fontWeight: '700', width: 92,
+                          textAlign: 'right'}}>
+              {Number.isFinite(ed)
+                ? `${ed > 0 ? '+' : ''}${ed.toFixed(1)} ${leanTeam}` : '—'}
+            </Text>
+          </View>
+        );
+      })}
+      {silent.length > 0 && (
+        <Text style={{color: C.textDim, fontSize: 10, fontStyle: 'italic',
+                      marginTop: 2}}>
+          {`${silent.length} model${silent.length === 1 ? '' : 's'} had no read on this game — the inputs it needs are missing, which is reported rather than filled with a zero.`}
+        </Text>
+      )}
+      <Text style={{color: C.textDim, fontSize: 10, marginTop: 7,
+                    fontStyle: 'italic'}}>
+        Tight agreement is not a green light: when all four agreed last
+        season they covered 45.9% of the time.
+      </Text>
+    </Section>
+  );
+}
+
 function NCAABSlot({ctx, game}: any) {
   const homeTeam = ctx?.home_team || game?.home_team;
   const awayTeam = ctx?.away_team || game?.away_team;
   return (
     <>
+      <NCAABEngineCard      ctx={ctx} homeTeam={homeTeam} awayTeam={awayTeam} />
+      <NCAABLensPanelCard   ctx={ctx} homeTeam={homeTeam} awayTeam={awayTeam} />
       <NCAABEdgeMapCard     ctx={ctx} homeTeam={homeTeam} awayTeam={awayTeam} />
       <NCAABEfficiencyCard  ctx={ctx} homeTeam={homeTeam} awayTeam={awayTeam} />
       <NCAABFourFactorsCard ctx={ctx} homeTeam={homeTeam} awayTeam={awayTeam} />

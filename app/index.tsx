@@ -6666,7 +6666,40 @@ Write one punchy Jerry reaction to this result. If Win — celebrate sharply. If
           + 'home_or_o,away_or_o,home_ftr_o,away_ftr_o,'
           // form + rest
           + 'home_record,away_record,home_l10,away_l10,'
-          + 'home_days_rest,away_days_rest')
+          + 'home_days_rest,away_days_rest,'
+          // ══ 2026-12-01 · THE CARD COULD NOT SEE WHAT WE FIXED ══════
+          // Andy, on the rebuilt game card: "is this game card deal a
+          // hard code change or will it populate for users now?"
+          //
+          // It would not have. This select omitted mc_probabilities, the
+          // money-flow blob, and EVERY ATS / O-U column — the exact data
+          // recovered on 11-30 when the enrichers were found not to have
+          // run. The columns were repaired in the database and the app
+          // still had no way to ask for them, which is the failure the
+          // comment at the head of MLB_CTX_COLUMNS describes: "if you add
+          // a consumer, add its column here or it will silently render
+          // blank. A missing column does NOT error — that is the whole
+          // trap."
+          //
+          // All 29 names below were probed INDIVIDUALLY against the live
+          // table before being added, because a name that does not exist
+          // 400s the whole select and blanks the sport. engine_score
+          // failed that probe (migration 20261201a is not applied yet)
+          // is therefore fetched separately below rather than included
+          // here ([[feedback_fallback_select_must_degrade_per_column]]).
+          + 'lens_panel,mc_probabilities,oddscrowd_snapshot,'
+          + 'game_time_et,venue,is_neutral_site,open_spread,open_total,'
+          + 'close_home_ml,close_away_ml,adj_em_gap,'
+          // season ATS + O/U, and the venue splits Action Network shows
+          + 'home_season_ats_wins,home_season_ats_losses,'
+          + 'away_season_ats_wins,away_season_ats_losses,'
+          + 'home_season_cover_pct,away_season_cover_pct,'
+          + 'home_ats_l10_at_home,home_ats_l10_at_home_losses,'
+          + 'away_ats_l10_on_road,away_ats_l10_on_road_losses,'
+          + 'home_season_ou_overs,home_season_ou_unders,'
+          + 'away_season_ou_overs,away_season_ou_unders,'
+          + 'home_ou_l10_at_home_overs,home_ou_l10_at_home_unders,'
+          + 'away_ou_l10_on_road_overs,away_ou_l10_on_road_unders')
         .gte('game_date', new Date(Date.now() - 3*24*3600*1000).toISOString().split('T')[0])
         .limit(500);
       if(ncaabCtxResult?.data && ncaabCtxResult.data.length > 0) {
@@ -6680,6 +6713,36 @@ Write one punchy Jerry reaction to this result. If Win — celebrate sharply. If
             ncaabCtxMap[`nk:${_nhlNameKey(g.away_team)}@${_nhlNameKey(g.home_team)}`] = g;
           }
         });
+        // ══ 2026-12-01 · engine_score, IN ITS OWN REQUEST ══════════════
+        // It is fetched separately and merged, not added to the select
+        // above, because PostgREST 400s the ENTIRE select on one unknown
+        // column name. engine_score lands with migration 20261201a; until
+        // that is applied this request fails on its own and the rest of
+        // the NCAAB card is untouched, instead of the whole sport going
+        // blank ([[feedback_fallback_select_must_degrade_per_column]]).
+        //
+        // It carries the composite engine's call plus the backtest that
+        // earned it: top-20% band 56.8% mean, clearing 52.38% in 21 of 24
+        // configurations, against 51.8% on all games. Only rows with
+        // spread.shipped === true are a play.
+        try {
+          const esRes = await supabase
+            .from('ncaab_game_context')
+            .select('game_id,engine_score')
+            .gte('game_date', new Date(Date.now() - 3*24*3600*1000)
+              .toISOString().split('T')[0])
+            .limit(500);
+          if (esRes?.data) {
+            (esRes.data as any[]).forEach((row: any) => {
+              if (!row?.game_id || !row.engine_score) return;
+              const t = ncaabCtxMap[row.game_id];
+              if (t) t.engine_score = row.engine_score;
+              const alt = t && t.home_team && t.away_team
+                ? ncaabCtxMap[`${t.away_team}@${t.home_team}`] : null;
+              if (alt) alt.engine_score = row.engine_score;
+            });
+          }
+        } catch (ee) { /* column not migrated yet — card degrades, sport does not */ }
         setNcaabGameContextMap(ncaabCtxMap);
       }
     } catch(pe) { /* non-fatal */ }

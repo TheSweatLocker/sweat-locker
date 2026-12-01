@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Catch the NCAAB pipeline going SILENT, which is how it always fails.
+"""Catch a sport's pipeline going SILENT, which is how it always fails.
 
 == WHY A NEW WATCHDOG (2026-12-01) =================================
 Andy: "how do we know things wont go silent or mess up daily?"
@@ -28,9 +28,22 @@ so "zero" is only an alarm when zero is abnormal for it. A source that
 never produces on a Tuesday is not broken; a source that produces 8 a
 day and produced 0 is.
 
-  python ncaab_daily_watchdog.py
-  python ncaab_daily_watchdog.py --game-date 2026-11-30
-  python ncaab_daily_watchdog.py --quiet     # only FAIL/WARN lines
+  python ncaab_daily_watchdog.py                      # NCAAB, today
+  python ncaab_daily_watchdog.py --sport NBA
+  python ncaab_daily_watchdog.py --sport ALL
+  python ncaab_daily_watchdog.py --game-date 2026-11-30 --quiet
+
+== WHY IT IS SPORT-GENERIC (2026-12-01) ============================
+The failures are not NCAAB's. oddscrowd was dark in EVERY sport for
+three weeks; the ATS enrichers had not run for NBA either (2 of 40
+columns against NCAAB's 6 of 40); NFL and NCAAF pipelines run weekly so
+they cannot notice a Tuesday outage at all.
+
+The COLUMN FAMILIES differ per sport -- football names its columns the
+other way ([[feedback_football_and_the_rest_name_columns_differently]])
+-- so nothing is hardcoded. Each column is judged against its OWN
+14-day fill rate, which works whatever the sport calls it, and a column
+that has never been filled is ignored rather than reported as broken.
 
 Exit 1 on any FAIL so the workflow step goes red and the failure lands
 in workflow_heartbeat ([[feedback_read_step_failures_from_the_db]]).
@@ -57,6 +70,10 @@ try:
     sys.stdout.reconfigure(encoding='utf-8')
 except Exception:                                              # noqa: BLE001
     pass
+
+#: Only sports with a <sport>_game_context table. UFC has no slate shape
+#: this check understands, so it is excluded rather than always failing.
+SPORTS = ['NCAAB', 'NBA', 'NHL', 'NFL', 'NCAAF', 'MLB']
 
 LOOKBACK_DAYS = 14          # the window each thing is judged against
 STALE_LINE_HOURS = 6.0      # a price older than this at tip is stale
@@ -102,33 +119,30 @@ def parse_ts(s):
         return None
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--game-date', default=None)
-    ap.add_argument('--quiet', action='store_true')
-    a = ap.parse_args()
-    gd = a.game_date
-    if not gd:
-        try:
-            from sweat_dates import et_today
-            gd = et_today()
-        except Exception:                                      # noqa: BLE001
-            gd = str(date.today())
+def run_sport(sport, gd, quiet):
+    global RESULTS
+    RESULTS = []
+    CTX = f'{sport.lower()}_game_context'
     since = (date.fromisoformat(gd)
              - timedelta(days=LOOKBACK_DAYS)).isoformat()
     now = datetime.now(timezone.utc)
 
-    print(f'=== NCAAB daily watchdog · {gd} · '
+    print(f'=== {sport} daily watchdog · {gd} · '
           f'judged against the last {LOOKBACK_DAYS} days ===\n')
 
-    ctx = page('ncaab_game_context', '*', {'game_date': f'gte.{since}'})
+    try:
+        ctx = page(CTX, '*', {'game_date': f'gte.{since}'})
+    except SystemExit as ex:
+        print(f'  {sport}: cannot read {CTX} ({ex}) — skipped')
+        return 0
+
     today = [c for c in ctx if str(c.get('game_date'))[:10] == gd]
     prior = [c for c in ctx if str(c.get('game_date'))[:10] < gd]
 
     if not today:
-        say('INFO', 'slate', f'no NCAAB games on {gd} — nothing to check')
-        report(a.quiet)
-        return 0
+        say('INFO', 'slate', f'no {sport} games on {gd} — '
+            f'nothing to check')
+        return report(quiet)
     print(f'  slate: {len(today)} games today, {len(prior)} in the '
           f'comparison window\n')
 
@@ -193,44 +207,45 @@ def main():
         say('OK', 'line freshness',
             f'{checked} games priced within {STALE_LINE_HOURS:g}h of tip')
 
-    # ── 3. column families, on TODAY ONLY ────────────────────────
-    FAMILIES = {
-        'ATS / form': ['home_season_ats_wins', 'away_season_ats_wins',
-                       'home_ats_l10_at_home', 'away_ats_l10_on_road',
-                       'home_season_ou_overs', 'away_season_ou_overs'],
-        'ratings': ['home_adj_em', 'away_adj_em', 'home_tempo',
-                    'away_tempo'],
-        'four factors': ['home_efg_o', 'away_efg_o', 'home_to_o',
-                         'away_to_o'],
-        'projection': ['projected_spread', 'projected_total'],
-        'lens panel': ['lens_panel'],
-        'monte carlo': ['mc_probabilities'],
-        'engine score': ['engine_score'],
-        'money flow': ['oddscrowd_snapshot'],
-    }
-    for fam, cols in FAMILIES.items():
-        t_fill = min(sum(1 for c in today if c.get(col) not in
-                         (None, '', [], {})) / len(today) for col in cols)
-        p_fill = (min(sum(1 for c in prior if c.get(col) not in
-                          (None, '', [], {})) / len(prior)
-                      for col in cols) if prior else 0.0)
-        # The bar is the family's OWN recent norm, not 100%. Some of
-        # these are legitimately partial.
-        bar = max(0.30, p_fill * 0.6)
-        if t_fill < bar:
-            say('FAIL', f'fill · {fam}',
-                f'{t_fill:.0%} on today\'s slate against {p_fill:.0%} over '
-                f'the last {LOOKBACK_DAYS} days — the writer did not run')
-        elif t_fill < p_fill * 0.85:
-            say('WARN', f'fill · {fam}',
-                f'{t_fill:.0%} today vs {p_fill:.0%} recently')
-        else:
-            say('OK', f'fill · {fam}', f'{t_fill:.0%} (recent {p_fill:.0%})')
+    # ── 3. every column, judged against its OWN recent fill ─────
+    # Nothing is hardcoded, because football names its columns the other
+    # way and a per-sport list would rot
+    # ([[feedback_football_and_the_rest_name_columns_differently]]).
+    # A column that has never been filled is not broken, it is unused.
+    cols = sorted({k for c in (today + prior) for k in c})
+    broken, degraded, checked_cols = [], [], 0
+    for col in cols:
+        if col in ('game_id', 'game_date', 'home_team', 'away_team'):
+            continue
+        p_fill = (sum(1 for c in prior if c.get(col) not in
+                      (None, '', [], {})) / len(prior)) if prior else 0.0
+        if p_fill < 0.50:
+            continue                      # never reliably written: not ours
+        checked_cols += 1
+        t_fill = sum(1 for c in today if c.get(col) not in
+                     (None, '', [], {})) / len(today)
+        if t_fill == 0.0:
+            broken.append((col, p_fill))
+        elif t_fill < p_fill * 0.5:
+            degraded.append((col, t_fill, p_fill))
+    if broken:
+        shown = ', '.join(f'{c} ({p:.0%} recently)' for c, p in broken[:6])
+        say('FAIL', 'column fill',
+            f"{len(broken)} of {checked_cols} normally-written columns are EMPTY on today's slate - its writer did not run: {shown}"
+            + (' …' if len(broken) > 6 else ''))
+    if degraded:
+        shown = ', '.join(f'{c} {t:.0%} vs {p:.0%}'
+                          for c, t, p in degraded[:5])
+        say('WARN', 'column fill',
+            f'{len(degraded)} columns well below their norm: {shown}')
+    if not broken and not degraded:
+        say('OK', 'column fill',
+            f'{checked_cols} normally-written columns all present today')
 
     # ── 4. external sources, each against its OWN norm ───────────
     ep = page('external_picks',
               'game_id,game_date,source,surface,pick_side,pulled_at',
-              {'sport': 'eq.NCAAB', 'game_date': f'gte.{since}'})
+              {'sport': f'eq.{sport}', 'game_date': f'gte.{since}'})
     per_day = collections.defaultdict(lambda: collections.Counter())
     for p_ in ep:
         per_day[p_.get('source')][str(p_.get('game_date'))[:10]] += 1
@@ -278,7 +293,10 @@ def main():
         else:
             say('OK', 'external leakage', f'0 of {tot_today} after tip')
 
-    # ── 6. did the ENGINE score before tip? ──────────────────────
+    # ── 6. did the ENGINE score before tip?  NCAAB only ──
+    if sport != 'NCAAB':
+        return report(quiet)
+    # ── (NCAAB) ──────────────────────
     scored = before_tip = unplayed = 0
     for c in today:
         tip = parse_ts(c.get('game_time_et'))
@@ -306,7 +324,7 @@ def main():
         say('OK', 'engine score',
             f'{scored} of {unplayed} un-tipped games scored before tip')
 
-    return report(a.quiet)
+    return report(quiet)
 
 
 def report(quiet):
@@ -327,6 +345,34 @@ def report(quiet):
               'produced nothing usable.\n  That is the only way this '
               'pipeline has ever broken.')
     return 1 if n_fail else 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--sport', default='NCAAB',
+                    help="one sport, or ALL")
+    ap.add_argument('--game-date', default=None)
+    ap.add_argument('--quiet', action='store_true')
+    a = ap.parse_args()
+    gd = a.game_date
+    if not gd:
+        try:
+            from sweat_dates import et_today
+            gd = et_today()
+        except Exception:                                      # noqa: BLE001
+            gd = str(date.today())
+    sports = (SPORTS if str(a.sport).upper() == 'ALL'
+              else [str(a.sport).upper()])
+    worst = 0
+    for sp in sports:
+        rc = run_sport(sp, gd, a.quiet)
+        worst = max(worst, rc or 0)
+        print()
+    if len(sports) > 1:
+        print('=' * 60)
+        print(f'  {len(sports)} sports checked · '
+              f'{"SOMETHING IS DARK" if worst else "all clear"}')
+    return worst
 
 
 if __name__ == '__main__':

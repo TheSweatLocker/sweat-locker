@@ -89,11 +89,21 @@ jobs:
           echo "ext_rc=$rc" >> "$GITHUB_OUTPUT"
           exit 0
 
-      # The NCAAB-specific silence checks: slate size per weekday, line age
-      # measured against tip rather than against now, column families on
-      # today's slate only, pick leakage, and whether the engine scored
-      # every un-tipped game BEFORE it tipped.
-      - name: NCAAB daily watchdog
+      # The silence checks, EVERY sport: slate size per weekday, line age
+      # measured against tip rather than against now, every normally-written
+      # column against its own 14-day fill, pick leakage, and (NCAAB) whether
+      # the engine scored each un-tipped game BEFORE it tipped.
+      #
+      # Nothing is hardcoded per sport — football names its columns the
+      # other way, so each column is judged against its OWN history and a
+      # never-filled column is ignored rather than reported broken
+      # ([[feedback_football_and_the_rest_name_columns_differently]]).
+      #
+      # First run across all six found, with nothing else reporting it:
+      #   NBA   cbs dark 13 of 13 days (median 20), dimers 7 of 7
+      #   NFL   31 of 217 normally-written columns empty; sbr dark 6 of 6
+      #   NHL   goalie columns at 17% against a 78% norm
+      - name: Daily silence watchdog — all sports
         id: ncaab
         continue-on-error: true
         env:
@@ -101,7 +111,7 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
-          python ncaab_daily_watchdog.py
+          python ncaab_daily_watchdog.py --sport "${{ inputs.sport || 'ALL' }}"
 
       # THE CHECK THE OTHER WATCHDOGS CANNOT MAKE: did each sport's
       # pipeline actually run today? This is the 2026-11-30 failure, and
