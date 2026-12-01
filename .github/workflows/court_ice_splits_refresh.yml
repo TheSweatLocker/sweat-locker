@@ -177,6 +177,38 @@ jobs:
           echo "ET date: $D"
           python write_line_snapshot.py --sport NBA --date "$D"
           python write_line_snapshot.py --sport NHL --date "$D"
+          # ══ 2026-12-01 · NCAAB WAS MISSING FROM THIS LIST ═══════════
+          # ANDY: "why the fuck do we not have money flow if i see them on
+          # oddscrowd right now for totals?"
+          #
+          # It was never a scrape failure. pull_scoresandodds --sport NCAAB
+          # and splits_v2_pipeline --sport NCAAB both run above, and
+          # ncaab_game_context.oddscrowd_snapshot was populated. The chain
+          # is ctx.oddscrowd_snapshot -> line_snapshot -> public_splits_archive,
+          # and this step -- the middle link -- named NBA and NHL only. So
+          # NCAAB's newest line_snapshot was 04:51Z, 17 hours old, while
+          # NBA and NHL sat at 0.3h.
+          #
+          # archive_public_splits.latest_oc() then reads a SIX HOUR window,
+          # so it saw both of those and silently dropped NCAAB. The archive
+          # held 11-30 fixtures on 12-01 and every consumer read that as
+          # "no money flow exists", on a night oddscrowd was showing it.
+          # Run by hand it produced 80 rows covering 28 of 52 games.
+          #
+          # Exactly the failure archive_public_splits' own header documents
+          # for NBA on 11-07: a hardcoded list of sports that silently
+          # stops being the set of live sports
+          # ([[feedback_each_scraper_invented_its_own_season]] is the same
+          # shape, and [[feedback_a_writer_in_no_workflow]] the same cost).
+          python write_line_snapshot.py --sport NCAAB --date "$D"
+
+          # The archive is what every consumer reads; line_snapshot is only
+          # the staging table. This ran on cross_sport_lines' slower cadence
+          # only, which is why a 7x-a-day NCAAB scrape still produced a
+          # day-old archive.
+          python archive_public_splits.py --sport NBA
+          python archive_public_splits.py --sport NHL
+          python archive_public_splits.py --sport NCAAB
 
       # ══ THE CATCH ══════════════════════════════════════════════════════
       # DELIBERATELY NO continue-on-error. Andy's second question was "so it
