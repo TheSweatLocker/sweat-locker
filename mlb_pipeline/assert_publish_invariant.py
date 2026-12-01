@@ -63,6 +63,17 @@ import sys
 
 import requests
 
+# 2026-12-01: this printed a U+2716 and died with UnicodeEncodeError on a
+# cp1252 console, so the guard could never be run by hand to check a sport
+# before scheduling it -- the reason it was still absent for NCAAB. Every
+# sibling script in this directory carries this reconfigure; this one did
+# not. A guard that cannot be run is not a guard
+# ([[feedback_exit_1_after_0s_is_an_import_crash]]).
+try:
+    sys.stdout.reconfigure(encoding='utf-8')
+except Exception:                                              # noqa: BLE001
+    pass
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ENV = os.path.join(_HERE, '.env')
 if os.path.exists(_ENV):

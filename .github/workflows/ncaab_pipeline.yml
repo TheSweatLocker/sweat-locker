@@ -1247,6 +1247,81 @@ jobs:
           cd mlb_pipeline
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "audit_read_pick_consistency.py (NCAAB)" python audit_read_pick_consistency.py --sport NCAAB --days 14
 
+      # ══ 2026-12-01 · SEVEN SPORT-UNIVERSAL STEPS, NONE RUN FOR NCAAB ══
+      # ANDY: "close the missing-from-the-list set first ... this needs to
+      # stop repeating."
+      #
+      # audit_sport_coverage.py enumerates every script invoked with
+      # --sport in any workflow, reads which sports the script's own
+      # source supports, and reports a sport that is live and supported
+      # and never invoked. Seven came back for NCAAB, and each was run by
+      # hand against tonight's slate before being wired in here:
+      #
+      #   assert_publish_invariant   runs for NBA/NCAAF/NFL/NHL. First run
+      #       for NCAAB found 4 CRITICAL rows -- Mississippi Valley St.@
+      #       Michigan and Wisconsin@Northwestern each display one side
+      #       while a receipt grades the other. Publishing contradictions
+      #       all season, invisibly, because the guard was never asked.
+      #   assert_slate_freshness     runs for all SIX other sports. This
+      #       is the staleness detector; its absence is why a 17-hour-old
+      #       splits column read as "no money flow exists".
+      #   jerry_pick_scrub           first NCAAB run: checked 41, fixed 5,
+      #       nulled 3, refused 14 unactionable.
+      #   compute_split_dissent_rollup  first NCAAB run wrote 1,375
+      #       snapshots it had never written.
+      #   compute_sport_patterns, audit_published_lines,
+      #   backfill_jerry_pick_alignment  completed clean.
+      #
+      # Same shape as price_picks below, and as the NBA line in
+      # archive_public_splits' header: a hardcoded list of sports that
+      # silently stops being the set of live sports. The audit is now a
+      # guard so the next one fails CI instead of waiting for Andy to
+      # open a screen ([[feedback_a_writer_in_no_workflow]]).
+      # DELIBERATELY NO continue-on-error. Every other step in this file is
+      # advisory because a scrape finding nothing is not an error. This one
+      # asserts a property of the REPO: that no script supporting NCAAB is
+      # left uninvoked for it. That cannot be a transient, so a failure
+      # here is always a real regression and must stop the run.
+      #
+      # Scoped with --only NCAAB on purpose. Unscoped it reports 26 gaps in
+      # other sports and would be permanently red, and a step that is red
+      # for a backlog is a step nobody reads
+      # ([[feedback_a_detector_can_be_the_defect]]). Each pipeline gates on
+      # its own sport; the full cross-sport report stays advisory.
+      - name: Assert no NCAAB script is missing from a workflow
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          python audit_sport_coverage.py --only NCAAB
+
+      - name: Publish invariant + slate freshness (NCAAB)
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "assert_slate_freshness.py (NCAAB)" python assert_slate_freshness.py --sport NCAAB
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "assert_publish_invariant.py (NCAAB)" python assert_publish_invariant.py --sport NCAAB
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "audit_published_lines.py (NCAAB)" python audit_published_lines.py --sport NCAAB --live
+
+      - name: Scrub + align NCAAB picks
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "jerry_pick_scrub.py (NCAAB)" python jerry_pick_scrub.py --sport NCAAB
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "backfill_jerry_pick_alignment.py (NCAAB)" python backfill_jerry_pick_alignment.py --sport NCAAB
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "compute_split_dissent_rollup.py (NCAAB)" python compute_split_dissent_rollup.py --sport NCAAB
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "compute_sport_patterns.py (NCAAB)" python compute_sport_patterns.py --sport NCAAB
+
       # ══ 2026-11-06 · NCAAB WAS NEVER PRICED, ON ANY DATE ══════════════
       # price_picks runs per sport in the NBA, NCAAF, NFL and NHL pipelines
       # and was missing here, so `jerry_reads.price_american` was null on
