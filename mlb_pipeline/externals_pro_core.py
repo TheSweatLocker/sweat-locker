@@ -514,7 +514,37 @@ class SportPuller:
                 'covers': self.fetch_covers,
                 'sbr': self.fetch_sbr,
                 'dimers': self.fetch_dimers,
-                'cbs': self.fetch_cbs}
+                'cbs': self.fetch_cbs,
+                'docsports': self.fetch_docsports}
+
+    def fetch_docsports(self, slate, game_date):
+        """Doc's Sports free picks.
+
+        ══ 2026-11-30 · BASEBALL-ONLY FOR NO REASON ════════════════════
+        Andy: "they should be wired for all sports since they are
+        available for all sports."
+
+        A working fetcher lived inside pull_externals_mlb.py with the
+        league hardcoded to /free-picks/baseball/. Doc's publishes every
+        sport we cover off one URL space, verified live:
+
+            MLB baseball · NBA nba · NCAAB ncaa-college-basketball
+            NFL nfl · NHL nhl-hockey · NCAAF football · UFC ufc
+
+        Registered for every sport the same way cbs is: a sport missing
+        from LEAGUE_SLUG returns ([], 0) and is skipped, so adding it here
+        cannot break one it does not cover.
+
+        Like cbs this is requests + BeautifulSoup, not browser-driven, so
+        it cannot fail the way the four NBA sources did when playwright
+        was absent ([[feedback_a_writer_in_no_workflow]]).
+        """
+        from externals_docsports import fetch_docsports_generic
+        return fetch_docsports_generic(
+            sport=self.sport, slate=slate, game_date=game_date,
+            find_game_id_fn=lambda s, home_hint, away_hint:
+                self.find_game_id(s, home_hint, away_hint),
+            make_pick_fn=ExternalPick)
 
     def fetch_cbs(self, slate, game_date):
         """CBS Sports expert picks.
