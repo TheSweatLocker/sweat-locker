@@ -209,12 +209,58 @@ def main():
 
     print(f'\n  {"game":40s} {"p(home cov)":>12s} {"side":>6s} '
           f'{"band":>7s} {"ship":>5s} {"p(over)":>8s}')
-    ok = fail = 0
+    ok = fail = n_shipped = 0
     for i, c in enumerate(live):
         band = ('top20' if i in top_idx
                 else ('mid' if conf_sp[i] >= 0.05 else 'low'))
         side = 'HOME' if p_sp[i] > 0.5 else 'AWAY'
-        shipped = band == 'top20'
+        # ══ 2026-12-01 · THE BAND ALONE IS NOT THE EDGE ══════════════════
+        # Andy: "there needs to be balance, balance as need to reflect the
+        # actual data." Chasing that produced a sharper result than the
+        # balance question itself.
+        #
+        # Shipping on band alone offered 10 of 52 games today. Decomposed
+        # pooled over three holdout cutoffs, against the right null (backing
+        # that same side blindly in the same bucket), the band's edge lives
+        # in ONE line bucket:
+        #
+        #   bucket  tier   side   n    band    null    delta
+        #   0-6     top20  FAV    72   62.5%   48.7%   +13.8pp
+        #   0-6     top20  DOG   105   60.0%   51.6%    +8.4pp
+        #   6-12    top20  DOG    53   56.6%   58.8%    -2.2pp   <- NEGATIVE
+        #   6-12    top20  FAV    20   40.0%   41.1%    -1.1pp
+        #   20+     top20  DOG    29   51.7%   54.6%    -2.8pp   <- NEGATIVE
+        #   20+     top20  FAV    26   42.3%   45.1%    -2.8pp   <- NEGATIVE
+        #
+        # A 56.6% hit rate in the 6-12 bucket looks like a winner and is
+        # WORSE than betting every dog in that bucket. That is the whole
+        # reason the null has to be the same side in the same bucket rather
+        # than 52.38% ([[feedback_a_fade_needs_a_negative_correlation]]).
+        #
+        # So the gate is band AND bucket. 10 shipped becomes 5, and the two
+        # plays this would have put in front of Andy at 20+ -- including the
+        # engine's single most confident pick of the day, Iowa St. -42.5 --
+        # are refused by measurement instead of by my judgement.
+        #
+        # 12-20 is left out because every cell there is n<=41 and the two
+        # top20 cells are n=14 and n=18. Not rejected, unmeasured; revisit
+        # when the forward sample fills it ([[feedback_verdicts_issued_without_a_sample_size]]).
+        cs_i = eng.f(c.get('close_spread'))
+        absl = abs(cs_i) if cs_i is not None else None
+        bucket = (None if absl is None else
+                  ('0-6' if absl < 6 else '6-12' if absl < 12
+                   else '12-20' if absl < 20 else '20+'))
+        shipped = (band == 'top20' and bucket == '0-6')
+        if shipped:
+            n_shipped += 1
+        why = None
+        if band == 'top20' and not shipped:
+            why = (f'top20 band but line bucket {bucket}: pooled over three '
+                   f'cutoffs this bucket sits at or below the base rate of '
+                   f'the side being picked, so the band has no measured edge '
+                   f'here' if bucket in ('6-12', '20+') else
+                   f'top20 band but line bucket {bucket} is unmeasured '
+                   f'(n<=41 pooled, top20 cells n=14 and n=18)')
         blob = {
             'version': VERSION,
             'scored_at': now.isoformat(),
@@ -228,9 +274,16 @@ def main():
                 'team': (c.get('home_team') if side == 'HOME'
                          else c.get('away_team')),
                 'band': band,
+                'line_bucket': bucket,
                 'shipped': shipped,
+                'why_not_shipped': why,
                 'backtest': {'top20_mean_hit': 56.8, 'top20_configs': '21/24',
-                             'all_games_hit': 51.8, 'break_even': 52.38},
+                             'all_games_hit': 51.8, 'break_even': 52.38,
+                             'gate': 'band=top20 AND line_bucket=0-6',
+                             'cell_vs_null_0_6_fav': '+13.8pp (n=72)',
+                             'cell_vs_null_0_6_dog': '+8.4pp (n=105)',
+                             'cell_vs_null_6_12_dog': '-2.2pp (n=53)',
+                             'cell_vs_null_20plus_fav': '-2.8pp (n=26)'},
             },
             'total': {
                 'p_over': round(float(p_to[i]), 4),
@@ -262,7 +315,10 @@ def main():
                   f'{r.text[:140]}')
 
     print(f"\n  {'would write' if a.dry_run else 'wrote'} {ok}  failed "
-          f"{fail}  ·  shipped plays: {k} of {len(live)}")
+          f"{fail}  ·  shipped plays: {n_shipped} of {len(live)}")
+    print(f"  top20 band held {k} game(s); {n_shipped} sit in the 0-6 "
+          f"bucket the edge was measured in. The other {k - n_shipped} "
+          f"are refused by the bucket gate, not by judgement.")
     if a.dry_run:
         print('  DRY RUN — nothing written.')
     return 1 if fail else 0
