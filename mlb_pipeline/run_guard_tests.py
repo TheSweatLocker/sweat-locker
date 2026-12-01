@@ -69,6 +69,16 @@ SUITES = [
     # themselves. Offline; verified to import with .env moved aside.
     ('card dedupe keys + CARD_FLOOR ladder',
      [sys.executable, 'test_card_floor_and_dedupe.py']),
+    # The NCAAB engine is the source of the card's NCAAB sides as of
+    # 2026-12-01. Pins the sign map (close_spread is a HOME handicap, so
+    # the away number is its negation -- getting it backwards publishes a
+    # favourite as a dog), that a self-contradictory shipped row is
+    # refused rather than resolved, that conviction is the model's
+    # probability for the side it picked, and that a DARK scorer produces
+    # nothing and vetoes nothing instead of silently removing every NCAAB
+    # side. Stubs sb_get; writes nothing and makes no network call.
+    ('NCAAB engine drives the card',
+     [sys.executable, 'test_ncaab_engine_drives_the_card.py']),
     # Wager identity in public_receipts and the write screen both scheduled
     # inserters share. Pins the 2026-11-24 potd/total pair as ONE bet, the
     # 2026-10-03 two-games-one-label pair as TWO, and that a VOID row no

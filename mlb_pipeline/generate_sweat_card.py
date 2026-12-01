@@ -41,6 +41,12 @@ HEADERS = {
     "Content-Type": "application/json",
 }
 
+#: --dry-run composes the whole card, prints what would ship, and writes
+#: neither the jerry_cache row nor a receipt. Read from argv rather than
+#: argparse because this module is also imported by other composers, which
+#: must never inherit a parser that rejects their own flags.
+DRY_RUN = "--dry-run" in sys.argv[1:]
+
 
 # ══ 2026-10-20 · B104 · A MARKET MEASURED DEAD WAS STILL ON THE CARD ══
 # ANDY: "Todays Sweat Card NHL spreads, how do we do woth those? why are those
@@ -2021,6 +2027,31 @@ def fetch_football_picks(today: str,
     # moment sport_registry flips them without a code change.
     _sports = [(sp, _CTX_TABLE[sp]) for sp in _in_season_sports()
                if sp in _CTX_TABLE]
+
+    # ══ 2026-12-01 · WHICH NCAAB GAMES THE ENGINE WILL BACK A SIDE ON ══
+    # Needed inside the loop below so a primary_play SPREAD the engine did
+    # not ship can be refused. Outside the 0-6/top20 cell the engine's own
+    # measurement is flat or negative -- 6-12 dogs hit 56.6% against a
+    # 58.8% null, which is a LOSING play that reads like a winner until
+    # the null is the same side in the same bucket. An empty set here
+    # vetoes nothing, which is the right failure: a dark scorer must not
+    # silently block every NCAAB side ([[feedback_absent_key_makes_a_gate_dead]]).
+    _ncaab_shipped: set = set()
+    _ncaab_scored = 0
+    if 'NCAAB' in _in_season_sports():
+        try:
+            for _r in sb_get('ncaab_game_context', {
+                    'game_date': f'in.({today},{_tomorrow_str})',
+                    'engine_score': 'not.is.null',
+                    'select': 'game_id,engine_score'}) or []:
+                _ncaab_scored += 1
+                if _engine_spread(_r).get('shipped'):
+                    _ncaab_shipped.add(str(_r.get('game_id')))
+        except Exception as _e:                                # noqa: BLE001
+            print(f'  ⚠ NCAAB engine veto unavailable: {_e} — NCAAB '
+                  f'spreads are NOT vetoed this run')
+        print(f'  🧮 NCAAB engine veto: {len(_ncaab_shipped)} shipped of '
+              f'{_ncaab_scored} scored game(s)')
     for sport, tbl in _sports:
         try:
             rows = sb_get(tbl, {
@@ -2420,6 +2451,21 @@ def fetch_football_picks(today: str,
                 _odds = (row.get('close_spread_home_price') if _sd == 'HOME'
                          else row.get('close_spread_away_price'))
 
+            # ══ 2026-12-01 · NCAAB SIDES ANSWER TO THE ENGINE ══════════
+            # A primary_play spread on a game the engine did not ship is
+            # outside the only cell it measured an edge in. Refused here,
+            # before `_entry`, so it never enters the pool -- and only
+            # when the scorer actually produced rows, so a dark scorer
+            # does not read as "no NCAAB side qualifies".
+            if (sport == 'NCAAB' and _ncaab_scored
+                    and str(pp.get('type') or '').lower() in ('spread', 'rl')
+                    and str(row.get('game_id')) not in _ncaab_shipped):
+                print(f'  ⛔ NCAAB card: REFUSED {pp.get("label")!r} — the '
+                      f'engine did not ship this game; outside the '
+                      f'0-6/top20 cell its spread record is flat or '
+                      f'negative against its own null')
+                continue
+
             # Unproven-sport bar. Placed HERE because it is expressed in
             # price and `_odds` is only resolved above -- and before
             # `_entry` so a refused leg never enters the pool at all
@@ -2601,9 +2647,194 @@ def fetch_football_picks(today: str,
             print(f'  ⏭  {sport} sweat: skipped {_skipped_wrong_et_date} not-tonight games (ET play date mismatch)')
         if _skipped_preseason:
             print(f'  🚫 {sport} sweat: dropped {_skipped_preseason} PRESEASON game(s) — not bettable')
+    # ══ 2026-12-01 · THE NCAAB ENGINE IS NOW THE SOURCE OF ITS SIDES ══
+    # Until today `ncaab_game_context.engine_score` was written on every
+    # unplayed game by a scheduled job and read by NOTHING but a watchdog.
+    # The card's NCAAB pool came from `primary_play`, a different writer
+    # with no measured gate behind it, and on 12-01 every one of the
+    # engine's five shipped plays sat on a game whose primary_play was an
+    # ml or total at COVERAGE carrying `_unactionable: "UNQUOTED: no
+    # posted ml on this game"` -- i.e. the card was selecting a market
+    # the books do not even quote, while the only side with a forward
+    # gate behind it was invisible.
+    #
+    # Andy: "wire the engine into the sweat card".
+    picks += _ncaab_engine_picks(today, _tomorrow_str, ko_cutoff,
+                                 below_tier_out, picks)
+
     # Rank by conviction DESC — cap-at-5 applied at composition step
     picks.sort(key=lambda p: -p.get('conviction', 0))
     return picks
+
+
+#: The engine ships a spread ONLY inside the one cell it measured an edge
+#: in -- band=top20 AND line_bucket=0-6 -- where, pooled over three
+#: holdout cutoffs against the right null (backing that same side blindly
+#: in the same bucket), it ran +13.8pp on favourites (n=72) and +8.4pp on
+#: dogs (n=105), 62.5% / 60.0% against a 52.38% break-even. Every other
+#: cell is flat or NEGATIVE: 6-12 dogs hit 56.6% against a 58.8% null.
+#: `shipped` already encodes that gate, so this reads the flag and does
+#: not re-derive it ([[feedback_a_tier_cap_is_not_a_gate]]).
+ENGINE_TIER = 'STRONG'
+
+
+def _engine_spread(row):
+    """The spread block of a context row's engine_score, or {}."""
+    es = row.get('engine_score')
+    if isinstance(es, str):
+        try:
+            es = json.loads(es)
+        except Exception:                                      # noqa: BLE001
+            return {}
+    if not isinstance(es, dict):
+        return {}
+    sp = es.get('spread')
+    return sp if isinstance(sp, dict) else {}
+
+
+def _ncaab_engine_picks(today, tomorrow, ko_cutoff, below_tier_out,
+                        already) -> list:
+    """Card entries for the NCAAB spreads the engine shipped.
+
+    Shape matches the primary_play path exactly so every downstream gate
+    -- juice, dedupe, publish lock, receipts -- applies unchanged.
+
+    Tier is STRONG, and that is a measurement and not a label. A shipped
+    play is by construction inside the only cell where the engine beat
+    the right null, by 8-14pp on n=72/105. It is deliberately NOT PRIME:
+    the cell is one season and the engine has no forward record yet, and
+    promoting on a backtest cell is how 4/4 lens agreement once promoted
+    the WORST bucket to the top tier
+    ([[feedback_lens_agreement_must_not_promote_a_tier]]).
+
+    Conviction is the model's own probability for the side it picked,
+    0.5 + |p - 0.5|, as a percentage -- a probability, not an edge score,
+    which is the convention the card's bands already assume
+    ([[feedback_conviction_is_a_probability_or_an_edge]]).
+    """
+    if 'NCAAB' not in _in_season_sports():
+        return []
+    try:
+        rows = sb_get('ncaab_game_context', {
+            'game_date': f'in.({today},{tomorrow})',
+            'engine_score': 'not.is.null',
+            'select': '*',
+        })
+    except Exception as e:                                     # noqa: BLE001
+        print(f'  ⚠ NCAAB engine fetch failed: {e}')
+        return []
+    if not rows:
+        print('  ⚠ NCAAB engine: engine_score is NULL on every row for '
+              f'{today} — the scorer has not run, so the card has no '
+              'measured NCAAB side')
+        return []
+
+    from datetime import datetime as _dt, timezone as _tz
+    have_games = {str(p.get('game_id')) for p in (already or [])}
+    out = []
+    n_ship = n_started = n_gate = n_dupe = 0
+    for row in rows:
+        sp = _engine_spread(row)
+        if not sp.get('shipped'):
+            continue
+        n_ship += 1
+        # A score written after tip is not a prediction, and the card must
+        # not publish a started game either.
+        try:
+            _t = _dt.fromisoformat(
+                str(row.get('game_time_et')).replace('Z', '+00:00'))
+            if _t.tzinfo is None:
+                _t = _t.replace(tzinfo=_tz.utc)
+            if _t <= ko_cutoff:
+                n_started += 1
+                continue
+        except Exception:                                      # noqa: BLE001
+            pass
+
+        cs = row.get('close_spread')
+        try:
+            cs = float(cs)
+        except (TypeError, ValueError):
+            print(f'  ⛔ NCAAB engine: {row.get("game_id")} shipped with no '
+                  f'close_spread — refused, a side with no line is '
+                  f'unactionable')
+            continue
+        side = str(sp.get('side') or '').upper()
+        if side not in ('HOME', 'AWAY'):
+            print(f'  ⛔ NCAAB engine: {row.get("game_id")} side '
+                  f'{side!r} is neither HOME nor AWAY — refused')
+            continue
+        # close_spread is a HOME HANDICAP (verified n=452, corr +0.7119
+        # with the actual home margin when negated), so the away side's
+        # number is its negation ([[feedback_the_spread_sign_map_is_per_sport]]).
+        if side == 'HOME':
+            line = cs
+            odds = row.get('close_spread_home_price')
+            team = str(row.get('home_team'))
+        else:
+            line = -cs
+            odds = row.get('close_spread_away_price')
+            team = str(row.get('away_team'))
+        # The engine names the team it picked; if that disagrees with the
+        # side it reported, the row is self-contradictory and is refused
+        # rather than resolved in favour of one of them.
+        if sp.get('team') and str(sp.get('team')) != team:
+            print(f'  ⛔ NCAAB engine: {row.get("game_id")} says side '
+                  f'{side} but names {sp.get("team")!r}, which is not '
+                  f'{team!r} — refused')
+            continue
+
+        conv = sp.get('confidence')
+        try:
+            conv = round(100.0 * (0.5 + abs(float(conv))))
+        except (TypeError, ValueError):
+            print(f'  ⛔ NCAAB engine: {row.get("game_id")} has no '
+                  f'confidence — refused')
+            continue
+
+        ok, why = card_unproven_gate_ok('NCAAB', conv, odds)
+        if not ok:
+            n_gate += 1
+            print(f'  ⛔ NCAAB engine: REFUSED {team} {line:+g} — {why}')
+            continue
+
+        gid = str(row.get('game_id'))
+        if gid in have_games:
+            n_dupe += 1
+            print(f'  ⛔ NCAAB engine: {team} {line:+g} dropped — the card '
+                  f'already holds a play on game {gid}')
+            continue
+
+        out.append({
+            'sport': 'NCAAB',
+            'game_id': gid,
+            'game': f"{row.get('away_team')} @ {row.get('home_team')}",
+            'tier': ENGINE_TIER,
+            'odds': odds,
+            'label': f'{team} {line:+g}',
+            'side': side,
+            'flipped_from': None,
+            'type': 'spread',
+            'conviction': conv,
+            'sub': (f'engine {sp.get("band")} band, line bucket '
+                    f'{sp.get("line_bucket")}'),
+            'line': line,
+            'manual': False,
+            'source_table': 'ncaab_game_context.engine_score',
+            'engine_version': (row.get('engine_score') or {}).get('version')
+            if isinstance(row.get('engine_score'), dict) else None,
+        })
+        have_games.add(gid)
+
+    print(f'  🧮 NCAAB engine: {n_ship} shipped of {len(rows)} scored → '
+          f'{len(out)} card pick(s)'
+          + (f'; {n_started} already tipped' if n_started else '')
+          + (f'; {n_gate} refused by the price/conviction bar' if n_gate else '')
+          + (f'; {n_dupe} already on the card' if n_dupe else ''))
+    for p in out:
+        print(f'     ✓ {p["label"]} ({p["odds"]:+g}) conv {p["conviction"]} '
+              f'{p["tier"]} — {p["sub"]}')
+    return out
 
 
 # ── 2026-09-21 CROSS-SPORT CONVICTION CALIBRATION ──────────────────────
@@ -6679,6 +6910,32 @@ def build_card():
         "data": card,
         "fetched_at": now_utc,
     }
+    # ══ 2026-12-01 · --dry-run ═════════════════════════════════════════
+    # This builder had no way to be exercised without publishing, so any
+    # change to composition could only be tested by overwriting the live
+    # card and the receipts frozen against it
+    # ([[feedback_frozen_artifact_vs_live_reference]]). --dry-run composes
+    # everything, prints what WOULD ship, and writes neither the cache row
+    # nor a receipt.
+    if DRY_RUN:
+        print('')
+        print('  [DRY RUN] nothing written. Card would ship:')
+        _t8 = card.get('top_8') or []
+        _fb = card.get('football_picks') or []
+        _un = card.get('unified_top_picks') or []
+        print(f'    top_8 {len(_t8)}  football/side picks {len(_fb)}  '
+              f'unified {len(_un)}')
+        for _lab, _lst in (('unified', _un), ('top_8', _t8),
+                           ('sides', _fb)):
+            for _p in _lst:
+                print(f'      {_lab:8s} {str(_p.get("sport")):6s} '
+                      f'{str(_p.get("tier")):9s} '
+                      f'{str(_p.get("label"))[:46]:46s} '
+                      f'{_p.get("odds")}  conv {_p.get("conviction")}  '
+                      f'{str(_p.get("source_table") or "")}')
+        _potd = (card.get('potd') or {})
+        print(f'    POTD: {_potd.get("leanDisplay") or _potd.get("matchup")}')
+        return
     r = requests.post(
         f"{SUPABASE_URL}/rest/v1/jerry_cache",
         headers={**HEADERS, "Prefer": "resolution=merge-duplicates,return=minimal"},
@@ -6711,3 +6968,4 @@ def build_card():
 
 if __name__ == "__main__":
     build_card()
+

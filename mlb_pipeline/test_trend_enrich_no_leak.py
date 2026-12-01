@@ -95,12 +95,43 @@ CTX = [
 ]
 
 
+#: Alias rows for exactly the four teams these fixtures use.
+#: enrich_team_trends gained a dependency on ncaab_team_resolver, whose
+#: load_aliases() reads ncaab_team_aliases and REFUSES to run on 0 rows --
+#: correctly, since an empty lookup makes every resolve() return None and
+#: the caller reads that as "no NCAAB games have lines". fake_get had no
+#: branch for that table, so the resolver took its own error path and the
+#: suite died on `_R` having no `.text`, reporting an AttributeError
+#: instead of the real cause. Both halves are fixed here: the table is
+#: stubbed, and the stub response carries `.text` so any future non-200
+#: reports its body rather than crashing the reporter
+#: ([[feedback_exit_1_after_0s_is_an_import_crash]]).
+ALIASES = [
+    {'canonical_name': 'Michigan St.', 'odds_api_name': 'Michigan State',
+     'kenpom_name': 'Michigan St.', 'bart_name': 'Michigan St.',
+     'alt_names': ['Michigan State Spartans']},
+    {'canonical_name': 'Arkansas', 'odds_api_name': 'Arkansas',
+     'kenpom_name': 'Arkansas', 'bart_name': 'Arkansas',
+     'alt_names': ['Arkansas Razorbacks']},
+    {'canonical_name': 'Duke', 'odds_api_name': 'Duke',
+     'kenpom_name': 'Duke', 'bart_name': 'Duke',
+     'alt_names': ['Duke Blue Devils']},
+    {'canonical_name': 'Connecticut', 'odds_api_name': 'UConn',
+     'kenpom_name': 'Connecticut', 'bart_name': 'Connecticut',
+     'alt_names': ['Connecticut Huskies']},
+]
+
+
 class _R(object):
     def __init__(self, body, code=200):
         self._b, self.status_code = body, code
 
     def json(self):
         return self._b
+
+    @property
+    def text(self):
+        return repr(self._b)
 
 
 def run(results_body, results_code=200, date=None, ctx=None):
@@ -109,6 +140,8 @@ def run(results_body, results_code=200, date=None, ctx=None):
 
     def fake_get(url, **kw):
         calls.append(url)
+        if 'ncaab_team_aliases' in url:
+            return _R(list(ALIASES))
         if 'team_season_trends' in url:
             return _R(list(TRENDS))
         if 'ncaab_game_context' in url:
