@@ -1007,6 +1007,46 @@ jobs:
           cd mlb_pipeline
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh"             --label "ncaab_lens_panel.py" python ncaab_lens_panel.py
 
+      # ══ 2026-12-01 · COMPOSITE ENGINE SCORE ═════════════════════════════
+      # Writes ncaab_game_context.engine_score for every UNPLAYED game: a
+      # 48-feature gradient-boosted model over everything we hold --
+      # ratings, four factors, pace, ATS/O-U/ML venue splits, rest, size,
+      # money flow from two sources, MC, the four-lens panel, and pre-tip
+      # external picks.
+      #
+      # Measured across 24 configurations (4 cutoffs x 2 feature sets x
+      # 3 seeds), holdouts of 370-634 games:
+      #     all holdout games   51.8% mean   -- no edge
+      #     top 20% by conf     56.8% mean   -- clears 52.38% in 21 of 24
+      # So only spread rows in the top band carry shipped=true. Totals are
+      # scored and stored as SHADOW: 18 of 24 cleared break-even but with a
+      # 5.9pp outcome spread and a 45.7% worst case.
+      #
+      # The signal is NONLINEAR. Logistic regression on the same features
+      # returns 51.9%, and every feature measured as noise tested alone --
+      # which is why this is a composite and not a signal-registry entry.
+      #
+      # RUNS AFTER THE LENS PANEL because the panel's features are the
+      # model's strongest: ls_market, lt_effsum, and the DISAGREEMENT
+      # WIDTHS lt_range and ls_range. If the panel step fails this one
+      # still runs, but those features fall to their medians and the score
+      # is materially worse -- which the heartbeat will show as the panel
+      # step failing, not as a silent degrade.
+      #
+      # Skips any game that has already tipped; a score written after the
+      # ball is in the air is not a prediction
+      # ([[feedback_external_picks_are_21pct_recorded_after_tipoff]]).
+      - name: NCAAB — composite engine score
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+            --label "ncaab_engine_score.py" python ncaab_engine_score.py
+
       # ────── JERRY GAME READS ──────
       - name: Generate NCAAB game reads (Jerry)
         if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
@@ -1523,6 +1563,41 @@ jobs:
       # correct. Continuing silently and claiming success is the bug.
       # run_step.sh records each failure and still returns 0; this gate
       # fails the run at the end with the list.
+      # ══ 2026-12-01 · THE SILENCE DETECTOR ═══════════════════════════════
+      # Andy: "how do we know things wont go silent or mess up daily?"
+      #
+      # On 2026-11-30 the cron did not fire, the ATS enrichers had not run
+      # (6 of 40 columns on a 10-game slate), oddscrowd had returned zero
+      # picks in EVERY sport since 11-10 while logging success, CBS was
+      # never wired for NCAAB, 21% of external picks were stored after
+      # tip, and the closing lines were 22 hours old. Every one of those
+      # reported success, and assert_slate_freshness passed through all of
+      # it -- it asks "is the column populated", and allows line_snapshot
+      # to be 40 hours stale. Populated is not fresh and 200 is not
+      # working.
+      #
+      # This checks TODAY against each thing's OWN recent history, so a
+      # zero is an alarm only where zero is abnormal, and the slate-size
+      # test is per-weekday because Monday's median is 27 against Friday's
+      # 52.5. Verified against 11-29, a day that looked healthy: it caught
+      # 46 of 80 external picks stored after tip.
+      #
+      # Runs LAST so it sees the finished state, and as a --detector: a
+      # data-quality finding should turn the run red through the gate
+      # below, not abort the steps after it
+      # ([[feedback_a_guards_blast_radius]]).
+      - name: NCAAB — daily silence watchdog
+        if: always()
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+            --detector --label "ncaab_daily_watchdog.py" \
+            python ncaab_daily_watchdog.py
+
       - name: Fail the run if any step failed
         if: always()
         env:

@@ -1,0 +1,333 @@
+# -*- coding: utf-8 -*-
+"""Catch the NCAAB pipeline going SILENT, which is how it always fails.
+
+== WHY A NEW WATCHDOG (2026-12-01) =================================
+Andy: "how do we know things wont go silent or mess up daily?"
+
+Fair question, because on 2026-11-30 every one of these was broken and
+every one of them reported success:
+
+  * the daily cron did not fire -> Sweat Card blank, lens panel dark
+  * enrich_team_trends / enrich_team_form_universal had not run ->
+    6 of 40 ATS columns filled on a 10-game slate (NFL had 39 of 43)
+  * oddscrowd had returned 0 picks in every sport since 2026-11-10,
+    status 200, logged "success", for three weeks
+  * CBS was never wired for NCAAB at all
+  * 21% of external picks were stored AFTER tip-off and counted as data
+  * the closing lines were 22 hours old
+  * all 11 lens-panel features sat at 0% fill and were silently dropped
+    from the model
+
+assert_slate_freshness.py passed through all of it, because it asks
+"is the column populated?" and allows line_snapshot to be 40 hours old.
+Populated is not fresh, and 200 is not working.
+
+== WHAT THIS DOES DIFFERENTLY ======================================
+Every check compares TODAY against THAT THING'S OWN RECENT HISTORY,
+so "zero" is only an alarm when zero is abnormal for it. A source that
+never produces on a Tuesday is not broken; a source that produces 8 a
+day and produced 0 is.
+
+  python ncaab_daily_watchdog.py
+  python ncaab_daily_watchdog.py --game-date 2026-11-30
+  python ncaab_daily_watchdog.py --quiet     # only FAIL/WARN lines
+
+Exit 1 on any FAIL so the workflow step goes red and the failure lands
+in workflow_heartbeat ([[feedback_read_step_failures_from_the_db]]).
+"""
+from __future__ import annotations
+import argparse
+import collections
+import os
+import statistics
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import requests
+
+for _l in open(Path(__file__).parent / '.env').read().split('\n'):
+    if '=' in _l and not _l.startswith('#'):
+        _k, _v = _l.split('=', 1)
+        os.environ.setdefault(_k.strip(), _v.strip())
+SB = os.environ['SUPABASE_URL'].rstrip('/')
+K = os.environ.get('SUPABASE_SERVICE_ROLE_KEY') or os.environ['SUPABASE_KEY']
+H = {'apikey': K, 'Authorization': 'Bearer ' + K}
+try:
+    sys.stdout.reconfigure(encoding='utf-8')
+except Exception:                                              # noqa: BLE001
+    pass
+
+LOOKBACK_DAYS = 14          # the window each thing is judged against
+STALE_LINE_HOURS = 6.0      # a price older than this at tip is stale
+RESULTS = []
+
+
+def page(t, c, extra=None):
+    out, off = [], 0
+    while True:
+        p = {'select': c, 'limit': 1000, 'offset': off}
+        if extra:
+            p.update(extra)
+        r = requests.get(f'{SB}/rest/v1/{t}', headers=H, timeout=180,
+                         params=p)
+        if r.status_code != 200:
+            raise SystemExit(f'{t} {r.status_code} {r.text[:200]}')
+        b = r.json() or []
+        out += b
+        off += len(b)
+        if len(b) < 1000:
+            break
+    return out
+
+
+def say(level, check, detail):
+    RESULTS.append((level, check, detail))
+
+
+def f(v):
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_ts(s):
+    if not s:
+        return None
+    try:
+        d = datetime.fromisoformat(str(s).replace('Z', '+00:00'))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--game-date', default=None)
+    ap.add_argument('--quiet', action='store_true')
+    a = ap.parse_args()
+    gd = a.game_date
+    if not gd:
+        try:
+            from sweat_dates import et_today
+            gd = et_today()
+        except Exception:                                      # noqa: BLE001
+            gd = str(date.today())
+    since = (date.fromisoformat(gd)
+             - timedelta(days=LOOKBACK_DAYS)).isoformat()
+    now = datetime.now(timezone.utc)
+
+    print(f'=== NCAAB daily watchdog · {gd} · '
+          f'judged against the last {LOOKBACK_DAYS} days ===\n')
+
+    ctx = page('ncaab_game_context', '*', {'game_date': f'gte.{since}'})
+    today = [c for c in ctx if str(c.get('game_date'))[:10] == gd]
+    prior = [c for c in ctx if str(c.get('game_date'))[:10] < gd]
+
+    if not today:
+        say('INFO', 'slate', f'no NCAAB games on {gd} — nothing to check')
+        report(a.quiet)
+        return 0
+    print(f'  slate: {len(today)} games today, {len(prior)} in the '
+          f'comparison window\n')
+
+    # ── 1. did the slate itself get built? ───────────────────────
+    # Judged against the SAME WEEKDAY, because the college basketball
+    # week is wildly uneven: measured over this table, Monday's median is
+    # 27 with a range of 1 to 119 while Friday's is 52.5 with a range of
+    # 47 to 59. A flat "40% of the 14-day median" bar fails a normal
+    # Monday, and a detector that cries wolf gets muted
+    # ([[feedback_measure_a_detectors_tests_before_trusting_severity]]).
+    by_day = collections.Counter(str(c.get('game_date'))[:10] for c in prior)
+    dow = date.fromisoformat(gd).weekday()
+    same_dow = [v for d, v in by_day.items()
+                if date.fromisoformat(d).weekday() == dow]
+    med_all = statistics.median(by_day.values()) if by_day else 0
+    med_dow = statistics.median(same_dow) if same_dow else med_all
+    names = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
+             'Saturday', 'Sunday']
+    if med_dow >= 8 and len(today) < med_dow * 0.25:
+        say('FAIL', 'slate size',
+            f'{len(today)} games on a {names[dow]} against a '
+            f'{names[dow]} median of {med_dow:.0f} '
+            f'({len(same_dow)} comparable days) — the context builder '
+            f'probably did not finish')
+    elif med_dow >= 8 and len(today) < med_dow * 0.5:
+        say('WARN', 'slate size',
+            f'{len(today)} games on a {names[dow]} against a '
+            f'{names[dow]} median of {med_dow:.0f} — light, but this '
+            f'weekday ranges {min(same_dow) if same_dow else 0}'
+            f'–{max(same_dow) if same_dow else 0}')
+    else:
+        say('OK', 'slate size',
+            f'{len(today)} games ({names[dow]} median {med_dow:.0f}, '
+            f'overall {med_all:.0f})')
+
+    # ── 2. are the LINES fresh, measured against tip ─────────────
+    stale, unpriced, checked = [], 0, 0
+    for c in today:
+        tip = parse_ts(c.get('game_time_et'))
+        cap = (parse_ts(c.get('close_price_captured_at'))
+               or parse_ts(c.get('updated_at')))
+        if f(c.get('close_spread')) is None:
+            unpriced += 1
+            continue
+        if not tip or not cap:
+            continue
+        checked += 1
+        age_h = (tip - cap).total_seconds() / 3600.0
+        if age_h > STALE_LINE_HOURS:
+            stale.append((c.get('away_team'), c.get('home_team'), age_h))
+    if unpriced:
+        say('FAIL', 'lines present',
+            f'{unpriced} of {len(today)} games have no closing spread')
+    if stale:
+        worst = max(s[2] for s in stale)
+        say('FAIL', 'line freshness',
+            f'{len(stale)} of {checked} games carry a price older than '
+            f'{STALE_LINE_HOURS:g}h at tip (worst {worst:.0f}h). '
+            f'This is what hid the Montana St. move on 11-30 — the old '
+            f'check allowed 40h.')
+    elif checked:
+        say('OK', 'line freshness',
+            f'{checked} games priced within {STALE_LINE_HOURS:g}h of tip')
+
+    # ── 3. column families, on TODAY ONLY ────────────────────────
+    FAMILIES = {
+        'ATS / form': ['home_season_ats_wins', 'away_season_ats_wins',
+                       'home_ats_l10_at_home', 'away_ats_l10_on_road',
+                       'home_season_ou_overs', 'away_season_ou_overs'],
+        'ratings': ['home_adj_em', 'away_adj_em', 'home_tempo',
+                    'away_tempo'],
+        'four factors': ['home_efg_o', 'away_efg_o', 'home_to_o',
+                         'away_to_o'],
+        'projection': ['projected_spread', 'projected_total'],
+        'lens panel': ['lens_panel'],
+        'monte carlo': ['mc_probabilities'],
+        'engine score': ['engine_score'],
+        'money flow': ['oddscrowd_snapshot'],
+    }
+    for fam, cols in FAMILIES.items():
+        t_fill = min(sum(1 for c in today if c.get(col) not in
+                         (None, '', [], {})) / len(today) for col in cols)
+        p_fill = (min(sum(1 for c in prior if c.get(col) not in
+                          (None, '', [], {})) / len(prior)
+                      for col in cols) if prior else 0.0)
+        # The bar is the family's OWN recent norm, not 100%. Some of
+        # these are legitimately partial.
+        bar = max(0.30, p_fill * 0.6)
+        if t_fill < bar:
+            say('FAIL', f'fill · {fam}',
+                f'{t_fill:.0%} on today\'s slate against {p_fill:.0%} over '
+                f'the last {LOOKBACK_DAYS} days — the writer did not run')
+        elif t_fill < p_fill * 0.85:
+            say('WARN', f'fill · {fam}',
+                f'{t_fill:.0%} today vs {p_fill:.0%} recently')
+        else:
+            say('OK', f'fill · {fam}', f'{t_fill:.0%} (recent {p_fill:.0%})')
+
+    # ── 4. external sources, each against its OWN norm ───────────
+    ep = page('external_picks',
+              'game_id,game_date,source,surface,pick_side,pulled_at',
+              {'sport': 'eq.NCAAB', 'game_date': f'gte.{since}'})
+    per_day = collections.defaultdict(lambda: collections.Counter())
+    for p_ in ep:
+        per_day[p_.get('source')][str(p_.get('game_date'))[:10]] += 1
+    for src, days in sorted(per_day.items()):
+        hist = [v for d, v in days.items() if d < gd]
+        t = days.get(gd, 0)
+        if not hist:
+            continue
+        med = statistics.median(hist)
+        active_days = sum(1 for v in hist if v > 0)
+        if med >= 2 and t == 0 and active_days >= LOOKBACK_DAYS * 0.4:
+            say('FAIL', f'source · {src}',
+                f'0 picks today against a median of {med:.0f} on '
+                f'{active_days} of the last {len(hist)} days — this is '
+                f'the oddscrowd failure mode: status 200, zero yield')
+        elif med >= 4 and t < med * 0.35:
+            say('WARN', f'source · {src}',
+                f'{t} picks today against a median of {med:.0f}')
+        else:
+            say('OK', f'source · {src}',
+                f'{t} today (median {med:.0f})')
+
+    # ── 5. leakage: picks stored at/after tip, TODAY ─────────────
+    tip_by = {c.get('game_id'): parse_ts(c.get('game_time_et'))
+              for c in today}
+    late = 0
+    tot_today = 0
+    for p_ in ep:
+        if str(p_.get('game_date'))[:10] != gd:
+            continue
+        tot_today += 1
+        tip, pa = tip_by.get(p_.get('game_id')), parse_ts(p_.get('pulled_at'))
+        if tip and pa and pa >= tip:
+            late += 1
+    if tot_today:
+        pct = 100.0 * late / tot_today
+        if pct > 15:
+            say('FAIL', 'external leakage',
+                f'{late} of {tot_today} picks today ({pct:.0f}%) were '
+                f'stored at or after tip — unusable, and they inflate any '
+                f'source record computed without a pre-tip filter')
+        elif late:
+            say('WARN', 'external leakage',
+                f'{late} of {tot_today} picks stored after tip')
+        else:
+            say('OK', 'external leakage', f'0 of {tot_today} after tip')
+
+    # ── 6. did the ENGINE score before tip? ──────────────────────
+    scored = before_tip = unplayed = 0
+    for c in today:
+        tip = parse_ts(c.get('game_time_et'))
+        if tip and now >= tip:
+            continue
+        unplayed += 1
+        es = c.get('engine_score') or {}
+        if not es:
+            continue
+        scored += 1
+        sa = parse_ts(es.get('scored_at'))
+        if sa and tip and sa < tip:
+            before_tip += 1
+    if unplayed == 0:
+        say('INFO', 'engine score', 'every game has tipped')
+    elif scored < unplayed:
+        say('FAIL', 'engine score',
+            f'{scored} of {unplayed} un-tipped games scored — a game with '
+            f'no score cannot enter the forward record')
+    elif before_tip < scored:
+        say('FAIL', 'engine score timing',
+            f'{scored - before_tip} scores written at or after tip; those '
+            f'are not predictions')
+    else:
+        say('OK', 'engine score',
+            f'{scored} of {unplayed} un-tipped games scored before tip')
+
+    return report(a.quiet)
+
+
+def report(quiet):
+    order = {'FAIL': 0, 'WARN': 1, 'INFO': 2, 'OK': 3}
+    rows = sorted(RESULTS, key=lambda r: order.get(r[0], 9))
+    n_fail = sum(1 for r in rows if r[0] == 'FAIL')
+    n_warn = sum(1 for r in rows if r[0] == 'WARN')
+    for lvl, check, detail in rows:
+        if quiet and lvl in ('OK', 'INFO'):
+            continue
+        mark = {'FAIL': 'FAIL', 'WARN': 'WARN', 'OK': ' ok ',
+                'INFO': 'info'}[lvl]
+        print(f'  [{mark}] {check:26s} {detail}')
+    print(f'\n  {n_fail} FAIL · {n_warn} WARN · '
+          f'{len(rows) - n_fail - n_warn} ok')
+    if n_fail:
+        print('\n  A FAIL here means something ran, reported success, and '
+              'produced nothing usable.\n  That is the only way this '
+              'pipeline has ever broken.')
+    return 1 if n_fail else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
