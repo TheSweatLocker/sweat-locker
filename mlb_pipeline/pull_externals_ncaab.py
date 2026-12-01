@@ -372,44 +372,38 @@ def load_ncaab_alias_map() -> dict:
 # (Dimers, Action, BettingPros) + Pickswise + PickDawgz
 # ─────────────────────────────────────────────────────────────
 def fetch_dimers(slate: list, game_date: str, aliases: dict) -> tuple:
-    """Dimers CBB — same layout as MLB (Playwright helper)."""
-    try:
-        from _playwright_helper import render_page
-    except ImportError:
-        print('  ⚠ Dimers: _playwright_helper not importable')
-        return [], 500
-    text, err = render_page('https://www.dimers.com/bet-hub/cbb/schedule')
-    if err == 'unavailable':
-        print('  ⚠ Dimers: Playwright unavailable — skip')
-        return [], 200
-    if err:
-        print(f'  ⚠ Dimers render error: {err}')
-        return [], 500
-    if not text: return [], 200
+    """Dimers CBB — delegates to the shared fetcher.
 
-    picks = []; seen = set()
-    chunk_re = re.compile(
-        r'([A-Z][A-Za-z. ]{2,20}?)\s*\n\s*(?:\d+\s*\n\s*)?(\d{1,2}\.\d)%\s*\n'
-        r'\s*([A-Z][A-Za-z. ]{2,20}?)\s*\n\s*(?:\d+\s*\n\s*)?(\d{1,2}\.\d)%',
-    )
-    for m in chunk_re.finditer(text):
-        away_name, away_wp, home_name, home_wp = m.groups()
-        away_wp = float(away_wp); home_wp = float(home_wp)
-        if not (95 <= away_wp + home_wp <= 105): continue
-        # 2026-09-03 ZERO-FAIL: route through find_game_id
-        gid = find_game_id(slate, home_name, away_name)
-        if not gid or gid in seen: continue
-        seen.add(gid)
-        pick_side, pick_wp = ('HOME', home_wp) if home_wp >= away_wp else ('AWAY', away_wp)
-        fade = 'boost' if pick_wp >= 60 else 'neutral'
-        picks.append(ExternalPick(
-            game_id=gid, sport='NCAAB', game_date=game_date, source='dimers',
-            surface='ml', pick_side=pick_side, odds_american=None,
-            confidence=f'{pick_wp:.1f}% wp',
-            raw_text=f'Dimers wp: {away_name} {away_wp:.1f}% / {home_name} {home_wp:.1f}%',
-            fade_flag=fade,
-        ))
-    return picks, 200
+    ══ 2026-12-01 · THE 09-16 FIX NEVER REACHED THIS COPY ══════════════
+    This was a private duplicate of externals_dimers, and its regex was
+    the PRE-09-16 shape:
+
+        NAME \\n [rank] \\n WP% \\n NAME \\n [rank] \\n WP%
+
+    with no slot for a line between the two percentages. On 2026-09-16
+    Dimers moved the spread to sit AFTER the percentage, the shared
+    module was fixed that day, and this copy was not — exactly the
+    "a fix applied to one sport and not its siblings" failure that
+    externals_covers.py's own docstring was written to stop.
+
+    It did not fail loudly, which is why it survived: it kept matching
+    the subset of games Dimers renders without a line, so NCAAB logged
+    342 rows over 21 days and looked alive. Measured against the live
+    cbb page today, same page, same minute:
+
+        this private regex   ->  0 valid chunks
+        externals_dimers     -> 52 valid chunks
+
+    Delegating rather than patching the regex here, because a second
+    correct copy is still a copy and would drift again at the next
+    layout change. The shared module also carries today's name-class
+    fix, so St. John's, Alabama A&M and Saint Mary's resolve, and
+    'Southeastern Louisiana' stops being read as 'Louisiana'.
+    """
+    from externals_dimers import fetch_dimers_generic
+    return fetch_dimers_generic(
+        sport='NCAAB', slug='cbb', slate=slate, game_date=game_date,
+        find_game_id_fn=find_game_id, make_pick_fn=ExternalPick)
 
 
 def fetch_action(slate: list, game_date: str, aliases: dict) -> tuple:
@@ -744,6 +738,14 @@ def run_pull(game_date: str, sources: list, triggered_by: str,
 
         started = time.time()
         try:
+            # Clear first: a diagnosis left by source N would otherwise be
+            # reported against source N+1, which is the same class of
+            # error as naming a cause nobody measured.
+            try:
+                from externals_diagnosis import clear as _cleardiag
+                _cleardiag()
+            except Exception:
+                pass
             picks, http_status = fetcher(slate, game_date, aliases)
             for p in picks:
                 if not p.source_url: p.source_url = cfg['base_url']
@@ -781,11 +783,33 @@ def run_pull(game_date: str, sources: list, triggered_by: str,
                 # written for; that trap has already muted one invariant
                 # here. [[feedback_a_detector_must_know_the_intentional_case]]
                 # [[feedback_a_detector_can_be_the_defect]]
+                #
+                # 2026-12-01, THIRD PASS: "the page likely changed shape"
+                # was a CAUSE this code cannot know, printed with the same
+                # confidence as the facts beside it. dimers NBA wore that
+                # sentence for 22 consecutive runs while its page rendered
+                # and parsed cleanly -- and NCAAB's own dimers fetcher was
+                # meanwhile reading 0 of 52 game blocks for a different
+                # reason entirely (a regex frozen on the pre-09-16 layout).
+                # Same note, two unrelated causes, neither of them the one
+                # it named. A fetcher that measured its own stages now
+                # reports them through externals_diagnosis, and absent that
+                # the note states what is known and stops
+                # ([[feedback_state_the_cause_only_after_measuring]]).
+                try:
+                    from externals_diagnosis import take_diagnosis as _td
+                    _diag = _td()
+                except Exception:
+                    _diag = None
                 _zn = None
                 if count == 0 and slate and source not in _DELIBERATE_STUBS:
                     _zn = (f'ZERO-EXTRACTION: {len(slate)} slate game(s), '
-                           f'0 picks parsed, http {http_status} - the page '
-                           f'likely changed shape or dropped the data')
+                           f'0 picks parsed, http {http_status}'
+                           + (f' :: {_diag}' if _diag
+                              else ' - cause NOT measured; this source '
+                                   'reports no per-stage diagnosis'))
+                elif _diag and count == 0:
+                    _zn = _diag
                 complete_pull_log(
                     pull_id, status='success',
                     picks_pulled=count, games_covered=games_covered,

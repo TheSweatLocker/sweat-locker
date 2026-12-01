@@ -60,16 +60,47 @@ LEAGUE_SLUG = {'NFL': 'nfl', 'NCAAF': 'ncaaf', 'NCAAB': 'ncaab',
 FADE_PCT = 75
 
 
-def covers_date_to_iso(date_txt: str, year: int) -> str:
-    """'Sun. Sep 27 1:00 pm ET' -> '2026-09-27'. Best-effort."""
+def covers_date_to_iso(date_txt: str, year: int, ref=None) -> str:
+    """'Sun. Sep 27 1:00 pm ET' -> '2026-09-27'.
+
+    ══ 2026-12-01 · COVERS PRINTS NO YEAR, SO DECEMBER ATE JANUARY ══════
+    The row text is 'Fri. Jan 02 7:00 pm ET' — month and day only. This
+    stamped it with the year taken from the RUN DATE, so every January
+    fixture read from a December slate came out ELEVEN MONTHS IN THE
+    PAST (2026-01-02), failed `row_date not in slate_dates`, and was
+    counted into the "N row(s) outside the slate window" line — a true
+    sentence about a date we had corrupted ourselves. Verified today:
+
+        covers_date_to_iso('Fri. Jan 02 ...', 2026) -> '2026-01-02'
+
+    Covers already publishes weeks ahead (today's NBA page carries
+    Dec 25 rows), so this silently drops the whole New Year slate every
+    season, in every sport, and reports it as the site's doing.
+
+    Fixed by choosing the year that puts the row NEAREST the reference
+    date instead of assuming the run year. Note the weekday in the text
+    cannot be used to settle it even though it looks authoritative:
+    'Fri. Jan 02' matches Jan 2 2026 (a Friday) and not Jan 2 2027 (a
+    Saturday), so trusting it would confidently pick the wrong year
+    ([[feedback_a_mutable_name_inside_the_primary_key]]).
+
+    `ref=None` keeps the old single-year behaviour for existing callers.
+    """
     m = re.search(r'(\w{3})\.?\s+(\w{3})\s+(\d+)', date_txt or '')
     if not m:
         return ''
-    try:
-        return _dt.strptime(f'{m.group(2)} {m.group(3)} {year}',
-                            '%b %d %Y').date().isoformat()
-    except ValueError:
+    cands = []
+    for y in ((year - 1, year, year + 1) if ref is not None else (year,)):
+        try:
+            cands.append(_dt.strptime(f'{m.group(2)} {m.group(3)} {y}',
+                                      '%b %d %Y').date())
+        except ValueError:
+            continue
+    if not cands:
         return ''
+    if ref is None:
+        return cands[0].isoformat()
+    return min(cands, key=lambda d: abs((d - ref).days)).isoformat()
 
 
 def fetch_covers_generic(sport: str, slate: list, year: int,
@@ -105,12 +136,19 @@ def fetch_covers_generic(sport: str, slate: list, year: int,
     slate_dates = {g.get('game_date') for g in slate if g.get('game_date')}
     picks, skipped_date, skipped_match = [], 0, 0
 
+    # Reference for the year-rollover fix above: the earliest slate date we
+    # actually hold, falling back to Jan 1 of `year` when the slate is empty.
+    try:
+        _ref = min(_dt.strptime(d, '%Y-%m-%d').date() for d in slate_dates)
+    except (ValueError, TypeError):
+        _ref = _dt(year, 1, 1).date()
+
     for row in table.find_all('tr')[1:]:
         cells = [c.get_text(' ', strip=True) for c in row.find_all(['td', 'th'])]
         if len(cells) < 4:
             continue
 
-        row_date = covers_date_to_iso(cells[1], year)
+        row_date = covers_date_to_iso(cells[1], year, ref=_ref)
         if not row_date or row_date not in slate_dates:
             skipped_date += 1
             continue

@@ -416,13 +416,21 @@ def fetch_dimers(slate: list, game_date: str, aliases: dict) -> tuple:
     # Old regex expected an optional \d+ (rank) between name and WP%, which
     # never matches new layout (spread comes AFTER, not before). Result:
     # every NFL Dimers pull returned 0 picks (page renders fine, regex misses).
-    # New spec: optional [±]DIGIT.DIGIT spread between the two team blocks
-    # to absorb the away spread line before the home team name.
-    chunk_re = re.compile(
-        r'([A-Z][A-Za-z. ]{2,20}?)\s*\n\s*(\d{1,2}\.\d)%\s*\n'
-        r'\s*[+\-]?\d+\.?\d*\s*\n'
-        r'\s*([A-Z][A-Za-z. ]{2,20}?)\s*\n\s*(\d{1,2}\.\d)%',
-    )
+    #
+    # ══ 2026-12-01 · ONE PATTERN, FOUR CALLERS ═════════════════════════
+    # The pattern now comes from externals_dimers instead of being a
+    # fourth private copy. This file's copy had the correct 09-16 SHAPE
+    # and the stale NAME CLASS -- `[A-Z][A-Za-z. ]` admits no digit, so
+    # it dropped the 49ers from every NFL pull ever run. Measured on the
+    # live nfl page today: 13 games with this class, 14 with the shared
+    # one, the extra being '49ers / Giants'.
+    #
+    # NCAAB's copy had drifted much further (pre-09-16 shape, 0 of 52
+    # blocks) which is why it now delegates wholesale. This file keeps
+    # its own `_team_matches` + `aliases` matching loop below, because
+    # that part works and swapping a working resolver is not what this
+    # fix is for ([[feedback_a_convention_with_correct_readers]]).
+    from externals_dimers import CHUNK_RE as chunk_re
     for m in chunk_re.finditer(text):
         away_name, away_wp, home_name, home_wp = m.groups()
         away_wp = float(away_wp); home_wp = float(home_wp)

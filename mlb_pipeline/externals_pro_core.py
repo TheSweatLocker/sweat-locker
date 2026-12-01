@@ -597,6 +597,14 @@ class SportPuller:
             pull_id = None if dry_run else start_pull_log(name, self.sport, triggered_by)
             t0 = _et_now()
             try:
+                # Clear first: a diagnosis left behind by source N would
+                # otherwise be reported against source N+1, which is the
+                # same class of error as the invented cause below.
+                try:
+                    from externals_diagnosis import clear as _cleardiag
+                    _cleardiag()
+                except Exception:
+                    pass
                 picks, status = fn(slate, gd)
             except Exception as e:
                 fail += 1
@@ -627,15 +635,37 @@ class SportPuller:
             # and the biggest external source in the book went dark in
             # silence. A parse that yields nothing from a slate that HAS
             # games is the signature of a layout change -- recorded now.
+            # == 2026-12-01 - THE ALARM WAS RIGHT, THE CAUSE WAS INVENTED ==
+            # This note used to end "the page likely changed shape or
+            # dropped the data" on EVERY 0-pick run. dimers NBA wore that
+            # sentence for 22 consecutive runs while the page rendered and
+            # parsed cleanly the same day, so the only record anyone would
+            # read named the wrong thing for a week. The caller cannot know
+            # which stage died; the fetcher can, and now says so through
+            # externals_diagnosis. Absent a diagnosis the note states the
+            # measured fact and stops there, rather than guessing
+            # ([[feedback_state_the_cause_only_after_measuring]]).
+            try:
+                from externals_diagnosis import take_diagnosis as _takediag
+                _diag = _takediag()
+            except Exception:
+                _diag = None
             zero_note = None
             if status == 200 and n == 0 and slate:
                 zero_note = (f'ZERO-EXTRACTION: http 200 over {len(slate)} '
-                             f'slate game(s) but 0 picks parsed - the page '
-                             f'likely changed shape or dropped the data')
+                             f'slate game(s) but 0 picks parsed'
+                             + (f' :: {_diag}' if _diag
+                                else ' - cause NOT measured; this source '
+                                     'reports no per-stage diagnosis'))
                 print(f'  !! {name}: ZERO-EXTRACTION - 200 OK across '
                       f'{len(slate)} slate game(s), 0 picks parsed. '
-                      f'Treat as DARK, not as an empty slate.')
+                      f'Treat as DARK, not as an empty slate.'
+                      + (f'\n     cause: {_diag}' if _diag else ''))
                 zero += 1
+            elif _diag and status != 200:
+                # A non-200 exit carries its reason too — the Chromium
+                # unavailable path used to return 200 and be mislabelled.
+                zero_note = _diag
             complete_pull_log(pull_id, 'success' if status == 200 else 'failed',
                               picks=n, games=games, ms=ms, notes=zero_note)
             print(f'  ✓ {name}: {n} picks / {games} games ({ms}ms)')

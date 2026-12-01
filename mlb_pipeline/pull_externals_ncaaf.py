@@ -466,11 +466,18 @@ def fetch_dimers(slate: list, game_date: str, aliases: dict) -> tuple:
     # WP%, which never matches new layout (spread is AFTER, not before,
     # and starts with ± not \d). Every NCAAF Dimers pull returned 0
     # picks (page rendered fine, regex missed).
-    chunk_re = re.compile(
-        r'([A-Z][A-Za-z. ]{2,20}?)\s*\n\s*(\d{1,2}\.\d)%\s*\n'
-        r'\s*[+\-]?\d+\.?\d*\s*\n'
-        r'\s*([A-Z][A-Za-z. ]{2,20}?)\s*\n\s*(\d{1,2}\.\d)%',
-    )
+    #
+    # ══ 2026-12-01 · ONE PATTERN, FOUR CALLERS ═════════════════════════
+    # Sourced from externals_dimers now rather than kept as a private
+    # copy. The 09-16 SHAPE above was right; the NAME CLASS was stale.
+    # `[A-Z][A-Za-z. ]` admits no digit, hyphen, apostrophe or ampersand,
+    # and in college that is not a cosmetic loss -- a hyphenated name
+    # matched TRUNCATED, so 'Texas-Arlington' was read as 'Arlington'
+    # and 'Southeastern Louisiana' as 'Louisiana', a different real
+    # school. That is the Ball State / New Mexico State mis-attribution
+    # this function's own comment below says it fixed, arriving instead
+    # through the regex ([[feedback_a_display_label_became_an_identity_key]]).
+    from externals_dimers import CHUNK_RE as chunk_re
     for m in chunk_re.finditer(text):
         away_name, away_wp, home_name, home_wp = m.groups()
         away_wp = float(away_wp); home_wp = float(home_wp)

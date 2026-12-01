@@ -84,6 +84,34 @@ MAP = {
     'W Georgia': 'West Georgia',
 }
 
+#: ══ 2026-12-01 · DIMERS SPELLINGS ═══════════════════════════════════
+#: Added here rather than in a second script. The safety that matters is
+#: in main() below -- target must exist EXACTLY, an alias another school
+#: already claims is refused -- and a second copy of that logic is how
+#: the dimers fetcher itself drifted for 2.5 months (see
+#: pull_externals_ncaab.fetch_dimers). One implementation, two maps.
+#:
+#: Found by instrumenting the dimers fetcher to name the games it parsed
+#: but could not resolve: of 52 valid game blocks on the cbb page today,
+#: 47 resolved and 5 did not. Each target below was read off TODAY'S
+#: slate, not assumed:
+#:     'Virginia Military'    -> VMI
+#:     'North Carolina State' -> N.C. State
+#:     'Citadel'              -> The Citadel
+#:     'Texas-Arlington'      -> UT Arlington
+#: The fifth, 'New Haven @ Dixie State', is left alone deliberately: no
+#: Utah Tech / Dixie State team is on our slate at all, so that refusal
+#: is the resolver working. Dimers is also printing a name the school
+#: dropped in 2022, which is its own reason not to alias it.
+DIMERS_MAP = {
+    'Virginia Military': 'VMI',
+    'North Carolina State': 'N.C. State',
+    'Citadel': 'The Citadel',
+    'Texas-Arlington': 'UT Arlington',
+}
+
+MAP = {**MAP, **DIMERS_MAP}
+
 
 def page(table, cols):
     out, off = [], 0

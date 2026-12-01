@@ -556,11 +556,22 @@ def fetch_dimers(slate: list, game_date: str) -> tuple[list, int]:
 
     picks = []
     seen = set()
-    # Match "TeamA\n(score\n)?WP%\nTeamB\n(score\n)?WP%" chunks
-    chunk_re = re.compile(
-        r'([A-Z][A-Za-z. ]{2,20}?)\s*\n\s*(?:\d+\s*\n\s*)?(\d{1,2}\.\d)%\s*\n'
-        r'\s*([A-Z][A-Za-z. ]{2,20}?)\s*\n\s*(?:\d+\s*\n\s*)?(\d{1,2}\.\d)%',
-    )
+    # ══ 2026-12-01 · THIS COPY WAS FROZEN ON THE PRE-09-16 LAYOUT ══════
+    # Dimers moved the spread to sit between the two team blocks on
+    # 2026-09-16. NFL and NCAAF were fixed that day; MLB and NCAAB were
+    # not, because each sport owned a private copy of the pattern. NCAAB
+    # was caught today reading 0 of 52 game blocks on a page that renders
+    # fine; this file is the same defect, invisible only because the MLB
+    # season ended 11-05. It would have read 0 games on opening day.
+    #
+    # Now sourced from externals_dimers, whose pattern treats the spread
+    # line as OPTIONAL and so matches both layouts -- verified to cost
+    # nothing on the three sports with live pages today. The MLB page
+    # itself cannot confirm it in December (it renders, with no game
+    # blocks on either pattern), so this is UNVERIFIED AGAINST A LIVE MLB
+    # SLATE and should be re-checked on the first pull of the season
+    # ([[feedback_a_detector_on_an_out_of_season_sport]]).
+    from externals_dimers import CHUNK_RE as chunk_re
     for m in chunk_re.finditer(text):
         away_name, away_wp, home_name, home_wp = m.groups()
         away_wp = float(away_wp); home_wp = float(home_wp)
