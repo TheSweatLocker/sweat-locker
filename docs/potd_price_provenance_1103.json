@@ -96,17 +96,6 @@
  ],
  "entries": [
   {
-   "id": 824383,
-   "game_date": "2026-10-03",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -110,
-   "pick_label": "Chicago White Sox ML",
-   "provenance": "measured",
-   "source": "mlb_game_results.away_ml_close",
-   "recovered_odds": 124
-  },
-  {
    "id": 24253,
    "game_date": "2026-06-18",
    "sport": "MLB",
@@ -628,7 +617,7 @@
    "game_date": "2026-08-02",
    "sport": "MLB",
    "shape": "ML",
-   "stored_odds": -110,
+   "stored_odds": -232,
    "pick_label": "Milwaukee Brewers ML (Jerry 76/100)",
    "provenance": "measured",
    "source": "mlb_game_results.away_ml_close",
@@ -655,39 +644,6 @@
    "provenance": "measured",
    "source": "mlb_game_results.away_ml_close",
    "recovered_odds": -123
-  },
-  {
-   "id": 24288,
-   "game_date": "2026-09-06",
-   "sport": "MLB",
-   "shape": "TOTAL",
-   "stored_odds": -110,
-   "pick_label": "Over 8.0 (Jerry 85/100)",
-   "provenance": "measured",
-   "source": "mlb_line_history.over_odds",
-   "recovered_odds": -115
-  },
-  {
-   "id": 24289,
-   "game_date": "2026-08-06",
-   "sport": "MLB",
-   "shape": "TOTAL",
-   "stored_odds": -110,
-   "pick_label": "Under 9.0 (Jerry 73/100)",
-   "provenance": "measured",
-   "source": "mlb_line_history.under_odds",
-   "recovered_odds": -119
-  },
-  {
-   "id": 24290,
-   "game_date": "2026-08-07",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -110,
-   "pick_label": "Detroit Tigers ML (Jerry 72/100)",
-   "provenance": "measured",
-   "source": "mlb_game_results.away_ml_close",
-   "recovered_odds": -129
   },
   {
    "id": 24291,
@@ -958,7 +914,7 @@
    "game_date": "2026-08-08",
    "sport": "MLB",
    "shape": "ML",
-   "stored_odds": -110,
+   "stored_odds": -140,
    "pick_label": "Milwaukee Brewers ML (resolver STRONG)",
    "provenance": "measured",
    "source": "mlb_game_results.home_ml_close",
@@ -987,7 +943,7 @@
    "game_date": "2026-09-23",
    "sport": "MLB",
    "shape": "TOTAL",
-   "stored_odds": -160,
+   "stored_odds": -105,
    "pick_label": "Under 11.0 (resolver STRONG)",
    "provenance": "measured",
    "source": "mlb_line_history.under_odds",
@@ -1003,17 +959,6 @@
    "provenance": "measured",
    "source": "mlb_line_history.spread_home_odds",
    "recovered_odds": -195
-  },
-  {
-   "id": 24296,
-   "game_date": "2026-08-10",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -110,
-   "pick_label": "Baltimore Orioles ML (Jerry 72/100)",
-   "provenance": "measured",
-   "source": "mlb_game_results.away_ml_close",
-   "recovered_odds": -108
   },
   {
    "id": 3979262,
@@ -1038,7 +983,7 @@
    "game_date": "2026-09-03",
    "sport": "MLB",
    "shape": "ML",
-   "stored_odds": -118,
+   "stored_odds": -157,
    "pick_label": "Houston Astros ML (Jerry 97/100)",
    "provenance": "measured",
    "source": "mlb_game_results.home_ml_close",
@@ -1049,22 +994,11 @@
    "game_date": "2026-08-11",
    "sport": "MLB",
    "shape": "ML",
-   "stored_odds": -110,
+   "stored_odds": -170,
    "pick_label": "Arizona Diamondbacks ML (resolver STRONG)",
    "provenance": "measured",
    "source": "mlb_game_results.home_ml_close",
    "recovered_odds": -170
-  },
-  {
-   "id": 24301,
-   "game_date": "2026-08-26",
-   "sport": "MLB",
-   "shape": "TOTAL",
-   "stored_odds": -110,
-   "pick_label": "Under 8.5 (Jerry 86/100)",
-   "provenance": "measured",
-   "source": "mlb_line_history.under_odds",
-   "recovered_odds": 100
   },
   {
    "id": 24302,
@@ -1076,39 +1010,6 @@
    "provenance": "measured",
    "source": "mlb_game_results.home_ml_close",
    "recovered_odds": -137
-  },
-  {
-   "id": 24303,
-   "game_date": "2026-08-12",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -110,
-   "pick_label": "Atlanta Braves ML (resolver STRONG)",
-   "provenance": "measured",
-   "source": "mlb_game_results.home_ml_close",
-   "recovered_odds": -174
-  },
-  {
-   "id": 24304,
-   "game_date": "2026-08-13",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -110,
-   "pick_label": "Boston Red Sox ML (Jerry 72/100)",
-   "provenance": "measured",
-   "source": "mlb_game_results.away_ml_close",
-   "recovered_odds": -140
-  },
-  {
-   "id": 24305,
-   "game_date": "2026-08-27",
-   "sport": "MLB",
-   "shape": "TOTAL",
-   "stored_odds": 116,
-   "pick_label": "Under 8.5 (Jerry 94/100)",
-   "provenance": "measured",
-   "source": "mlb_line_history.under_odds",
-   "recovered_odds": -118
   },
   {
    "id": 24306,
@@ -1126,7 +1027,7 @@
    "game_date": "2026-08-16",
    "sport": "MLB",
    "shape": "TOTAL",
-   "stored_odds": -110,
+   "stored_odds": -115,
    "pick_label": "Under 10.5 (Jerry 72/100)",
    "provenance": "measured",
    "source": "mlb_line_history.under_odds",
@@ -1144,28 +1045,6 @@
    "reason": "no stored price in daily_best_bet_history, the best_bet blob, mlb_game_results, mlb_pipeline_props or mlb_line_history"
   },
   {
-   "id": 24309,
-   "game_date": "2026-09-10",
-   "sport": "MLB",
-   "shape": "PROP",
-   "stored_odds": -110,
-   "pick_label": "Jared Jones Under 15.5 Outs (Jerry 81/100)",
-   "provenance": "measured",
-   "source": "mlb_pipeline_props.book_under_odds",
-   "recovered_odds": -145
-  },
-  {
-   "id": 24310,
-   "game_date": "2026-09-17",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -110,
-   "pick_label": "San Diego Padres ML (Jerry 95/100)",
-   "provenance": "measured",
-   "source": "mlb_game_results.away_ml_close",
-   "recovered_odds": -203
-  },
-  {
    "id": 24311,
    "game_date": "2026-08-25",
    "sport": "MLB",
@@ -1177,28 +1056,6 @@
    "recovered_odds": -125
   },
   {
-   "id": 24312,
-   "game_date": "2026-09-07",
-   "sport": "MLB",
-   "shape": "TOTAL",
-   "stored_odds": 109,
-   "pick_label": "Under 8.0 (Jerry 74/100)",
-   "provenance": "measured",
-   "source": "mlb_line_history.under_odds",
-   "recovered_odds": -110
-  },
-  {
-   "id": 24313,
-   "game_date": "2026-09-02",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -112,
-   "pick_label": "Boston Red Sox ML (Jerry 88/100)",
-   "provenance": "measured",
-   "source": "mlb_game_results.home_ml_close",
-   "recovered_odds": -149
-  },
-  {
    "id": 24314,
    "game_date": "2026-08-31",
    "sport": "MLB",
@@ -1208,61 +1065,6 @@
    "provenance": "measured",
    "source": "mlb_game_results.home_ml_close",
    "recovered_odds": -154
-  },
-  {
-   "id": 24315,
-   "game_date": "2026-08-30",
-   "sport": "MLB",
-   "shape": "TOTAL",
-   "stored_odds": -110,
-   "pick_label": "Under 9.0 (Jerry 97/100)",
-   "provenance": "measured",
-   "source": "mlb_line_history.under_odds",
-   "recovered_odds": 100
-  },
-  {
-   "id": 24316,
-   "game_date": "2026-08-29",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -106,
-   "pick_label": "San Francisco Giants ML (resolver STRONG)",
-   "provenance": "measured",
-   "source": "mlb_game_results.home_ml_close",
-   "recovered_odds": -101
-  },
-  {
-   "id": 24318,
-   "game_date": "2026-09-09",
-   "sport": "MLB",
-   "shape": "TOTAL",
-   "stored_odds": -223,
-   "pick_label": "Under 9.5 (Jerry 93/100)",
-   "provenance": "measured",
-   "source": "mlb_line_history.under_odds",
-   "recovered_odds": -115
-  },
-  {
-   "id": 24319,
-   "game_date": "2026-08-28",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -181,
-   "pick_label": "Milwaukee Brewers ML (Jerry 97/100)",
-   "provenance": "measured",
-   "source": "mlb_game_results.home_ml_close",
-   "recovered_odds": -199
-  },
-  {
-   "id": 24320,
-   "game_date": "2026-09-12",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -202,
-   "pick_label": "Los Angeles Dodgers ML (Jerry 87/100)",
-   "provenance": "measured",
-   "source": "mlb_game_results.away_ml_close",
-   "recovered_odds": -168
   },
   {
    "id": 24321,
@@ -1298,17 +1100,6 @@
    "recovered_odds": -149
   },
   {
-   "id": 24326,
-   "game_date": "2026-09-20",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -151,
-   "pick_label": "Cleveland Guardians ML (Jerry 91/100)",
-   "provenance": "measured",
-   "source": "mlb_game_results.home_ml_close",
-   "recovered_odds": -261
-  },
-  {
    "id": 24324,
    "game_date": "2026-09-19",
    "sport": "MLB",
@@ -1324,7 +1115,7 @@
    "game_date": "2026-09-16",
    "sport": "MLB",
    "shape": "ML",
-   "stored_odds": -110,
+   "stored_odds": -175,
    "pick_label": "San Diego Padres ML (Jerry 91/100)",
    "provenance": "measured",
    "source": "mlb_game_results.away_ml_close",
@@ -1342,17 +1133,6 @@
    "recovered_odds": -115
   },
   {
-   "id": 417339,
-   "game_date": "2026-09-26",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -168,
-   "pick_label": "Toronto Blue Jays ML (resolver STRONG)",
-   "provenance": "measured",
-   "source": "mlb_game_results.home_ml_close",
-   "recovered_odds": -167
-  },
-  {
    "id": 24286,
    "game_date": "2026-08-04",
    "shape": "NO-PLAY",
@@ -1364,40 +1144,18 @@
    "game_date": "2026-09-24",
    "sport": "MLB",
    "shape": "TOTAL",
-   "stored_odds": 119,
+   "stored_odds": -113,
    "pick_label": "Over 7.5 (Jerry 90/100)",
    "provenance": "measured",
    "source": "mlb_line_history.over_odds",
    "recovered_odds": -113
   },
   {
-   "id": 453969,
-   "game_date": "2026-09-27",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -136,
-   "pick_label": "Cleveland Guardians ML (Jerry 97/100)",
-   "provenance": "measured",
-   "source": "mlb_game_results.away_ml_close",
-   "recovered_odds": -109
-  },
-  {
-   "id": 606774,
-   "game_date": "2026-09-29",
-   "sport": "MLB",
-   "shape": "PROP",
-   "stored_odds": 102,
-   "pick_label": "Michael King Over 14.5 Outs (Jerry 85/100)",
-   "provenance": "measured",
-   "source": "mlb_pipeline_props.book_over_odds",
-   "recovered_odds": -145
-  },
-  {
    "id": 684262,
    "game_date": "2026-09-30",
    "sport": "MLB",
    "shape": "PROP",
-   "stored_odds": -141,
+   "stored_odds": -175,
    "pick_label": "Hunter Brown Over 14.5 Outs (Jerry 85/100)",
    "provenance": "measured",
    "source": "mlb_pipeline_props.book_over_odds",
@@ -1444,22 +1202,11 @@
    "recovered_odds": -240
   },
   {
-   "id": 1301859,
-   "game_date": "2026-10-08",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -115,
-   "pick_label": "Chicago White Sox ML (resolver STRONG)",
-   "provenance": "measured",
-   "source": "mlb_game_results.home_ml_close",
-   "recovered_odds": -103
-  },
-  {
    "id": 1861991,
    "game_date": "2026-10-12",
    "sport": "MLB",
    "shape": "PROP",
-   "stored_odds": -171,
+   "stored_odds": -155,
    "pick_label": "Yoshinobu Yamamoto Over 17.5 Outs (Jerry 85/100)",
    "provenance": "measured",
    "source": "mlb_pipeline_props.book_over_odds",
@@ -1500,17 +1247,6 @@
    "provenance": "measured",
    "source": "mlb_pipeline_props.book_over_odds",
    "recovered_odds": -129
-  },
-  {
-   "id": 2276071,
-   "game_date": "2026-10-15",
-   "sport": "MLB",
-   "shape": "ML",
-   "stored_odds": -133,
-   "pick_label": "Cleveland Guardians ML",
-   "provenance": "measured",
-   "source": "mlb_game_results.home_ml_close",
-   "recovered_odds": -130
   },
   {
    "id": 2557713,
@@ -1866,6 +1602,17 @@
    "recovered_odds": 145
   },
   {
+   "id": 24289,
+   "game_date": "2026-08-06",
+   "sport": "MLB",
+   "shape": "TOTAL",
+   "stored_odds": -119,
+   "pick_label": "Under 9.0 (Jerry 73/100)",
+   "provenance": "measured",
+   "source": "mlb_line_history.under_odds",
+   "recovered_odds": -119
+  },
+  {
    "id": 24202,
    "game_date": "2026-04-12",
    "sport": "MLB",
@@ -1963,6 +1710,259 @@
    "provenance": "measured",
    "source": "mlb_pipeline_props.book_over_odds",
    "recovered_odds": -145
+  },
+  {
+   "id": 24290,
+   "game_date": "2026-08-07",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -129,
+   "pick_label": "Detroit Tigers ML (Jerry 72/100)",
+   "provenance": "measured",
+   "source": "mlb_game_results.away_ml_close",
+   "recovered_odds": -129
+  },
+  {
+   "id": 24303,
+   "game_date": "2026-08-12",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -174,
+   "pick_label": "Atlanta Braves ML (resolver STRONG)",
+   "provenance": "measured",
+   "source": "mlb_game_results.home_ml_close",
+   "recovered_odds": -174
+  },
+  {
+   "id": 24304,
+   "game_date": "2026-08-13",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -140,
+   "pick_label": "Boston Red Sox ML (Jerry 72/100)",
+   "provenance": "measured",
+   "source": "mlb_game_results.away_ml_close",
+   "recovered_odds": -140
+  },
+  {
+   "id": 24301,
+   "game_date": "2026-08-26",
+   "sport": "MLB",
+   "shape": "TOTAL",
+   "stored_odds": 100,
+   "pick_label": "Under 8.5 (Jerry 86/100)",
+   "provenance": "measured",
+   "source": "mlb_line_history.under_odds",
+   "recovered_odds": 100
+  },
+  {
+   "id": 24305,
+   "game_date": "2026-08-27",
+   "sport": "MLB",
+   "shape": "TOTAL",
+   "stored_odds": -118,
+   "pick_label": "Under 8.5 (Jerry 94/100)",
+   "provenance": "measured",
+   "source": "mlb_line_history.under_odds",
+   "recovered_odds": -118
+  },
+  {
+   "id": 24319,
+   "game_date": "2026-08-28",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -199,
+   "pick_label": "Milwaukee Brewers ML (Jerry 97/100)",
+   "provenance": "measured",
+   "source": "mlb_game_results.home_ml_close",
+   "recovered_odds": -199
+  },
+  {
+   "id": 24316,
+   "game_date": "2026-08-29",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -101,
+   "pick_label": "San Francisco Giants ML (resolver STRONG)",
+   "provenance": "measured",
+   "source": "mlb_game_results.home_ml_close",
+   "recovered_odds": -101
+  },
+  {
+   "id": 24315,
+   "game_date": "2026-08-30",
+   "sport": "MLB",
+   "shape": "TOTAL",
+   "stored_odds": 100,
+   "pick_label": "Under 9.0 (Jerry 97/100)",
+   "provenance": "measured",
+   "source": "mlb_line_history.under_odds",
+   "recovered_odds": 100
+  },
+  {
+   "id": 24313,
+   "game_date": "2026-09-02",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -149,
+   "pick_label": "Boston Red Sox ML (Jerry 88/100)",
+   "provenance": "measured",
+   "source": "mlb_game_results.home_ml_close",
+   "recovered_odds": -149
+  },
+  {
+   "id": 24288,
+   "game_date": "2026-09-06",
+   "sport": "MLB",
+   "shape": "TOTAL",
+   "stored_odds": -115,
+   "pick_label": "Over 8.0 (Jerry 85/100)",
+   "provenance": "measured",
+   "source": "mlb_line_history.over_odds",
+   "recovered_odds": -115
+  },
+  {
+   "id": 24312,
+   "game_date": "2026-09-07",
+   "sport": "MLB",
+   "shape": "TOTAL",
+   "stored_odds": -110,
+   "pick_label": "Under 8.0 (Jerry 74/100)",
+   "provenance": "measured",
+   "source": "mlb_line_history.under_odds",
+   "recovered_odds": -110
+  },
+  {
+   "id": 24318,
+   "game_date": "2026-09-09",
+   "sport": "MLB",
+   "shape": "TOTAL",
+   "stored_odds": -115,
+   "pick_label": "Under 9.5 (Jerry 93/100)",
+   "provenance": "measured",
+   "source": "mlb_line_history.under_odds",
+   "recovered_odds": -115
+  },
+  {
+   "id": 24309,
+   "game_date": "2026-09-10",
+   "sport": "MLB",
+   "shape": "PROP",
+   "stored_odds": -145,
+   "pick_label": "Jared Jones Under 15.5 Outs (Jerry 81/100)",
+   "provenance": "measured",
+   "source": "mlb_pipeline_props.book_under_odds",
+   "recovered_odds": -145
+  },
+  {
+   "id": 24320,
+   "game_date": "2026-09-12",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -168,
+   "pick_label": "Los Angeles Dodgers ML (Jerry 87/100)",
+   "provenance": "measured",
+   "source": "mlb_game_results.away_ml_close",
+   "recovered_odds": -168
+  },
+  {
+   "id": 24310,
+   "game_date": "2026-09-17",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -203,
+   "pick_label": "San Diego Padres ML (Jerry 95/100)",
+   "provenance": "measured",
+   "source": "mlb_game_results.away_ml_close",
+   "recovered_odds": -203
+  },
+  {
+   "id": 24326,
+   "game_date": "2026-09-20",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -261,
+   "pick_label": "Cleveland Guardians ML (Jerry 91/100)",
+   "provenance": "measured",
+   "source": "mlb_game_results.home_ml_close",
+   "recovered_odds": -261
+  },
+  {
+   "id": 824383,
+   "game_date": "2026-10-03",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": 124,
+   "pick_label": "Chicago White Sox ML",
+   "provenance": "measured",
+   "source": "mlb_game_results.away_ml_close",
+   "recovered_odds": 124
+  },
+  {
+   "id": 417339,
+   "game_date": "2026-09-26",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -167,
+   "pick_label": "Toronto Blue Jays ML (resolver STRONG)",
+   "provenance": "measured",
+   "source": "mlb_game_results.home_ml_close",
+   "recovered_odds": -167
+  },
+  {
+   "id": 453969,
+   "game_date": "2026-09-27",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -109,
+   "pick_label": "Cleveland Guardians ML (Jerry 97/100)",
+   "provenance": "measured",
+   "source": "mlb_game_results.away_ml_close",
+   "recovered_odds": -109
+  },
+  {
+   "id": 24296,
+   "game_date": "2026-08-10",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -108,
+   "pick_label": "Baltimore Orioles ML (Jerry 72/100)",
+   "provenance": "measured",
+   "source": "mlb_game_results.away_ml_close",
+   "recovered_odds": -108
+  },
+  {
+   "id": 606774,
+   "game_date": "2026-09-29",
+   "sport": "MLB",
+   "shape": "PROP",
+   "stored_odds": -145,
+   "pick_label": "Michael King Over 14.5 Outs (Jerry 85/100)",
+   "provenance": "measured",
+   "source": "mlb_pipeline_props.book_over_odds",
+   "recovered_odds": -145
+  },
+  {
+   "id": 1301859,
+   "game_date": "2026-10-08",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -103,
+   "pick_label": "Chicago White Sox ML (resolver STRONG)",
+   "provenance": "measured",
+   "source": "mlb_game_results.home_ml_close",
+   "recovered_odds": -103
+  },
+  {
+   "id": 2276071,
+   "game_date": "2026-10-15",
+   "sport": "MLB",
+   "shape": "ML",
+   "stored_odds": -130,
+   "pick_label": "Cleveland Guardians ML",
+   "provenance": "measured",
+   "source": "mlb_game_results.home_ml_close",
+   "recovered_odds": -130
   }
  ]
 }
