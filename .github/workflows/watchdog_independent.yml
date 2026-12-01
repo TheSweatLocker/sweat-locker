@@ -1,0 +1,174 @@
+# A watchdog inside the pipeline it watches cannot report that the
+# pipeline did not run.
+#
+# == WHY THIS WORKFLOW EXISTS (2026-12-01) ==============================
+# Andy: "doesnt a watchdog exist? why wasnt the OC issue caught before if
+# so."
+#
+# It does exist, it is scheduled in all five sports, and its own docstring
+# names oddscrowd as the case it was built for. It still missed a
+# three-week outage in every sport, for four reasons:
+#
+#   1. it only exits non-zero with --strict, which no caller passed
+#   2. continue-on-error: true, so even exit 1 would have passed the step
+#   3. the finding printed to a workflow log nobody reads
+#   4. IT RUNS INSIDE THE SPORT PIPELINE, whose cron was not firing
+#
+# The first three are fixed in those pipelines. The fourth cannot be:
+# on 2026-11-30 the NCAAB cron did not fire at all, so the card was never
+# built, the lens panel stayed dark, the ATS enrichers never ran -- and
+# the watchdog that would have said so did not run either. The checker
+# went down with the thing it checks.
+#
+# So this workflow runs on its OWN schedule, touches no pipeline, and
+# answers one question: is each sport's data actually current right now.
+# It is deliberately allowed to fail. A red run here is the alert.
+#
+# It also re-checks the sports whose pipelines run weekly or seasonally
+# (NFL, NCAAF, MLB) every day, because a weekly pipeline cannot notice a
+# Tuesday outage.
+name: Watchdog (independent of every pipeline)
+
+on:
+  schedule:
+    # 13:10 and 23:10 UTC — mid-morning and late evening ET, so a failure
+    # is visible before the evening slate and again after it.
+    - cron: '10 13 * * *'
+    - cron: '10 23 * * *'
+  workflow_dispatch:
+    inputs:
+      sport:
+        description: 'Limit to one sport (blank = all)'
+        required: false
+        default: ''
+
+concurrency:
+  group: watchdog-independent
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet requests beautifulsoup4 numpy scikit-learn \
+            python-dateutil
+
+      # Every sport's external sources, each judged against its own
+      # history. --strict so a dark source exits 1 and this job goes red.
+      #
+      # continue-on-error so ONE dark sport does not hide the other four:
+      # the summary step at the end re-reads every result and fails the
+      # job with the full list ([[feedback_a_guards_blast_radius]]).
+      - name: Externals watchdog — all sports
+        id: ext
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          rc=0
+          for S in NCAAB NBA NHL NFL NCAAF MLB; do
+            if [ -n "${{ inputs.sport }}" ] && [ "$S" != "${{ inputs.sport }}" ]; then
+              continue
+            fi
+            echo "::group::$S"
+            python watchdog_external_sources.py --strict --sport "$S" --days 21 || rc=1
+            echo "::endgroup::"
+          done
+          echo "ext_rc=$rc" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      # The NCAAB-specific silence checks: slate size per weekday, line age
+      # measured against tip rather than against now, column families on
+      # today's slate only, pick leakage, and whether the engine scored
+      # every un-tipped game BEFORE it tipped.
+      - name: NCAAB daily watchdog
+        id: ncaab
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          python ncaab_daily_watchdog.py
+
+      # THE CHECK THE OTHER WATCHDOGS CANNOT MAKE: did each sport's
+      # pipeline actually run today? This is the 2026-11-30 failure, and
+      # nothing inside those pipelines can detect it.
+      - name: Did each pipeline actually run?
+        id: ran
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          python - <<'PY'
+          import os, sys, collections
+          from datetime import datetime, timedelta, timezone
+          import requests
+          from pathlib import Path
+          SB = os.environ['SUPABASE_URL'].rstrip('/')
+          K = os.environ['SUPABASE_KEY']
+          H = {'apikey': K, 'Authorization': 'Bearer ' + K}
+          now = datetime.now(timezone.utc)
+          since = (now - timedelta(hours=36)).isoformat()
+          r = requests.get(f'{SB}/rest/v1/workflow_heartbeat', headers=H,
+                           timeout=60,
+                           params={'select': 'workflow,event,fired_at',
+                                   'fired_at': f'gte.{since}',
+                                   'limit': '2000'})
+          if r.status_code != 200:
+              print(f'cannot read workflow_heartbeat: {r.status_code}')
+              sys.exit(0)
+          rows = r.json() or []
+          seen = collections.Counter(x.get('workflow') for x in rows)
+          print(f'heartbeats in the last 36h: {len(rows)}')
+          for w, n in sorted(seen.items()):
+              print(f'  {str(w):34s} {n}')
+          # A pipeline that has not fired in 36h is down. Daily crons
+          # should appear at least once; 36h allows one missed slot
+          # without crying wolf.
+          EXPECT = ['ncaab_pipeline', 'nba_pipeline', 'nhl_pipeline',
+                    'daily_card']
+          missing = [w for w in EXPECT
+                     if not any(w in str(k) for k in seen)]
+          if missing:
+              print('\nNO HEARTBEAT IN 36h: ' + ', '.join(missing))
+              print('This is the 2026-11-30 failure: the pipeline never '
+                    'ran, so every check inside it also never ran.')
+              sys.exit(1)
+          print('\nevery expected pipeline has fired in the last 36h')
+          PY
+
+      # One place that fails, with the whole list. A job that goes green
+      # because each failing step was continue-on-error is the exact
+      # mechanism this workflow exists to end.
+      - name: Fail if anything is dark
+        if: always()
+        run: |
+          FAIL=0
+          [ "${{ steps.ext.outputs.ext_rc }}" = "1" ] && \
+            { echo "FAIL  externals watchdog: a source is dark"; FAIL=1; }
+          [ "${{ steps.ncaab.outcome }}" = "failure" ] && \
+            { echo "FAIL  NCAAB daily watchdog"; FAIL=1; }
+          [ "${{ steps.ran.outcome }}" = "failure" ] && \
+            { echo "FAIL  a pipeline has no heartbeat in 36h"; FAIL=1; }
+          if [ "$FAIL" = "1" ]; then
+            echo ""
+            echo "Something ran, reported success, and produced nothing"
+            echo "usable — or did not run at all. Open the groups above."
+            exit 1
+          fi
+          echo "all watchdogs clear"

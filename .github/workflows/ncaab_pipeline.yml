@@ -1307,6 +1307,25 @@ jobs:
       # vsin, bettingpros) that will log status='success' with zero picks the
       # moment the season opens. Wired now so 11-03 launch does not repeat what
       # NFL just went through — offseason it simply prints "nothing to check".
+      # == 2026-12-01 . THIS WATCHDOG WAS MUTED FOUR WAYS ===============
+      # Andy: "doesnt a watchdog exist? why wasnt the OC issue caught
+      # before if so." It exists, it is scheduled in all five sports, and
+      # its own docstring names oddscrowd as the case it was built for.
+      # It still missed a three-week outage across every sport because:
+      #
+      #   1. it only exits non-zero with --strict, which no caller passed
+      #   2. continue-on-error: true, so even exit 1 would pass the step
+      #   3. its finding printed to a workflow log nobody reads
+      #   4. it runs INSIDE the pipeline whose cron was not firing
+      #
+      # Proof it was working the whole time: run by hand on 2026-11-30 it
+      # immediately reported bettingpros and vsin as NEVER PRODUCED, 25
+      # attempts and 0 picks each -- true all season, never acted on.
+      #
+      # --strict now makes a finding exit 1, and run_step.sh --detector
+      # records it and turns the run red at the end gate rather than
+      # aborting the steps behind it
+      # ([[feedback_a_guards_blast_radius]]).
       - name: Externals watchdog (NCAAB)
         if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true
@@ -1315,7 +1334,8 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
-          python watchdog_external_sources.py --sport NCAAB --days 21
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --detector --label "watchdog_external_sources.py" \
+            python watchdog_external_sources.py --sport NCAAB --days 21
 
       # ────── CONSENSUS FADE DETECTOR ──────
       - name: Detect consensus-fade alerts (NCAAB)

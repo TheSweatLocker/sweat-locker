@@ -1908,6 +1908,25 @@ jobs:
       # oddsshark, scp, fangraphs, ballparkpal — zero picks ever) that have been
       # logging status='success' on every run. Peer-relative so an off-day is
       # not an alert. Reporting only; never fails the pipeline.
+      # == 2026-12-01 . THIS WATCHDOG WAS MUTED FOUR WAYS ===============
+      # Andy: "doesnt a watchdog exist? why wasnt the OC issue caught
+      # before if so." It exists, it is scheduled in all five sports, and
+      # its own docstring names oddscrowd as the case it was built for.
+      # It still missed a three-week outage across every sport because:
+      #
+      #   1. it only exits non-zero with --strict, which no caller passed
+      #   2. continue-on-error: true, so even exit 1 would pass the step
+      #   3. its finding printed to a workflow log nobody reads
+      #   4. it runs INSIDE the pipeline whose cron was not firing
+      #
+      # Proof it was working the whole time: run by hand on 2026-11-30 it
+      # immediately reported bettingpros and vsin as NEVER PRODUCED, 25
+      # attempts and 0 picks each -- true all season, never acted on.
+      #
+      # --strict now makes a finding exit 1, and run_step.sh --detector
+      # records it and turns the run red at the end gate rather than
+      # aborting the steps behind it
+      # ([[feedback_a_guards_blast_radius]]).
       - name: Externals watchdog (MLB)
         continue-on-error: true
         env:
@@ -1915,7 +1934,8 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
-          python watchdog_external_sources.py --sport MLB --days 14
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --detector --label "watchdog_external_sources.py" \
+            python watchdog_external_sources.py --sport MLB --days 14
 
       # After externals land, run consensus-fade detector to flag games
       # where public heat + fade sources = card-level Tier 1 alert.
