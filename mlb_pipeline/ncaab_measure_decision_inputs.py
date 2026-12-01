@@ -244,9 +244,46 @@ print(f'\n{"=" * 92}\n3. EXTERNAL PICKS — the sources we just finished wiring'
 print('=' * 92)
 ep = page('external_picks',
           'game_id,sport,game_date,source,surface,pick_side,pick_line,'
-          'odds_american', {'sport': 'eq.NCAAB'})
+          'odds_american,pulled_at', {'sport': 'eq.NCAAB'})
 print(f'   NCAAB external_picks rows: {len(ep)}')
 by_gid = {g['gid']: g for g in G if g['gid']}
+tip_by_gid = {g['gid']: str(g['c'].get('game_time_et') or '')[:19]
+              for g in G if g['gid']}
+
+
+def pre_tip(p_):
+    """True only if we can PROVE the row was stored before tip-off.
+
+    == 2026-11-30 · 21% OF THIS TABLE IS RECORDED AFTER THE GAME ══════
+    Without this filter, dimers.ml measured 57.7% on n=376 and held on
+    both halves — it was about to become the engine's only voting input.
+    Decomposed by side it was 88.7% on a 71-game dog bucket, which is not
+    a betting edge at any price; 344 of its 376 rows had `pulled_at` at
+    or after tip-off. Pre-tip only it is n=32 at 53.1%, z=+0.08.
+
+    Across all NCAAB sources, 721 of 3,394 graded rows (21%) were stored
+    at or after tip. Every measurement ever run on external_picks without
+    this filter is contaminated.
+
+    An ABSENT pulled_at returns False. Unknown timing cannot be proved
+    pre-tip, and a row we cannot date must not be allowed to flatter a
+    source ([[feedback_a_null_never_reaches_a_gate]]).
+    """
+    pa = str(p_.get('pulled_at') or '')
+    if not pa:
+        return False
+    g = by_gid.get(p_.get('game_id'))
+    if not g:
+        return False
+    tip = tip_by_gid.get(p_['game_id']) or (g['key'][0] + 'T23:59:59')
+    return pa[:19] < tip
+
+
+_before = len(ep)
+ep = [p_ for p_ in ep if pre_tip(p_)]
+print(f'   stored before tip-off (the only usable rows): {len(ep)} '
+      f'of {_before}  — {_before - len(ep)} discarded as recorded '
+      f'at/after tip')
 print(f'  {"source / surface":44s} {"n":>5s} {"hit":>7s} {"record":>12s}')
 src = collections.defaultdict(lambda: [0, 0, 0])
 for p_ in ep:
