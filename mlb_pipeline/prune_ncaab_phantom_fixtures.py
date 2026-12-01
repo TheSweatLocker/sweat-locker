@@ -169,6 +169,11 @@ def main() -> int:
     ap.add_argument('--season', default='2026-27')
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('--self-test', action='store_true')
+    ap.add_argument('--emit', metavar='PATH',
+                    help='write the detected phantom rows to PATH as JSON '
+                         'and delete nothing; safe to run with or without '
+                         '--apply so readers can exclude these rows while '
+                         'the delete is still pending approval')
     a = ap.parse_args()
     if a.self_test:
         return _self_test()
@@ -248,6 +253,28 @@ def main() -> int:
           f'({len(c)} teams affected):')
     for t, n in c.most_common(12):
         print(f'     {t:24s} {n}')
+
+    # --emit makes the detector's output reusable WITHOUT a delete. Readers
+    # that compute per-team scoring averages need to exclude these rows
+    # whether or not the prune has been applied, and a dry run previously
+    # left nothing behind to exclude them by.
+    if a.emit:
+        out = os.path.abspath(a.emit)
+        with open(out, 'w', encoding='utf-8') as f:
+            json.dump({
+                'season': a.season,
+                'generated_at': dt.datetime.now(dt.timezone.utc).isoformat(),
+                'n': len(targets),
+                'game_ids': [r['game_id'] for r, _, _ in targets],
+                'rows': [{'game_id': r['game_id'],
+                          'game_date': r.get('game_date'),
+                          'home_team': r.get('home_team'),
+                          'away_team': r.get('away_team'),
+                          'home_score': r.get('home_score'),
+                          'away_score': r.get('away_score'),
+                          'real_matchup': real}
+                         for r, real, _ in targets]}, f, indent=1)
+        print(f'\n  emitted {len(targets)} phantom row(s) to {out}')
 
     if not a.apply:
         print(f'\n  {len(targets)} row(s) would be deleted. '
