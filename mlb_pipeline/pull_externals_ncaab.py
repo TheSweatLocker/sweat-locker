@@ -105,6 +105,22 @@ SOURCE_REGISTRY = {
         'base_url': 'https://www.scoresandodds.com/ncaab',
         'label': 'ScoresAndOdds CBB',
     },
+    # 2026-11-30: both of these already worked elsewhere and were simply
+    # never registered here. CBS runs for NBA and NHL off a slug map that
+    # has always carried 'college-basketball'; Doc's ran for MLB only,
+    # with its league hardcoded.
+    'cbs': {
+        'fade_flag': 'trust', 'ttl_hours': 12,
+        'base_url': 'https://www.cbssports.com/college-basketball/'
+                    'expert-picks/',
+        'label': 'CBS CBB',
+    },
+    'docsports': {
+        'fade_flag': 'trust', 'ttl_hours': 18,
+        'base_url': 'https://www.docsports.com/free-picks/'
+                    'ncaa-college-basketball/',
+        'label': "Doc's Sports CBB",
+    },
 }
 
 
@@ -640,6 +656,41 @@ def fetch_scoresandodds(slate: list, game_date: str, aliases: dict) -> tuple:
     return picks, status
 
 
+def fetch_cbs(slate: list, game_date: str, aliases: dict = None) -> tuple:
+    """CBS expert picks — https://www.cbssports.com/college-basketball/expert-picks/
+
+    == 2026-11-30 · CBS WAS WIRED FOR TWO SPORTS OUT OF SIX ═══════════
+    externals_cbs.fetch_cbs_generic has carried a LEAGUE_SLUG map for all
+    six sports since it shipped, and NBA (340 rows) and NHL (173) call it.
+    NCAAB, NCAAF and NFL never did, so a source that works was absent from
+    three sports for no reason other than nobody adding the four lines.
+    Andy: "they should be wired for all sports since they are available
+    for all sports" ([[feedback_a_writer_in_no_workflow]]).
+    """
+    from externals_cbs import fetch_cbs_generic
+    return fetch_cbs_generic(
+        sport='NCAAB', slate=slate, game_date=game_date,
+        find_game_id_fn=find_game_id, make_pick_fn=ExternalPick,
+    )
+
+
+def fetch_docsports(slate: list, game_date: str, aliases: dict = None) -> tuple:
+    """Doc's Sports free picks — /free-picks/ncaa-college-basketball/
+
+    == 2026-11-30 · DOC'S EXISTED FOR BASEBALL ONLY ═══════════════════
+    A working fetcher lived inside pull_externals_mlb.py with the league
+    hardcoded to /free-picks/baseball/. Doc's publishes all seven of our
+    sports off one URL space (NCAAB carries 40 articles today), so the
+    parser moved to externals_docsports with a slug map and every sport
+    now calls it.
+    """
+    from externals_docsports import fetch_docsports_generic
+    return fetch_docsports_generic(
+        sport='NCAAB', slate=slate, game_date=game_date,
+        find_game_id_fn=find_game_id, make_pick_fn=ExternalPick,
+    )
+
+
 FETCHERS = {
     'dimers': fetch_dimers,
     'covers': fetch_covers,
@@ -650,6 +701,8 @@ FETCHERS = {
     'pickdawgz': fetch_pickdawgz,
     'oddscrowd': fetch_oddscrowd,
     'scoresandodds': fetch_scoresandodds,
+    'cbs': fetch_cbs,
+    'docsports': fetch_docsports,
 }
 
 
@@ -816,8 +869,11 @@ def main():
         # once games exist and confirm these actually fire, rather than
         # discovering it in November. oddscrowd is excluded here for speed
         # (slowest source) and because the full evening pull covers it.
+        # 2026-11-30: cbs and docsports added. Both are single-landing-page
+        # HTML pulls, so they cost about as much as `covers` and belong in
+        # the fast pre-tip refresh rather than only the evening sweep.
         sources = ['action', 'covers', 'scoresandodds',
-                   'dimers', 'pickswise', 'pickdawgz']
+                   'dimers', 'pickswise', 'pickdawgz', 'cbs', 'docsports']
         triggered_by = 'cron:pretip_ncaab_refresh'
     else:
         # Wed 6pm ET — everything (or Thu 2pm TNF card lock)

@@ -113,6 +113,16 @@ SOURCE_REGISTRY = {
         'base_url': 'https://www.scoresandodds.com/ncaaf',
         'label': 'ScoresAndOdds CFB',
     },
+    'cbs': {
+        'fade_flag': 'trust', 'ttl_hours': 12,
+        'base_url': 'https://www.cbssports.com/college-football/expert-picks/',
+        'label': 'CBS CFB',
+    },
+    'docsports': {
+        'fade_flag': 'trust', 'ttl_hours': 18,
+        'base_url': 'https://www.docsports.com/free-picks/football/',
+        'label': "Doc's Sports CFB",
+    },
 }
 
 
@@ -753,6 +763,36 @@ def fetch_sbr(slate: list, game_date: str, aliases: dict) -> tuple:
     return picks, status
 
 
+
+def fetch_cbs(slate: list, game_date: str, aliases: dict = None) -> tuple:
+    """CBS expert picks for NCAAF. Shared parser, league slug only."""
+    # == 2026-11-30 . WIRED FOR ALL SPORTS =============================
+    # Andy: "they should be wired for all sports since they are
+    # available for all sports." Both of these already worked and were
+    # simply never registered here. externals_cbs has carried a slug map
+    # for all six sports since it shipped but only NBA and NHL called it
+    # -- measured today, the CBS NFL page serves 31 team links and NCAAB
+    # serves 0, so the sport with the most content was the one not
+    # wired. Doc's Sports ran for MLB only, league hardcoded, while it
+    # publishes all seven of our sports off one URL space
+    # ([[feedback_a_writer_in_no_workflow]]).
+    from externals_cbs import fetch_cbs_generic
+    return fetch_cbs_generic(
+        sport='NCAAF', slate=slate, game_date=game_date,
+        find_game_id_fn=find_game_id, make_pick_fn=ExternalPick,
+    )
+
+
+def fetch_docsports(slate: list, game_date: str,
+                    aliases: dict = None) -> tuple:
+    """Doc's Sports free picks for NCAAF."""
+    from externals_docsports import fetch_docsports_generic
+    return fetch_docsports_generic(
+        sport='NCAAF', slate=slate, game_date=game_date,
+        find_game_id_fn=find_game_id, make_pick_fn=ExternalPick,
+    )
+
+
 FETCHERS = {
     'dimers': fetch_dimers,
     'covers': fetch_covers,
@@ -764,6 +804,8 @@ FETCHERS = {
     'oddscrowd': fetch_oddscrowd,
     'scoresandodds': fetch_scoresandodds,
     'sbr': fetch_sbr,
+    'cbs': fetch_cbs,
+    'docsports': fetch_docsports,
 }
 
 
