@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse, os, re, sys, json
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from typing import Optional
 
 if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
@@ -236,7 +237,15 @@ def scrape_sport(sport: str, dry_run: bool = False) -> int:
         if raw:
             try:
                 dt_utc = datetime.fromisoformat(raw.replace('Z', '+00:00'))
-                et_date = (dt_utc - timedelta(hours=4)).date()
+                # 2026-12-01: this was a hardcoded -4 (EDT). From the first
+                # Sunday in November the US is on EST at -5, so every game
+                # kicking between 04:00 and 04:59 UTC was dated a day late
+                # -- the same -4h constant that once put 210 NBA prop rows
+                # on the wrong slate date
+                # ([[feedback_each_scraper_invented_its_own_season]]).
+                # ZoneInfo applies whichever offset was actually in force.
+                et_date = dt_utc.astimezone(
+                    ZoneInfo('America/New_York')).date()
                 return snap <= et_date <= win_end
             except (ValueError, TypeError):
                 pass
