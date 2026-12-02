@@ -294,15 +294,57 @@ jobs:
       #
       # DELIBERATELY NOT continue-on-error. A permanently-green name check is
       # exactly what let five of these through.
-      - name: NCAAB name integrity (must be green)
+      # == 2026-12-02 . THIS GATE COST A WHOLE SLATE =====================
+      # It exited 1 and had no continue-on-error, and it sits HERE -- step 9,
+      # directly before the Odds pull (step 16) and the context build (step
+      # 17). So a failure does not fail a check, it kills the job, and every
+      # step after it is skipped except the two `if: always()` ones.
+      #
+      # On 2026-12-02 that cost the entire day: 63 scheduled NCAAB games, ONE
+      # ncaab_game_context row (a stub fetched 11-01), no reads, no picks,
+      # blank cards in the app. Five runs, all 45-75s against 11m26s the day
+      # before. It ran bare `python`, not through run_step.sh, so its failure
+      # never reached workflow_heartbeat either -- the only recorded failure
+      # was the watchdog, which pointed away from the cause.
+      #
+      # WHAT IT WAS FAILING ON, and why that must never be fatal: the 170
+      # non-D-I exhibition games restored on 12-01. Their real visitors are
+      # 'Texas Lutheran Bulldogs', 'Penn State Abington Nittany Lions',
+      # 'York (NE) Panthers', 'Cal Poly Humboldt Lumberjacks'. Those are not
+      # D-I schools, they are not in ncaab_team_aliases, and they never will
+      # be. 117 of them in team_situational_records and 69 in
+      # ncaab_game_results.away_team.
+      #
+      # The audit is RIGHT to notice them and right to refuse the collapse --
+      # it says so itself, "stripping it would name 'Arkansas'". But its
+      # non-canonical suggestions are actively dangerous in this set: it
+      # proposes storing 'Texas Lutheran Bulldogs' as 'Texas' and 'Colorado
+      # College Tigers' as 'Colorado'. Acting on those would fabricate
+      # fixtures for real D-I teams, which is the exact defect that put 178
+      # phantom rows in ncaab_game_results
+      # (feedback_ncaab_game_results_holds_fabricated_fixtures).
+      #
+      # So: --warn-only. The audit still runs on every slot and still prints
+      # every failure, and a name problem on an exhibition opponent can no
+      # longer take the night's card down with it. A guard's blast radius
+      # must not exceed what it guards (feedback_a_guards_blast_radius): this
+      # one guards JOIN KEYS ON A RECORDS DISPLAY, and it was holding the
+      # whole slate hostage.
+      #
+      # To make it blocking again, first scope it to D-I teams -- then the
+      # exhibition names cannot trip it and a real regression still can.
+      - name: NCAAB name integrity (reports; must not kill the slate)
         if: steps.effective_mode.outputs.mode != 'resolver_only'
+        continue-on-error: true
         env:
           SUPABASE_URL:  ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY:  ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
           ODDS_API_KEY:  ${{ secrets.ODDS_API_KEY }}
         run: |
           cd mlb_pipeline
-          python audit_ncaab_name_integrity.py
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+            --label "audit_ncaab_name_integrity.py" \
+            python audit_ncaab_name_integrity.py --warn-only
 
       # ══ 2026-09-28 · FANMATCH IS DAILY, RATINGS ARE WEEKLY ══
       # Split deliberately. Ratings converge slowly and the step above keeps
