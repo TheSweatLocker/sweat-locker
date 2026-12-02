@@ -1798,10 +1798,21 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
-          curl -s -X POST "$SUPABASE_URL/rest/v1/rpc/refresh_home_road_tendencies" \
+          # 2026-12-01: was a bare `curl -s` with the response discarded.
+          # A 400 and a 204 looked identical from here, which is how the
+          # refresh helper missing NCAAB and NHL entirely went unheard
+          # for 24 days (20261107a was never applied). Pinned by
+          # test_tendencies_refresh_covers_every_sport.py.
+          code=$(curl -s -o /tmp/rpc_tend.json -w '%{http_code}' -X POST \
+            "$SUPABASE_URL/rest/v1/rpc/refresh_home_road_tendencies" \
             -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY" \
             -H "Content-Type: application/json" \
-            -d '{"p_sport": "NFL"}'
+            -d '{"p_sport": "NFL"}')
+          if [ "$code" != "200" ] && [ "$code" != "204" ]; then
+            echo "::error::refresh_home_road_tendencies(NFL) failed ($code): $(cat /tmp/rpc_tend.json)"
+            exit 1
+          fi
+          echo "refresh_home_road_tendencies(NFL) ok ($code)"
 
       # 2026-09-01: refresh cross-sport rollup matviews after NFL resolver
       # updates nfl_game_results. All three matviews are universal (union

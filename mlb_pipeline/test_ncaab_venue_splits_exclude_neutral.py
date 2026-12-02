@@ -59,17 +59,30 @@ def fail(name: str, why: str) -> None:
     FAILS.append(f'{name}: {why}')
 
 
-def _newest(pattern: str) -> tuple:
-    """(filename, text) of the newest migration matching pattern."""
+def _newest(pattern: str, must_contain: str = '') -> tuple:
+    """(filename, text) of the newest migration matching pattern.
+
+    `must_contain` makes the choice CONTENT-based rather than filename-based,
+    and it is required for correctness, not convenience. On 2026-12-01
+    20261201b_nhl_tendencies_and_refresh_helper.sql was added: its NAME
+    matches `tendencies`, so it became "newest", but it deliberately does NOT
+    recreate the NCAAB view -- re-pasting the older copy would have reverted
+    the venue fix. Filename matching therefore pointed this test at a file
+    that was never going to contain what it was looking for, and the suite
+    failed for a reason that was not a regression. The migration that LAST
+    defines an object is the one that wins at apply time, so that is the one
+    to assert against.
+    """
     if not os.path.isdir(_MIG):
         return '', ''
     hits = sorted(f for f in os.listdir(_MIG)
                   if f.endswith('.sql') and re.search(pattern, f))
-    if not hits:
-        return '', ''
-    name = hits[-1]
-    return name, io.open(os.path.join(_MIG, name),
-                         encoding='utf-8', errors='replace').read()
+    for name in reversed(hits):
+        text = io.open(os.path.join(_MIG, name),
+                       encoding='utf-8', errors='replace').read()
+        if not must_contain or must_contain in _strip_comments(text):
+            return name, text
+    return '', ''
 
 
 def _strip_comments(sql: str) -> str:
@@ -146,7 +159,8 @@ def test_venue_rule() -> None:
 # 2 + 3. THE SITUATIONAL MATVIEW
 # ════════════════════════════════════════════════════════════════════
 def test_situational_migration() -> None:
-    name, sql = _newest(r'situational|venue_splits')
+    name, sql = _newest(r'situational|venue_splits',
+                        'CREATE MATERIALIZED VIEW public.team_situational_records_full')
     if not sql:
         fail('situational migration', 'no migration found to check')
         return
@@ -185,11 +199,44 @@ def test_situational_migration() -> None:
                    f'NCAAB legs consult neutral_site -- one side of every '
                    f'game would still be mis-tagged')
 
-    # All six sports survived the FULL CREATE.
-    for sport in ('MLB', 'NCAAF', 'NFL', 'NHL', 'NBA', 'NCAAB'):
-        if f"'{sport}'" not in body:
-            fail(name, f'{sport} is absent -- this definition is a FULL '
-                       f'CREATE and has silently dropped sports twice')
+    # All six sports survived the FULL CREATE -- and BOTH legs of each.
+    #
+    # 2026-12-01: this was `if f"'{sport}'" not in body`, a presence check,
+    # and mutation-testing escaped it: changing only the HOME leg's literal
+    # from 'NHL' to 'XXX' left the away leg's 'NHL' in place, so the check
+    # passed while that sport's home record silently vanished. Half a sport
+    # is not caught by asking whether the sport is mentioned.
+    #
+    # The invariant is the LEG COUNT, measured on the all_games CTE alone so
+    # the COMMENT prose and the `sr.sport = 'NBA'` join literals cannot pad
+    # it: every sport reads its results table exactly twice, once per side.
+    cte_start = body.find('WITH all_games AS (')
+    cte_end = body.find('seq_spread AS (')
+    cte = body[cte_start:cte_end] if (cte_start >= 0 and cte_end > cte_start) \
+        else body
+    expected = {'MLB', 'NCAAF', 'NFL', 'NHL', 'NBA', 'NCAAB'}
+    for sport in sorted(expected):
+        legs = len(re.findall(r'FROM\s+public\.%s_game_results'
+                              % sport.lower(), cte))
+        if legs != 2:
+            fail(name, f'{sport} has {legs} UNION leg(s) in all_games, '
+                       f'expected exactly 2 (home + away). This definition '
+                       f'is a FULL CREATE and has silently dropped sports '
+                       f'twice; one leg missing drops that sport\'s home or '
+                       f'road record while leaving the sport mentioned.')
+
+    # And the LABELS must be exactly those six, with no strays. The leg count
+    # above still escaped a mutant that renamed a leg's label from 'NHL' to
+    # 'XXX' while leaving the table read in place: the sport kept its two
+    # legs, so the count passed, but half its rows would land under a sport
+    # the app never queries. Set equality catches the typo and the stray.
+    labels = set(re.findall(r"'([A-Z][A-Z0-9]{1,7})'", cte))
+    if labels != expected:
+        fail(name, f'sport labels in all_games are {sorted(labels)}, '
+                   f'expected {sorted(expected)}. '
+                   f'missing={sorted(expected - labels)} '
+                   f'unexpected={sorted(labels - expected)} -- a mislabeled '
+                   f'leg routes real games to a sport nothing reads.')
 
     # NCAAF must keep its own guard; it is the precedent this copies.
     if 'COALESCE(neutral_site, FALSE) = FALSE' not in body:
@@ -200,15 +247,30 @@ def test_situational_migration() -> None:
 # 4. THE TENDENCIES MATVIEW
 # ════════════════════════════════════════════════════════════════════
 def test_tendencies_migration() -> None:
-    name, sql = _newest(r'tendencies|venue_splits')
+    name, sql = _newest(r'tendencies|venue_splits',
+                        'CREATE MATERIALIZED VIEW public.ncaab_team_home_road_tendencies')
     if not sql or 'ncaab_team_home_road_tendencies' not in sql:
         fail('tendencies migration', 'no definition found to check')
         return
     body = _strip_comments(sql)
-    i = body.find('CREATE MATERIALIZED VIEW public.ncaab_team_home_road_'
-                  'tendencies')
+    # The EXACT object name, terminated by ` AS`. 2026-12-01: a prefix match
+    # here escaped a mutant that renamed the view to
+    # `..._home_road_tendencies_v2` -- which still contains the prefix, so
+    # the check passed while GameDetailV2 would read a view that no longer
+    # exists under the name it queries. The name IS the contract with the
+    # app, so it is asserted whole.
+    CREATE = ('CREATE MATERIALIZED VIEW '
+              'public.ncaab_team_home_road_tendencies AS')
+    i = body.find(CREATE)
     if i == -1:
-        fail(name, 'no CREATE for ncaab_team_home_road_tendencies')
+        near = body.find('CREATE MATERIALIZED VIEW '
+                         'public.ncaab_team_home_road_tendencies')
+        if near >= 0:
+            fail(name, 'the tendencies view is created under a DIFFERENT '
+                       'name than GameDetailV2 queries: '
+                       + body[near:near + 90].split('\n')[0].strip())
+        else:
+            fail(name, 'no CREATE for ncaab_team_home_road_tendencies')
         return
     view = body[i:]
     j = view.find('GROUP BY team, season;')
@@ -255,8 +317,10 @@ def main() -> int:
             fn()
         except Exception as e:                                 # noqa: BLE001
             fail(fn.__name__, f'raised {e!r}')
-    sit, _ = _newest(r'situational|venue_splits')
-    ten, _ = _newest(r'tendencies|venue_splits')
+    sit, _ = _newest(r'situational|venue_splits',
+                        'CREATE MATERIALIZED VIEW public.team_situational_records_full')
+    ten, _ = _newest(r'tendencies|venue_splits',
+                        'CREATE MATERIALIZED VIEW public.ncaab_team_home_road_tendencies')
     print(f'  situational definition checked: {sit or "NONE FOUND"}')
     print(f'  tendencies  definition checked: {ten or "NONE FOUND"}')
     if FAILS:

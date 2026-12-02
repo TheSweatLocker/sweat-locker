@@ -91,6 +91,15 @@ SUITES = [
     # moment a third venue exists. Reads the migration files; no network.
     ('NCAAB venue splits exclude neutral',
      [sys.executable, 'test_ncaab_venue_splits_exclude_neutral.py']),
+    # 2026-12-01: the refresh helper the venue fix depends on knew only
+    # NFL/NCAAF/NBA. refresh_home_road_tendencies('NCAAB') and ('NHL') both
+    # raised P0001, and nhl_team_home_road_tendencies did not exist at all --
+    # 20261107a was never applied, 24 days after it was written, while two
+    # pipelines called it every day with the HTTP status discarded. Pins that
+    # every sport a workflow passes is a sport the function covers, and that
+    # every call site fails on a non-2xx. Reads the files; no network.
+    ('Tendencies refresh covers every called sport',
+     [sys.executable, 'test_tendencies_refresh_covers_every_sport.py']),
     # Wager identity in public_receipts and the write screen both scheduled
     # inserters share. Pins the 2026-11-24 potd/total pair as ONE bet, the
     # 2026-10-03 two-games-one-label pair as TWO, and that a VOID row no
