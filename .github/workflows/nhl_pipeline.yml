@@ -793,7 +793,21 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
-          curl -s -X POST "$SUPABASE_URL/rest/v1/rpc/refresh_home_road_tendencies"             -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY"             -H "Content-Type: application/json"             -d '{"p_sport": "NHL"}'
+          # 2026-12-01: was a bare `curl -s` with the response thrown away.
+          # Same class as the 09-22 situational-refresh fix -- a 400 and a
+          # 204 look identical from here, and that one went unheard for six
+          # days. Found while fixing the NCAAB copy of this step; both were
+          # written the same day from the same template.
+          code=$(curl -s -o /tmp/rpc_tend.json -w '%{http_code}' -X POST \
+            "$SUPABASE_URL/rest/v1/rpc/refresh_home_road_tendencies" \
+            -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"p_sport": "NHL"}')
+          if [ "$code" != "200" ] && [ "$code" != "204" ]; then
+            echo "::error::refresh_home_road_tendencies(NHL) failed ($code): $(cat /tmp/rpc_tend.json)"
+            exit 1
+          fi
+          echo "refresh_home_road_tendencies(NHL) ok ($code)"
 
       - name: Bridge NHL prop game ids to context
         continue-on-error: true

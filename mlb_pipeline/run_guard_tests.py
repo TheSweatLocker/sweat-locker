@@ -79,6 +79,18 @@ SUITES = [
     # side. Stubs sb_get; writes nothing and makes no network call.
     ('NCAAB engine drives the card',
      [sys.executable, 'test_ncaab_engine_drives_the_card.py']),
+    # The two NCAAB venue surfaces must not count a game played on a floor
+    # neither team owns. 266 of 1,692 stored 2026-27 fixtures are
+    # neutral-site and 225 of 365 teams carried a wrong home/road record
+    # (Creighton read road 3-1 having played no true road game). NCAAF had
+    # the guard; the NCAAB leg was a bare WHERE home_score IS NOT NULL.
+    # Pins the venue rule (unordered pair, so a flipped-orientation neutral
+    # is still caught), the three-state is_home on BOTH legs, all six
+    # sports surviving a FULL CREATE, and that as_fav/as_dog does NOT route
+    # through venue -- that routing silently shrinks the fav/dog record the
+    # moment a third venue exists. Reads the migration files; no network.
+    ('NCAAB venue splits exclude neutral',
+     [sys.executable, 'test_ncaab_venue_splits_exclude_neutral.py']),
     # Wager identity in public_receipts and the write screen both scheduled
     # inserters share. Pins the 2026-11-24 potd/total pair as ONE bet, the
     # 2026-10-03 two-games-one-label pair as TWO, and that a VOID row no

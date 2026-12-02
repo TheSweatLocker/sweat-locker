@@ -494,6 +494,36 @@ jobs:
           cd mlb_pipeline
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "enrich_ncaab_venue.py" python enrich_ncaab_venue.py --days 3 --days-back 2
 
+      # ══ 2026-12-01 · CARRY THE VENUE INTO THE RESULTS TABLE ════════════
+      # Andy: "fix the pipeline readers too not just the board."
+      #
+      # enrich_ncaab_venue.py (above) stamps ncaab_game_context. The two
+      # surfaces that show a HOME/ROAD RECORD read ncaab_game_results, and
+      # those two tables share no id -- game_id overlap is 0 of 1,692 -- so
+      # the flag could never reach them. 266 of 1,692 stored 2026-27
+      # fixtures are neutral-site, and 225 of 365 teams had a wrong
+      # home/road O/U and ATS record because of it (Creighton read road
+      # 3-1 having played no true road game).
+      #
+      # ORDERING IS THE POINT, twice over:
+      #   * AFTER enrich_ncaab_venue, because it reads what that step
+      #     stamps. Run before it and the newest games resolve to UNKNOWN.
+      #   * BEFORE the situational + tendencies matview refreshes further
+      #     down, because those matviews read this column. Refreshing first
+      #     serves yesterday's venue split for another full day.
+      #
+      # Safe to re-run: only rows whose value changes are written.
+      - name: Carry neutral-site into ncaab_game_results
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only' || steps.effective_mode.outputs.mode == 'resolver_only'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          python enrich_ncaab_result_venue.py --self-test
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "enrich_ncaab_result_venue.py" python enrich_ncaab_result_venue.py --apply
+
       # ══ 2026-11-29 · SHADOW THE SPREAD SIGNAL — PUBLISHES NOTHING ═══════
       # Fading our own corrected projection measured 59.3% / +13.25% ROI at
       # |edge| >= 4 on n=177, with the negative correlation a fade requires
@@ -1344,13 +1374,30 @@ jobs:
       # the view nor this call existed, so the Trends & Tendencies panel
       # could not render on a NCAAB card at all (Andy, on Purdue: "no
       # sitaional records"). Offseason no-op.
+      # 2026-12-01: was `curl -s ... -d '...'` with the response thrown
+      # away, which is exactly the defect the situational-refresh step
+      # above records fixing on 09-22 -- "a 400 and a 204 looked identical
+      # from here", and that one went unheard for six days. This view now
+      # carries the neutral-site venue split, so a silent refresh failure
+      # means the card serves a home/road record that is known-wrong for
+      # 225 of 365 teams. Still continue-on-error: a stale panel must not
+      # fail the slate, but it must be LOUD in the log.
       - name: Refresh NCAAB home/road tendencies view
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
-          curl -s -X POST "$SUPABASE_URL/rest/v1/rpc/refresh_home_road_tendencies"             -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY"             -H "Content-Type: application/json"             -d '{"p_sport": "NCAAB"}'
+          code=$(curl -s -o /tmp/rpc_tend.json -w '%{http_code}' -X POST \
+            "$SUPABASE_URL/rest/v1/rpc/refresh_home_road_tendencies" \
+            -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"p_sport": "NCAAB"}')
+          if [ "$code" != "200" ] && [ "$code" != "204" ]; then
+            echo "::error::refresh_home_road_tendencies(NCAAB) failed ($code): $(cat /tmp/rpc_tend.json)"
+            exit 1
+          fi
+          echo "refresh_home_road_tendencies(NCAAB) ok ($code)"
 
       - name: Price NCAAB jerry_reads
         if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
