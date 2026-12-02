@@ -100,6 +100,16 @@ SUITES = [
     # every call site fails on a non-2xx. Reads the files; no network.
     ('Tendencies refresh covers every called sport',
      [sys.executable, 'test_tendencies_refresh_covers_every_sport.py']),
+    # 2026-12-02: the OC-dissent flip's MC brake read key names present on 0
+    # of 2,154 context rows, so it had never fired -- 0 rows carry
+    # _oc_flip_blocked against 100 carrying _oc_flipped -- and it moved
+    # Michigan ML (sim 99.4%) onto Mississippi Valley St. +3300, which lost.
+    # Pins the live key spellings with one-sided blobs (a two-sided blob lets
+    # the complement mask a re-break), the refusal to flip into an unposted
+    # moneyline, the +150 ceiling as a WITHDRAWAL at any tier, and the
+    # cold-league constants. 8 of 8 mutants caught. No network.
+    ('OC flip keys + ml price ceiling + cold league',
+     [sys.executable, 'test_oc_flip_and_price_ceiling.py']),
     # Wager identity in public_receipts and the write screen both scheduled
     # inserters share. Pins the 2026-11-24 potd/total pair as ONE bet, the
     # 2026-10-03 two-games-one-label pair as TWO, and that a VOID row no

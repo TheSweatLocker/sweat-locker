@@ -108,6 +108,102 @@ H_READ = {'apikey': KEY, 'Authorization': f'Bearer {KEY}'}
 H_WRITE = {**H_READ, 'Content-Type': 'application/json',
            'Prefer': 'resolution=merge-duplicates,return=minimal'}
 
+# == 2026-12-02 . THE COLD-LEAGUE GATE =================================
+# Our NCAAB number is 13 points wrong in the opening week of every season
+# and fine thereafter. Measured on 1,199 graded games holding a stored
+# projection (bias = projected_spread - actual home margin):
+#
+#     league median games played    bias       n       t
+#          1                      -13.452     174   -12.64
+#          2                       -1.189     123    -1.11
+#          3                       +0.062     180    +0.07
+#          4-5                     -1.651     368    -2.36
+#          6+                      +0.389     353    +0.61
+#
+# On big mismatches it is far worse: at median 1 the bias is -19.4 (n=90),
+# against +1.5 (n=179) once the league has three games behind it. The sign
+# says we UNDER-rate the favourite -- early adj_em compresses the gap,
+# because the opponent adjustment has no information to work with yet.
+#
+# IT IS NOT THE TWO TEAMS' OWN INEXPERIENCE, which was the obvious reading
+# and the wrong one. Week-1 games where both teams had 0-2 games run
+# -11.14 (n=209); games LATER in the season where a team still has 0-2 run
+# -1.66 (n=163). Same team-level ignorance, nine points apart. What differs
+# is the league: a two-game team in December is rated against opponents who
+# have played eight.
+#
+# KEYED ON LEAGUE STATE, NOT THE CALENDAR. A date range would have to be
+# re-entered every November and would be wrong the first time a season
+# opened early. The median games played across the league reproduces the
+# same window unaided in all three stored seasons -- it fires on 2024-11-04
+# to 11-12, 2025-11-04 to 11-11 and 2026-11-01 to 11-06, and on nothing
+# else. Today reads 7.
+#
+# COUNTED FROM PLAYED RESULTS, NOT FROM THE CONTEXT RECORDS. The first
+# version of this read home_record/away_record off the slate, which reads 0
+# for a future-dated stub row -- it would have gated the whole of
+# 2026-12-02, 12-12, 01-02 and 02-15. Counting rows that already have a
+# final cannot be faked that way. Per SEASON, because a counter that spans
+# seasons reads 67 on opening night
+# (feedback_a_rolling_window_outlives_the_season).
+_LEAGUE_MATURITY_CACHE = {}
+LEAGUE_MATURITY_MIN = 2
+
+
+def _season_start(d):
+    """Sept 1 of the season containing d (month >= 9 -> that year)."""
+    return date(d.year if d.month >= 9 else d.year - 1, 9, 1)
+
+
+def league_maturity(game_date):
+    """Median games already played per team, league-wide, before game_date.
+
+    None when it cannot be computed, and every caller treats None as
+    "do not gate" -- a maturity reader that fails closed would blank a
+    whole slate on one bad request.
+    """
+    key = game_date.isoformat()
+    if key in _LEAGUE_MATURITY_CACHE:
+        return _LEAGUE_MATURITY_CACHE[key]
+    val = None
+    try:
+        import statistics
+        from collections import Counter
+        start = _season_start(game_date).isoformat()
+        cnt = Counter()
+        offset, got = 0, 0
+        while True:
+            r = requests.get(
+                f'{SB}/rest/v1/ncaab_game_results'
+                f'?select=home_team,away_team'
+                f'&game_date=gte.{start}&game_date=lt.{key}'
+                f'&home_score=not.is.null&away_score=not.is.null'
+                f'&order=game_id',
+                headers={**H_READ, 'Range': f'{offset}-{offset + 999}'},
+                timeout=30)
+            if r.status_code not in (200, 206):
+                raise RuntimeError(f'{r.status_code} {r.text[:120]}')
+            batch = r.json() or []
+            for row in batch:
+                cnt[row.get('home_team')] += 1
+                cnt[row.get('away_team')] += 1
+            got += len(batch)
+            if len(batch) < 1000:
+                break
+            offset += 1000
+            if offset > 40000:
+                break
+        val = float(statistics.median(cnt.values())) if cnt else 0.0
+        print(f'  league maturity for {key}: median {val:.1f} games played '
+              f'per team ({got} games, {len(cnt)} teams, season from {start})')
+    except Exception as _e:                                      # noqa: BLE001
+        print(f'  WARNING league maturity unavailable for {key}: '
+              f'{type(_e).__name__}: {_e} - cold-league gate will not fire')
+        val = None
+    _LEAGUE_MATURITY_CACHE[key] = val
+    return val
+
+
 # ══ 2026-11-30 · AGREEMENT NO LONGER PROMOTES ═══════════════════════
 # Andy authorised removing the promotion after two independent
 # measurements said the same thing.
@@ -1012,6 +1108,45 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
                       f'{str(_pp.get("label"))[:34]!r} — {_why}')
         except ImportError:
             pass          # gate absent — publish as before rather than block
+
+        # == 2026-12-02 . A RATING NOBODY HAS ENOUGH GAMES TO FORM =======
+        # See league_maturity() for the measurement. Side markets only.
+        try:
+            _mat = league_maturity(game_date)
+            _pp0 = result.get('primary_play') or {}
+            _ptype = str(_pp0.get('type') or '').lower()
+            if (_mat is not None and _mat < LEAGUE_MATURITY_MIN
+                    and _ptype in ('ml', 'rl', 'spread')):
+                _pp = dict(_pp0)
+                _pp['_ratings_unformed'] = {
+                    'league_median_games_played': _mat,
+                    'threshold': LEAGUE_MATURITY_MIN,
+                    'measured_bias': -13.405,
+                    'measured_n': 175,
+                    'reason': (
+                        f'Ratings unformed: the league has played a median '
+                        f'of {_mat:.0f} games, under the {LEAGUE_MATURITY_MIN} '
+                        f'this projection needs. Our number runs 13.4 points '
+                        f'light on the favourite in this window (n=175, '
+                        f't=-12.7) and 19.4 points light on mismatches of '
+                        f'20+ adj_em (n=90), so a side derived from it is '
+                        f'not publishable.'),
+                }
+                # COVERAGE, an EXISTING non-publishable tier -- not a new
+                # word. The last time this file's neighbours invented one it
+                # slipped the EV gate's whitelist
+                # (feedback_a_display_label_became_a_gating_tier).
+                _pp['tier'] = 'COVERAGE'
+                result['primary_play'] = _pp
+                result['sweat_tier'] = 'COVERAGE'
+                print(f'  COLD LEAGUE {g.get("away_team")} @ '
+                      f'{g.get("home_team")}: '
+                      f'{str(_pp.get("label"))[:34]!r} withdrawn - '
+                      f'league median {_mat:.0f} games')
+        except Exception as _e:                                  # noqa: BLE001
+            print(f'  WARNING cold-league gate skipped: '
+                  f'{type(_e).__name__}: {_e}')
+
 
         # ══ 2026-11-13 · CALIBRATED CONVICTION, WRITTEN ALONGSIDE ════════
         # ANDY: "rebuild conviction model." ncaab_conviction holds the

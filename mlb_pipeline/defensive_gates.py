@@ -136,6 +136,75 @@ def _carry_ensemble_audit(new_pp: dict, old_pp) -> dict:
     return new_pp
 
 
+def _mc_prob_for_side(mc, ptype, side):
+    """P(this side wins) from an mc_probabilities blob, in any sport spelling.
+
+    Four writers spell these keys four ways and the `_win` forms exist only
+    in MLB, so a reader naming one spelling is a reader that is dead on four
+    sports. Measured 2026-12-02 across 2,154 rows holding an
+    mc_probabilities object:
+
+        mc_p_home        2154 / 2154      mc_p_home_win       0 / 2154
+        mc_p_away        1659 / 2154      mc_home_win_prob    0 / 2154
+        mc_p_over_line   1207 / 2154      mc_p_away_win       0 / 2154
+        mc_p_over         430 / 2154      mc_away_win_prob    0 / 2154
+        (NHL only)                        mc_p_under          0 / 2154
+
+    A two-outcome market is fully described by one side, so the complement
+    is derived when the explicit key is absent -- NHL stores only
+    mc_p_home, and an away pick there is otherwise unreadable.
+
+    Modelled on the reader apply_mc_dissent_gate grew on 2026-09-27 for this
+    exact reason. Returns None for 'rl': the cover probabilities are spelled
+    differently again (mc_p_home_covers) and no caller guards rl today, so
+    inventing a reading here would widen a gate past what it was measured on.
+    """
+    if not isinstance(mc, dict):
+        return None
+
+    def _f(*names):
+        for nm in names:
+            v = mc.get(nm)
+            if v is None:
+                continue
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    ptype = str(ptype or '').lower()
+    side = str(side or '').upper()
+    if ptype == 'ml':
+        if side == 'HOME':
+            v = _f('mc_p_home_win', 'mc_p_home')
+            if v is None:
+                a = _f('mc_p_away_win', 'mc_p_away')
+                v = None if a is None else 1.0 - a
+            return v
+        if side == 'AWAY':
+            v = _f('mc_p_away_win', 'mc_p_away')
+            if v is None:
+                h = _f('mc_p_home_win', 'mc_p_home')
+                v = None if h is None else 1.0 - h
+            return v
+        return None
+    if ptype == 'total':
+        o = _f('mc_p_over', 'mc_p_over_line')
+        if side == 'OVER':
+            if o is not None:
+                return o
+            u = _f('mc_p_under')
+            return None if u is None else 1.0 - u
+        if side == 'UNDER':
+            u = _f('mc_p_under')
+            if u is not None:
+                return u
+            return None if o is None else 1.0 - o
+        return None
+    return None
+
+
 def apply_mc_dissent_gate(pp: dict | None, ctx: dict) -> dict | None:
     """Demote ML PRIME/STRONG picks when Monte Carlo disagrees.
 
@@ -242,7 +311,17 @@ def apply_mc_dissent_gate(pp: dict | None, ctx: dict) -> dict | None:
         # Hard block: MC has our side losing by 10pp+ implied → don't ship
         if pick_prob_f < 0.40:
             new_tier = 'COVERAGE'
-            reason = f'MC hard dissent: sim has our side at {pick_prob_f*100:.1f}% (<40% blocks publish)'
+            # 2026-12-02: this said '(<40% blocks publish)'. It does
+            # not -- the demotion was removed on 2026-10-28, a few
+            # paragraphs below, because the picks it flagged WON
+            # (61.5% n=26 against a 52.6% n=840 control). The string
+            # outlived the behaviour and is read by audit tooling and by
+            # prose, so it advertised a brake that is not there: it is
+            # why the 12-01 MVSU post-mortem first concluded a publish
+            # block had failed, when no such block exists.
+            reason = (f'MC hard dissent: sim has our side at '
+                      f'{pick_prob_f*100:.1f}% -- recorded only; the '
+                      f'<40% demotion was removed 2026-10-28')
         elif pp['tier'] == 'PRIME' and pick_prob_f < 0.55:
             new_tier = 'LEAN'
             reason = f'MC dissent: sim has our side at {pick_prob_f*100:.1f}% (<55% PRIME threshold)'
@@ -445,6 +524,73 @@ def _read_ml_price(pp: dict, ctx: dict) -> int | None:
         try: return int(p)
         except (TypeError, ValueError): continue
     return None
+
+
+# == 2026-12-02 . THE LONG-DOG CEILING IS A WITHDRAWAL, NOT A DEMOTION ==
+# Measured on every graded moneyline receipt carrying a price (n=1,818,
+# all sports, all surfaces), ROI at the posted price:
+#
+#     band             record      hit      ROI       n
+#     <= -400           29-3     90.6%    -0.72%     32
+#     -400 .. -250      88-30    74.6%    +0.79%    118
+#     -250 .. -150     438-242   64.4%    -0.82%    680
+#     -150 .. 0        425-327   56.5%    +1.28%    752
+#     0 .. +150         92-105   46.7%    +0.22%    197
+#     +150 and longer    9-30    23.1%   -38.49%     39   <-- withdrawn
+#       of which +200+   0-19     0.0%  -100.00%     19
+#       of which +250+   0-11     0.0%  -100.00%     11
+#
+# Everything from -400 to +150 sits inside a point of break-even; past +150
+# it falls off a cliff and never recovers. n=39 clears the n>=30 gate, and
+# the sub-bands are monotone, so this is a measurement and not one bad cell.
+# +150 is also exactly where the standing prop band stops (-300..+150),
+# arrived at here independently.
+#
+# WHY NOT A DEMOTION. apply_juice_trap_gate above already names "long-dog
+# ML at +250+" as the mirror trap, and it could not help: it returns early
+# unless the tier is PRIME or STRONG, and it steps down exactly one tier.
+# The 12-01 pick that caused this was already COVERAGE, so the early return
+# fired first and the one-step demote had nowhere to go
+# (feedback_a_tier_cap_is_not_a_gate). This gate therefore runs at ANY tier
+# and withdraws.
+#
+# The low end is deliberately NOT touched. -400 and below is 29-3 at
+# -0.72%, which is break-even and not a trap; the documented heavy-fav
+# -200+ trap is about RUN-LINE covers, a different market.
+ML_DOG_PRICE_CEILING = 150
+
+
+def apply_ml_dog_price_ceiling_gate(pp: dict | None, ctx: dict,
+                                    sport: str = 'MLB') -> dict | None:
+    """Withdraw a moneyline priced longer than +150. Any tier.
+
+    No-op when pp is absent, not an ML, or no price resolves -- an absent
+    price is posted_market_gate's job, and guessing one here would gate
+    games on a number nobody quoted.
+    """
+    try:
+        if not (pp and isinstance(pp, dict)):
+            return pp
+        if str(pp.get('type', '')).lower() != 'ml':
+            return pp
+        o = _read_ml_price(pp, ctx)
+        if o is None or o <= ML_DOG_PRICE_CEILING:
+            return pp
+        pp['_price_ceiling'] = {
+            'side_price': o,
+            'ceiling': ML_DOG_PRICE_CEILING,
+            'orig_tier': pp.get('tier'),
+            'sport': sport,
+            'basis': ('graded ml receipts at +150 and longer: 9-30, 23.1%, '
+                      'ROI -38.49%, n=39; +200 and longer 0-19'),
+            'reason': (f'Moneyline withdrawn: side price +{o} is longer than '
+                       f'the measured +{ML_DOG_PRICE_CEILING} ceiling, where '
+                       f'graded picks run 9-30 for -38.49% ROI (n=39).'),
+        }
+        pp['tier'] = 'COVERAGE'
+    except Exception:
+        pass
+    return pp
 
 
 def apply_juice_trap_gate(pp: dict | None, ctx: dict, sport: str = 'MLB') -> dict | None:
@@ -656,6 +802,33 @@ def apply_oc_flip_gate(pp: dict | None, ctx: dict) -> dict | None:
         if oc_money < money_threshold:
             return pp
 
+        # == 2026-12-02 . NEVER FLIP INTO A MARKET THE BOOKS DO NOT POST ==
+        # The MVSU flip consumed `oddscrowd_snapshot.ml.money = 77` on a
+        # game whose close_home_ml AND close_away_ml are both NULL -- a
+        # money split describing a market that does not exist. 12 of the
+        # 100 flips on file sit on an unpriced market.
+        #
+        # REFUSED, not demoted: a demotion still publishes a side, and there
+        # is no price for that side to be published at. The row already
+        # carried `_unactionable: UNQUOTED` from posted_market_gate, which
+        # demoted it to COVERAGE and did NOT stop the receipt -- so a second
+        # demotion would have changed nothing
+        # (feedback_a_tier_cap_is_not_a_gate).
+        if mkt == 'ml':
+            _px = [ctx.get(k) for k in
+                   ('close_home_ml', 'close_away_ml', 'home_ml_close',
+                    'away_ml_close', 'home_ml_odds', 'away_ml_odds')]
+            if not any(v is not None for v in _px):
+                pp['_oc_flip_blocked'] = {
+                    'reason': ('OC-flip refused: no posted moneyline on this '
+                               'game, so the money split it would act on '
+                               'describes a market the books do not carry.'),
+                    'oc_money_pct': oc_money,
+                    'oc_pick': oc_pick,
+                    'mc_prob_orig_side': None,
+                }
+                return pp
+
         # 2026-08-26 MC-DISSENT BLOCK. 8/25 audit finding: OC-flip fell
         # 1-5 that night (running 9-7 vs the 8-2 head start). The one
         # obvious loss was Over 8.5 COL/WSH — OC 90% money OVER triggered
@@ -664,39 +837,41 @@ def apply_oc_flip_gate(pp: dict | None, ctx: dict) -> dict | None:
         # side we're about to flip AWAY from, respect the sim and skip the
         # flip. Thresholds set conservatively so this only blocks the
         # loudest MC dissents.
+        # == 2026-12-02 . THIS BLOCK READ KEYS THAT DO NOT EXIST ========
+        # `mc.get('mc_p_home_win') or mc.get('mc_home_win_prob')` was always
+        # None, so mc_prob_orig was always None and the block never fired.
+        # The proof is in the data, not in a reading of the code: ZERO rows
+        # carry `_oc_flip_blocked`, in any sport, ever, against 100 rows
+        # carrying `_oc_flipped`. See _mc_prob_for_side for the key census.
+        # A guard nobody has seen fail is not a guard
+        # (feedback_a_gate_reading_an_unselected_column_always_passes,
+        #  feedback_absent_key_makes_a_gate_dead).
+        #
+        # WHAT IT COST WHILE DEAD. 2026-12-01, Michigan -40.5 at home
+        # against an 0-6 Mississippi Valley St.: the ensemble had Michigan
+        # ML, the sim had Michigan at 99.4%, OddsCrowd reported 77% "money"
+        # on the away side of a moneyline the books do not post, and the
+        # flip went through. It shipped as `Mississippi Valley St. ML` at
+        # +3300 and lost (receipt 5539553). The honest Michigan write-up was
+        # then nulled by jerry_pick_scrub, which was doing its job -- it
+        # aligns prose to the pick, and the pick was already wrong.
+        #
+        # REPLAYED over all 100 flips on file with the real keys read: 12
+        # would be blocked, 9 of them graded ML, and on 6 of those 9 the
+        # side we flipped AWAY from won. The rule itself is still
+        # unmeasured -- shipped side 11-16 against 16-11 for the original,
+        # n=27, under the n>=30 gate -- so this restores the brake the code
+        # already intended and claims no verdict on the rule.
         mc = ctx.get('mc_probabilities')
         if isinstance(mc, dict):
             mc_block = False
-            # 2026-08-26 threshold tightening (audit rec). Rockies UNDER
-            # PRIME 97 had MC 70.3% OVER — right at the old threshold, passed
-            # by rounding, flip proceeded. Lower to 60% for totals, 58% for
-            # ML so meaningful MC dissent blocks the flip. Track _oc_flip_
-            # blocked outcomes for 30d and revisit if fade edge holds.
-            if mkt == 'total':
-                # Flipping AWAY from cur_side (Under) → Over means MC's
-                # mc_p_under is the "prob the original side wins."
-                # Block if MC has >=60% conviction on the original side.
-                mc_prob_orig = None
-                if cur_side == 'UNDER':
-                    mc_prob_orig = mc.get('mc_p_under')
-                elif cur_side == 'OVER':
-                    mc_prob_orig = mc.get('mc_p_over')
-                try:
-                    if mc_prob_orig is not None and float(mc_prob_orig) >= 0.60:
-                        mc_block = True
-                except (TypeError, ValueError):
-                    pass
-            elif mkt == 'ml':
-                mc_prob_orig = None
-                if cur_side == 'HOME':
-                    mc_prob_orig = mc.get('mc_p_home_win') or mc.get('mc_home_win_prob')
-                elif cur_side == 'AWAY':
-                    mc_prob_orig = mc.get('mc_p_away_win') or mc.get('mc_away_win_prob')
-                try:
-                    if mc_prob_orig is not None and float(mc_prob_orig) >= 0.58:
-                        mc_block = True
-                except (TypeError, ValueError):
-                    pass
+            # Thresholds are UNCHANGED from the 2026-08-26 tightening (60%
+            # on a total, 58% on an ML). They have never once been
+            # exercised, so this is their first live sample, not a re-tune.
+            mc_prob_orig = _mc_prob_for_side(mc, mkt, cur_side)
+            if mc_prob_orig is not None:
+                if mc_prob_orig >= (0.60 if mkt == 'total' else 0.58):
+                    mc_block = True
             if mc_block:
                 # Attach an audit note so we can see WHY flip was skipped.
                 pp['_oc_flip_blocked'] = {
@@ -3511,6 +3686,10 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     # 2026-10-02: runs with the other demote gates, BEFORE the publish gate,
     # so a pick with no market for its own type cannot reach a published tier.
     pp = apply_unpriced_market_gate(pp, ctx, sport=sport)
+    # 2026-12-02: runs beside the other withdrawal gates and BEFORE
+    # the publish gate, so a long-dog ml cannot reach a published
+    # tier. Measured ceiling; see the gate for the band table.
+    pp = apply_ml_dog_price_ceiling_gate(pp, ctx, sport=sport)
     if sport == 'NCAAF':
         pp = apply_ncaaf_large_spread_gate(pp, ctx)
         # 2026-09-30: measured dog/fav split on 256 graded sides — see the
@@ -3563,6 +3742,10 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     # be computed at all. The gate is idempotent, non-destructive and restores
     # itself when a price lands, so re-running it here is safe.
     pp = apply_unpriced_market_gate(pp, ctx, sport=sport)
+    # 2026-12-02: runs beside the other withdrawal gates and BEFORE
+    # the publish gate, so a long-dog ml cannot reach a published
+    # tier. Measured ceiling; see the gate for the band table.
+    pp = apply_ml_dog_price_ceiling_gate(pp, ctx, sport=sport)
     if sport == 'NFL':
         pp = apply_nfl_big_favourite_spread_cap(pp, ctx)
     # 2026-09-03 MLB TOTAL LR OVERRIDE — supervised total model.
