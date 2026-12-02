@@ -59,10 +59,39 @@ from pathlib import Path
 
 import requests
 
-for _l in open(Path(__file__).parent / '.env').read().split('\n'):
-    if '=' in _l and not _l.startswith('#'):
-        _k, _v = _l.split('=', 1)
-        os.environ.setdefault(_k.strip(), _v.strip())
+# == 2026-12-02 . THIS WATCHDOG HAD NEVER RUN IN CI =====================
+# The .env read was unconditional, and .env is gitignored, so on a runner
+# this raised FileNotFoundError at import before a single check executed:
+#
+#   FileNotFoundError: [Errno 2] No such file or directory:
+#     '/home/runner/work/sweat-locker/sweat-locker/mlb_pipeline/.env'
+#
+# It failed that way on EVERY ncaab_pipeline run from the day it shipped
+# (2026-11-30) to 2026-12-02 -- five runs on 12-02 alone, each recorded in
+# workflow_heartbeat as `step_failed ncaab_daily_watchdog.py rc=1 after 0s`.
+# Exit 1 after 0s is an import crash, not a failing check
+# (feedback_exit_1_after_0s_is_an_import_crash).
+#
+# WHAT THAT COST. This file exists to catch "the way this pipeline actually
+# breaks" -- a missing slate. On 2026-12-02 NCAAB had 63 scheduled games in
+# ncaab_game_results and ONE ncaab_game_context row, itself a stub fetched
+# on 2026-11-01, so there were no reads, no picks and no college basketball
+# on the card. The detector built for exactly that was dead on arrival, so
+# nothing said a word. A detector that cannot run is the defect
+# (feedback_a_detector_can_be_the_defect).
+#
+# CI supplies these as real environment variables from secrets, so the file
+# is a local convenience and its absence is not an error.
+_envfile = Path(__file__).parent / '.env'
+if _envfile.exists():
+    for _l in _envfile.read_text().split('\n'):
+        if '=' in _l and not _l.startswith('#'):
+            _k, _v = _l.split('=', 1)
+            os.environ.setdefault(_k.strip(), _v.strip())
+if not os.environ.get('SUPABASE_URL'):
+    print('ncaab_daily_watchdog: SUPABASE_URL is not set and no .env was '
+          'found - cannot run the checks', file=sys.stderr)
+    raise SystemExit(1)
 SB = os.environ['SUPABASE_URL'].rstrip('/')
 K = os.environ.get('SUPABASE_SERVICE_ROLE_KEY') or os.environ['SUPABASE_KEY']
 H = {'apikey': K, 'Authorization': 'Bearer ' + K}
