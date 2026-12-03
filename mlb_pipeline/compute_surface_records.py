@@ -879,12 +879,22 @@ def _table_columns(table: str):
     return out
 
 
-def _side_price(res: dict, keys: dict, side: str, market: str):
+def _side_price(res: dict, ctx: dict, keys: dict, side: str, market: str):
     """American price for the picked side of an rl/total bet, or None.
 
     2026-10-01. Returns None (caller falls back to -110) whenever the sport's
-    migration hasn't landed — keys carries no entry — or the book didn't quote
+    migration hasn't landed - keys carries no entry - or the book didn't quote
     that side. None means UNKNOWN, never "it was -110".
+
+    == 2026-12-03 . B296 . THE PRICE IS NOT ALWAYS ON THE RESULTS ROW ==
+    This read the results table only, and NCAAB keeps its spread and total
+    prices on the CONTEXT row: close_spread_home_price and friends are 100%
+    filled there for December and absent from ncaab_game_results entirely.
+    So every NCAAB side was graded at an assumed -110 while the real price
+    sat one table over - 0 of 141 priced, publishing roi=+1.46. A flat price
+    has already inverted a record here twice
+    (feedback_a_flat_price_assumption_inverts_a_record, B294).
+    Results first (NHL carries its own columns), then context.
     """
     which = {
         ('spread', 'HOME'):  'spread_home_price',
@@ -892,8 +902,15 @@ def _side_price(res: dict, keys: dict, side: str, market: str):
         ('total',  'OVER'):  'total_over_price',
         ('total',  'UNDER'): 'total_under_price',
     }.get((market, side))
-    col = keys.get(which) if which else None
-    return res.get(col) if col else None
+    if not which:
+        return None
+    col = keys.get(which)
+    if col and res.get(col) is not None:
+        return res.get(col)
+    ccol = keys.get('ctx_' + which)
+    if ccol and (ctx or {}).get(ccol) is not None:
+        return ctx.get(ccol)
+    return None
 
 
 def _pick_generic_sides(sport: str, ctx_table: str, res_table: str,
@@ -974,6 +991,19 @@ def _pick_generic_sides(sport: str, ctx_table: str, res_table: str,
         if _col not in keys and _column_exists(res_table, _col):
             keys[_logical] = _col
     _price_sel = ''.join(f',{keys[k]}' for k in _price_cols if k in keys)
+    # ...and probe the CONTEXT table for the same four (B296). NCAAB keeps
+    # them there, not on its results row, so every NCAAB side graded at an
+    # assumed -110 while the real price sat one table over. Probed rather
+    # than hardcoded for the same reason as above: a column that does not
+    # exist 400s the whole sport's record until its migration lands.
+    for _logical, _col in _price_cols.items():
+        if _column_exists(ctx_table, _col):
+            keys['ctx_' + _logical] = _col
+    _ctx_price_sel = ''.join(f",{keys['ctx_' + k]}" for k in _price_cols
+                             if ('ctx_' + k) in keys)
+    if _ctx_price_sel:
+        ctx_url = ctx_url.replace('&primary_play=not.is.null',
+                                  _ctx_price_sel + '&primary_play=not.is.null')
     res_url = (f'{SB}/rest/v1/{res_table}'
                f'?select=game_id,game_date,away_team,home_team,'
                f'{keys["home_win"]},{keys["spread_result"]},{keys["total_result"]},'
@@ -1040,6 +1070,7 @@ def _pick_generic_sides(sport: str, ctx_table: str, res_table: str,
         side  = (pp.get('side') or '').upper()
         cls = None
         payout = 0.909            # -110, correct for rl/spread/total
+        priced = False            # True only when a REAL price was found
         if ptype == 'ml':
             hw = res.get(keys['home_win'])
             if hw is None: continue
@@ -1057,6 +1088,7 @@ def _pick_generic_sides(sport: str, ctx_table: str, res_table: str,
                 ml_flat += 1
             else:
                 ml_priced += 1
+                priced = True
                 payout = _american_win_payout(px)
         elif ptype in ('rl', 'spread'):
             sr = (res.get(keys['spread_result']) or '').lower()
@@ -1072,11 +1104,12 @@ def _pick_generic_sides(sport: str, ctx_table: str, res_table: str,
             # makes a 72% +1.5 winner look like a monster and a 36% -1.5 bet
             # look like a disaster, when the two are nearly the same edge.
             # Priced only where the column exists (NHL today), else -110.
-            px = _side_price(res, keys, side, 'spread')
+            px = _side_price(res, c, keys, side, 'spread')
             if px is None:
                 nonml_flat += 1
             else:
                 nonml_priced += 1
+                priced = True
                 payout = _american_win_payout(px)
         elif ptype == 'total':
             tr = (res.get(keys['total_result']) or '').lower()
@@ -1086,18 +1119,19 @@ def _pick_generic_sides(sport: str, ctx_table: str, res_table: str,
             else: continue
             # Totals DO sit near -110 (measured -110 both ways, breakeven
             # 52.4%), so this changes little — but it removes the assumption.
-            px = _side_price(res, keys, side, 'total')
+            px = _side_price(res, c, keys, side, 'total')
             if px is None:
                 nonml_flat += 1
             else:
                 nonml_priced += 1
+                priced = True
                 payout = _american_win_payout(px)
         else:
             continue
         try: d = dt.date.fromisoformat(c['game_date'])
         except Exception: continue
         out.append({'sport': sport, 'date': d, 'result': cls,
-                    'stake': 1.0, 'payout': payout})
+                    'stake': 1.0, 'payout': payout, 'priced': priced})
     if skipped_pre:
         print(f'  {sport} sides: excluded {skipped_pre} preseason game(s) '
               f'from the published record')
@@ -1137,7 +1171,18 @@ def pick_nhl_sides() -> list[dict]:
 
 
 def pick_ncaab_sides() -> list[dict]:
-    return _pick_generic_sides('NCAAB', 'ncaab_game_context', 'ncaab_game_results')
+    # ══ 2026-12-03 · B296 · THE DEFAULT ML SPELLING IS EMPTY FOR NCAAB ══
+    # The shared default is close_home_ml / close_away_ml, and on
+    # ncaab_game_results those two are filled on 0 of 1,728 rows. The
+    # populated spelling is home_ml_close / away_ml_close (1,249 of 1,728).
+    # So every NCAAB moneyline read NULL and fell back to -110 -- a second,
+    # independent cause of B296 alongside the prices living on the context
+    # row. The context table carries BOTH spellings, which is what made the
+    # shared comment say NCAAB does; the results table does not.
+    return _pick_generic_sides(
+        'NCAAB', 'ncaab_game_context', 'ncaab_game_results',
+        result_key_map={'home_ml': 'home_ml_close',
+                        'away_ml': 'away_ml_close'})
 
 
 def pick_ufc_sides() -> list[dict]:
@@ -1906,6 +1951,7 @@ SURFACES = {
 def _aggregate(rows: Iterable[dict], sport: str, window: tuple[dt.date, dt.date]):
     start, end = window
     w = l = p = 0
+    pw = pl = 0          # wins/losses graded on a REAL price (B296)
     units = 0.0
     last_date = None
     epoch_start = None
@@ -1916,10 +1962,24 @@ def _aggregate(rows: Iterable[dict], sport: str, window: tuple[dt.date, dt.date]
             epoch_start = r['date']
         if last_date is None or r['date'] > last_date:
             last_date = r['date']
+        # ══ 2026-12-03 · B296 · AN ASSUMED PRICE MUST NOT REACH THE ROI ══
+        # A pick carries priced=False when no real price was found and the
+        # caller fell back to -110. W-L and hit rate do not depend on a
+        # price, so they count every pick; units and ROI count only the
+        # priced ones, and roi_pct comes back None when none are priced.
+        # NCAAB sides published roi=+1.46 off 0 of 141 real prices, and a
+        # flat assumption has inverted a record here twice already.
+        # Rows from surfaces that carry their own odds have no 'priced'
+        # key and default to True, so nothing else moves.
+        _priced = r.get('priced', True)
         if r['result'] == 'win':
-            w += 1; units += r['stake'] * r['payout']
+            w += 1
+            if _priced:
+                pw += 1; units += r['stake'] * r['payout']
         elif r['result'] == 'loss':
-            l += 1; units -= r['stake']
+            l += 1
+            if _priced:
+                pl += 1; units -= r['stake']
         elif r['result'] == 'push':
             p += 1
     total = w + l + p
@@ -1932,13 +1992,17 @@ def _aggregate(rows: Iterable[dict], sport: str, window: tuple[dt.date, dt.date]
     for r in rows:
         if sport != 'ALL' and r['sport'] != sport: continue
         if r['date'] < start or r['date'] > end: continue
-        if r['result'] in ('win', 'loss'):
+        if r['result'] in ('win', 'loss') and r.get('priced', True):
             risk += r['stake']
     roi = (units / risk * 100.0) if risk else None
     return {
         'wins': w, 'losses': l, 'pushes': p,
+        # units_net is NOT NULL on this table, and it is already 0.0 when
+        # nothing was priced because only priced picks move it. roi_pct is
+        # nullable and is where 'no real price' is said.
         'units_net': round(units, 2),
         'picks_count': total,
+        'priced_count': pw + pl,
         'hit_rate': round(hit, 3) if hit is not None else None,
         'roi_pct': round(roi, 2) if roi is not None else None,
         'epoch_start': _iso(epoch_start) if epoch_start else None,
@@ -2014,6 +2078,13 @@ def build_rows():
 def upsert(rows: list[dict]):
     """Upsert into surface_records; PostgREST needs on-conflict spec."""
     if not rows: return
+    # B296 adds priced_count. Drop it when the column is not there yet, so a
+    # deploy that lands before 20261203b does not 400 and blank EVERY record
+    # on EVERY surface - the same ordering dependency the price probe above
+    # exists to avoid.
+    if not _column_exists('surface_records', 'priced_count'):
+        rows = [{k: v for k, v in r.items() if k != 'priced_count'}
+                for r in rows]
     # PostgREST resolves ON CONFLICT via the composite PK when we set the header
     r = requests.post(
         f'{SB}/rest/v1/surface_records?on_conflict=sport,surface,window_key',
