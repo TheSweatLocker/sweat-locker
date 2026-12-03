@@ -117,5 +117,5 @@ print(f'      back the better crossed-shooting side: {w3}/{len(sel)} = '
 
 # nulls for comparison
 hc = sum(r['home_covered'] for r in te)
-print(f'\n   nulls on the same 55: home {hc}/{len(te)} = {100.0*hc/len(te):.1f}%, '
+print(f'\n   nulls on the same {len(te)} games: home {hc}/{len(te)} = {100.0*hc/len(te):.1f}%, '
       f'away {len(te)-hc}/{len(te)} = {100.0*(len(te)-hc)/len(te):.1f}%')
