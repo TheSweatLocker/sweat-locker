@@ -146,6 +146,24 @@ jobs:
           cd mlb_pipeline
           python ncaab_odds_pull.py
 
+      # B302 - THE PLAY MUST NOT OUTLIVE THE NUMBER IT WAS PICKED AT.
+      # This workflow refreshes close_total every 30 minutes from noon to
+      # midnight ET and never runs ncaab_game_context.py, so primary_play
+      # stayed frozen at whatever total the 10am build saw. Measured over
+      # 11-01..12-02: 167 of 306 stored total plays were off their line,
+      # 20 of them on the WRONG SIDE, and the error was one-sided because
+      # we take OVER exactly when the captured total reads unusually low.
+      # jerry_reads.call_line mirrors the play, so the published number was
+      # a total the market had left hours earlier.
+      - name: Re-point NCAAB total plays at the current line (B302)
+        if: ${{ github.event.inputs.sport == '' || github.event.inputs.sport == 'NCAAB' }}
+        continue-on-error: true
+        run: |
+          cd mlb_pipeline
+          python revalidate_total_plays.py --self-test
+          python revalidate_total_plays.py --apply
+
+
       # Detect movement immediately after the snapshot, so the flag exists
       # while the line is still live rather than waiting for the next
       # per-sport pipeline run. 6h lookback matches mlb_pipeline and now

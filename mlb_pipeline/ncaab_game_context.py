@@ -860,6 +860,96 @@ def _withdraw(ctx, reason: str) -> None:
         ctx[_SUPPRESS_KEY] = reason
 
 
+# ══ 2026-12-03 · B302 — A TOTAL PLAY OUTLIVES THE NUMBER IT WAS PICKED AT ══
+# compute_primary_play reads `close_total`, which is correct at the moment it
+# runs. But freeze_closing_lines.py says it in its own docstring: close_total
+# "was overwritten by whatever pull ran most recently". The play is computed
+# against an early capture, the column is later corrected, and the play is
+# never revisited.
+#
+# Measured over 2026-11-01..12-02: the stored play's line is more than 1pt
+# from close_total on 191 of 299 total reads (64%), and it is OUTSIDE the
+# open-to-close range on 136 of 229 -- so it is not line movement. It is not
+# an index shift either (neighbour offsets scatter: 13 of 165) and there are
+# zero duplicate fixture rows.
+#
+# The damage is not cosmetic, because the SIDE is chosen against that number.
+# Marshall @ Youngstown St. 11-14 stored "Over 142.5" with open 159.5 and
+# close 157.5; at the real number that is an UNDER. And the error is not
+# symmetric: we take OVER precisely when the captured total reads unusually
+# LOW, so the correction moves against us every time. UNDER picks sit +7.36
+# above the eventual close, OVER picks -14.42 below it, and the offset
+# favours the pick on 160 of 191 = 83.8%. Grading at the stored line turned
+# 90-170 into 140-120.
+#
+# This revalidates a stored play against the CURRENT total. It touches TOTAL
+# plays only -- spreads from the same writer are clean (mean |pub|-|close|
+# +0.08, off by >1pt on 10/194) and a guard must not reach past what it
+# guards ([[feedback_a_guards_blast_radius]]).
+TOTAL_LINE_TOLERANCE = 1.0
+
+
+def revalidate_total_play(ctx, pp=None, tol=TOTAL_LINE_TOLERANCE):
+    """Re-derive a stored TOTAL primary_play against the current market total.
+
+    Returns (play, action). `action` is one of:
+      'unchanged'  nothing to do, or not judgeable (no current total)
+      'relined'    same side, line and label refreshed to the real number
+      'flipped'    the real number puts the edge on the OTHER side
+      'withdrawn'  at the real number the edge no longer clears the bar
+
+    A withdrawal returns tier 'PASS', which is the shape the reads writer
+    already treats as "nothing to publish" -- it does not invent a new
+    tier for a downstream reader to mishandle.
+    """
+    if pp is None:
+        pp = ctx.get('primary_play')
+    if not isinstance(pp, dict) or str(pp.get('type')) != 'total':
+        return pp, 'unchanged'
+    stored = pp.get('line')
+    current = ctx.get('close_total')
+    if current is None:
+        current = ctx.get('open_total')
+    proj = ctx.get('projected_total')
+    if stored is None or current is None or proj is None:
+        return pp, 'unchanged'
+    try:
+        stored_f, current_f, proj_f = float(stored), float(current), float(proj)
+    except (TypeError, ValueError):
+        return pp, 'unchanged'
+    if abs(stored_f - current_f) <= tol:
+        return pp, 'unchanged'
+
+    edge = round(proj_f - current_f, 2)
+    old_side = str(pp.get('side') or '').upper()
+    out = dict(pp)
+    out['_line_repair'] = {'was': stored_f, 'now': current_f,
+                           'edge_was': pp.get('_edge'), 'edge_now': edge,
+                           'why': 'B302 stored line is not the market line'}
+    if abs(edge) < 5.0:
+        out['tier'] = 'PASS'
+        out['side'] = None
+        out['line'] = current_f
+        out['label'] = None
+        out['sub'] = (f'Withdrawn — this play was selected against a total of '
+                      f'{stored_f:g}; the market total is {current_f:g}, where '
+                      f'the model edge is {edge:+.1f} and no longer clears the '
+                      f'5-point bar.')
+        return out, 'withdrawn'
+
+    side = 'Over' if edge > 0 else 'Under'
+    out['side'] = side.upper()
+    out['line'] = current_f
+    out['label'] = f'{side} {current_f:g}'
+    out['_edge'] = edge
+    out['sub'] = (f'Model projects {proj_f:.1f} vs market {current_f:g} '
+                  f'({edge:+.1f}) — INFO ONLY: NCAAB totals measured '
+                  f"{'45.5% in the 155-165 band' if 155 <= current_f < 165 else '49.4%'}"
+                  f' vs 52.38% breakeven, and this projection has no graded '
+                  f'record. Reselected at the market total (was {stored_f:g}).')
+    return out, ('flipped' if side.upper() != old_side else 'relined')
+
+
 def compute_primary_play(ctx, alias_map=None):
     """Analog of mlb_game_context.compute_primary_play. Spreads/totals/ML
     only (no NCAAB props in v1).
