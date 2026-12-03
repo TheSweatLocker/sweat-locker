@@ -374,7 +374,9 @@ def upsert_batch(rows: list[dict], dry_run: bool = False) -> int:
     # (feedback_green_step_that_writes_nothing).
     print(f'  dedupe: {len(rows)} reconstructed, {len(rows) - len(fresh)} '
           f'already live ({_st["dup_bet"]} under another source_id, '
-          f'{_st["void_blocked"]} voided, {_st["in_batch"]} dup in batch), '
+          f'{_st["void_blocked"]} voided, '
+          f'{_st.get("void_identical", 0)} identical re-mint of a void, '
+          f'{_st["in_batch"]} dup in batch), '
           f'{len(fresh)} to write')
     if not fresh:
         return 0

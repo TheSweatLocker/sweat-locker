@@ -111,7 +111,7 @@ print('== the screen (shared by capture and the nightly backfill) ==')
 def screen(live, payload):
     """screen_for_write with the live read stubbed out."""
     maps, bets, voids, seen = {}, set(), set(), set()
-    got, voidt = {}, set()
+    got, voidt, vsrc = {}, set(), set()
     grps = {(str(r.get('sport')), str(r.get('surface')),
              str(r.get('game_date'))) for r in payload}
     for g in grps:
@@ -128,6 +128,10 @@ def screen(live, payload):
             voided = str(r.get('result') or '').lower() == 'void'
             if not voided:
                 seen.add(g + (str(r.get('source_id')),))
+            if voided:
+                vsrc.add(g + (str(r.get('source_id')),
+                              str(r.get('pick_side')),
+                              str(r.get('pick_line'))))
             bk = P._bet_key(g[0], g[1], g[2], r, gm)
             if bk:
                 bets.add(bk)
@@ -138,7 +142,7 @@ def screen(live, payload):
                     got.setdefault(bt, set()).add(bk[-1])
                     if voided:
                         voidt.add(bt)
-    keys = P.LiveKeys(seen, bets, voids, maps, got, voidt)
+    keys = P.LiveKeys(seen, bets, voids, maps, got, voidt, vsrc)
     P._live_keys = lambda rows: keys       # stub the live read
     return P.screen_for_write(payload, label='test', quiet=True)
 
@@ -159,6 +163,12 @@ try:
     fresh, st = screen([dict(b, result='VOID')], [a])
     chk('an identical VOIDed wager is NOT re-minted', len(fresh), 0)
     chk('and the refusal is reported', st['void_blocked'], 1)
+
+    # B303: a label drifts when the source row is edited, the identity does not
+    drifted = dict(b, pick_label='Detroit Pistons @ Orlando Magic Under 213.5')
+    fresh, st = screen([dict(b, result='VOID')], [drifted])
+    chk('a re-mint whose LABEL drifted is still refused', len(fresh), 0)
+    chk('and it is reported as an identical void', st['void_identical'], 1)
 
     # a replacement on the OTHER side is still allowed
     other = row(market='total', pick_label='Over 213.5', game_id='401909314',

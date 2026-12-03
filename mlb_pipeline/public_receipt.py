@@ -257,7 +257,7 @@ H_READ = {'apikey': KEY, 'Authorization': f'Bearer {KEY}'}
 #: ValueError loudly; attribute access cannot be read positionally at all.
 LiveKeys = namedtuple('LiveKeys', 'seen bets void_bets '
                                   'matchup_maps games_of_tuple '
-                                  'void_tuples')
+                                  'void_tuples void_src')
 
 #: `market` values that name a CARD SLOT rather than a market.
 _SLOT_MARKETS = frozenset({'potd', 'dotd', 'lock', 'dawg',
@@ -433,13 +433,14 @@ def _live_keys(payload: list):
     two slips on one night legitimately share a label.
     """
     if not payload:
-        return LiveKeys(set(), set(), set(), {}, {}, set())
+        return LiveKeys(set(), set(), set(), {}, {}, set(), set())
     seen = set()
     bets = set()
     void_bets = set()
     matchup_maps = {}
     games_of_tuple = {}
     void_tuples = set()
+    void_src = set()
     groups = {(str(r.get('sport')), str(r.get('surface')),
                str(r.get('game_date'))) for r in payload}
     for sport, surf, gd in groups:
@@ -490,6 +491,24 @@ def _live_keys(payload: list):
             voided = str(row.get('result') or '').strip().lower() == 'void'
             if not voided:
                 seen.add((sport, surf, gd, str(row.get('source_id'))))
+
+            # ══ 2026-12-03 · B303 · THE LABEL DRIFTS, THE IDENTITY DOES NOT ══
+            # The void guard below keys on the bet LABEL, and a label moves
+            # whenever the source row is edited -- the B302 line repair
+            # rewrote call_side/call_line on 165 reads, and the next capture
+            # minted every one of them again under a new key. 72 surplus
+            # rows landed that way in the nine days after the 2026-11-25
+            # fix, ~8 a night, 70 of them voided game_reads re-minted by the
+            # second capture run of the same night.
+            #
+            # This is a STRICT identity: same source_id, same side, same
+            # line, already void. It cannot block the replacement the void
+            # exemption exists for, because a replacement carries a
+            # different side or a different line by definition.
+            if voided:
+                void_src.add((sport, surf, gd, str(row.get('source_id')),
+                              str(row.get('pick_side')),
+                              str(row.get('pick_line'))))
             # ══ 2026-11-25 · A VOID ROW LICENSED AN ENDLESS RE-MINT ════
             # Voided rows used to be skipped here entirely, so the bet was
             # invisible to the guard and the next capture wrote it again.
@@ -522,7 +541,7 @@ def _live_keys(payload: list):
                     if voided:
                         void_tuples.add(bt)
     return LiveKeys(seen, bets, void_bets, matchup_maps,
-                    games_of_tuple, void_tuples)
+                    games_of_tuple, void_tuples, void_src)
 
 
 #: markets whose published NUMBER has to be identical across surfaces
@@ -610,7 +629,8 @@ def screen_for_write(rows: list, label: str = '', quiet: bool = False):
     write, because an empty "already recorded" set reads as "nothing
     exists yet" and duplicates the whole card.
     """
-    stats = {'already': 0, 'dup_bet': 0, 'void_blocked': 0, 'in_batch': 0}
+    stats = {'already': 0, 'dup_bet': 0, 'void_blocked': 0, 'in_batch': 0,
+             'void_identical': 0}
     keys = _live_keys(rows)
     if keys is None:
         return None, stats
@@ -620,6 +640,11 @@ def screen_for_write(rows: list, label: str = '', quiet: bool = False):
                str(r.get('game_date')))
         if grp + (str(r.get('source_id')),) in keys.seen:
             stats['already'] += 1
+            continue
+        if grp + (str(r.get('source_id')), str(r.get('pick_side')),
+                  str(r.get('pick_line'))) in keys.void_src:
+            # byte-identical re-mint of a receipt already voided (B303)
+            stats['void_identical'] = stats.get('void_identical', 0) + 1
             continue
         bk = _bet_key(grp[0], grp[1], grp[2], r, keys.matchup_maps.get(grp))
         if bk and bk in keys.bets:
