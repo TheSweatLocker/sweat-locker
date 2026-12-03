@@ -45,6 +45,41 @@ Compliance / ToS.
 
 ## Working conventions
 
+### Data fills DURING the day — never report a column empty from a morning read
+
+**The splits cron runs around midday ET.** A board or audit built in the
+morning reads `0/24` on money flow and on all four close-price columns; by
+afternoon the same slate reads `23/24` and `24/24`. On 2026-12-03 the first
+capture landed 12:24 PM ET and a board built at 08:31 showed nothing.
+
+- **There is ALWAYS money flow data.** OddsCrowd carries public% and money%
+  for every NCAAB game, on **all three markets — ML, spread and total**.
+  An empty read means the reader or the clock is wrong, never the data.
+- It lives in **two** stores: `ncaab_game_context.oddscrowd_snapshot` (JSON,
+  written by the cron) and `public_splits_archive` (one row per game **per
+  market**: `market`, `pick_side`, `oc_money_pct`, `oc_bets_pct`,
+  `oc_divergence`, `current_line`, `captured_at`; `game_id` is the md5 key).
+  Read both — snapshot covered 23/24 games and archive rl only 20/24.
+- **Money% is in a different column depending on the day.** Season-wide on
+  pre-tip captures `oc_money_pct` is 18.0% filled and `fr_handle_pct` 82.2%;
+  on 12-03 it was the reverse. Always fall back oc -> fr. They correlate only
+  +0.527, so they are two sources, not two copies.
+- `game_time_et` **stores UTC** — compare `captured_at` to it RAW. 51.8% of
+  NCAAB spread captures land after tip, so filter pre-tip before measuring.
+- **Re-pull before saying a column is empty, and never invent a cause for the
+  gap** ("books haven't posted yet" was fabricated and wrong). Say what the
+  query returned and at what time.
+
+### A stored feature column may have been written AFTER the game
+
+`team_form_enriched_at` is **+1 day past `game_date` on 86.5%** of NCAAB
+context rows. So `home_efg_o/d`, `*_tempo`, `home_record`,
+`*_season_ats_wins` and `*_ats_l10_*` include the game being predicted, and
+fitting or backtesting on them is invalid. Run
+`python audit_column_write_lag.py --days 35` (detector, exit 1 = finding)
+before trusting any of them. Derive what you can walk-forward from final
+scores instead. See B299.
+
 - **Morning audit canonical order**: Sweat Card → POTD → Jerry → Prop → Steam Room. Show ungraded plays.
 - **LR daily verify**: shadow must be distinct per game today. If all games have the same p_home_win, that's the stale-shadow bug — investigate before publishing.
 - **Prop odds band**: -300 to +150. Anything outside → SKIP.

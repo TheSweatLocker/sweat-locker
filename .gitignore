@@ -116,3 +116,15 @@ mlb_pipeline/audit_phase2_recal_dryrun_*.json
 # 2026-10-15: timestamped .bak safety copies taken before a model/code change.
 # Useful locally for a rollback, never wanted in the repo.
 *.bak_[0-9]*
+
+# Scratch outputs. The _*.py convention never covered the artefacts those
+# scripts WRITE, so a 'git add -A' swept 98 .out/.pkl/.log files into a
+# commit on 2026-12-03. Same underscore convention, every extension.
+mlb_pipeline/_*.out
+mlb_pipeline/_*.pkl
+mlb_pipeline/_*.json
+mlb_pipeline/_*.log
+mlb_pipeline/_*.txt
+mlb_pipeline/_snapshots/
+_*.log
+expo_start.log
