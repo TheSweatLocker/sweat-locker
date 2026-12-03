@@ -794,6 +794,45 @@ bash "$RUN_STEP" --detector --label "audit_read_conviction_coverage.py" \
 bash "$RUN_STEP" --label "backfill_ncaab_receipt_prices.py" \
   python backfill_ncaab_receipt_prices.py --apply
 
+# == 2026-12-02 . THE DISPLAYED RECORD WAS ALWAYS ONE NIGHT BEHIND =======
+# compute_surface_records runs ~17 steps EARLIER in this file, and the app
+# reads surface_records / daily_surface_records -- never public_receipts
+# directly. Everything between there and here WRITES RECEIPTS:
+#
+#     backfill_public_receipts.py        reconstructs the night rows
+#     reconcile_stale_side_receipts.py   repairs frozen sides
+#     backfill_ncaab_receipt_prices.py   fills NULL prices, i.e. ROI
+#
+# So the aggregate the user sees was computed BEFORE tonight receipts
+# existed. The B144 comment above already states the consequence as a
+# known cost -- "a correction lands in the displayed record on the
+# following night" -- but it is not only corrections: on 2026-12-02 the
+# NCAAB game_read record read last_pick=2026-12-01 with 559-414 while 39
+# graded receipts for 12-02 sat in the table. Recomputing moved it to
+# 575-430. A whole night of picks was invisible to every record surface.
+#
+# A second pass is the fix, not a reorder: the earlier pass is what
+# split_sharp_card_record.py reads, so it has to stay where it is. This
+# recompute is idempotent (it rebuilds every window from the receipts) and
+# runs through run_step, which always exits 0 -- a failure here is
+# recorded and gated at the end of the job, it cannot abort the night.
+bash "$RUN_STEP" --label "compute_surface_records.py (2nd pass, after receipt writers)" \
+  python compute_surface_records.py
+
+# == 2026-12-02 . A SLATE WITH READS AND NO RECEIPTS IS INVISIBLE ========
+# public_receipts held ZERO NCAAB rows for 2026-12-02 while every other
+# night of the season holds 8-145, because the pipeline died at step 9 and
+# the receipt publisher never ran. The hand rebuild that followed restored
+# context, engine and reads -- everything a CARD needs -- and nothing the
+# RECORD needs. Nothing anywhere said so: grade_public_receipts simply
+# printed bridge lines for NBA, NCAAF and NHL and no NCAAB line at all,
+# which is an absence, not an error.
+#
+# Detector, not a gate. A guard that can kill a slate is what caused the
+# outage this repairs.
+bash "$RUN_STEP" --detector --label "audit_slate_receipt_coverage.py" \
+  python audit_slate_receipt_coverage.py --days 3
+
 # 2026-09-29: morning_brief moved here from mlb_grade_overnight as part of the
 # clean MLB split. It is cross-sport (references all seven sports) and its
 # --fix re-runs graders + aggregators, so it must come AFTER the graders and

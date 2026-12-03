@@ -42,6 +42,20 @@ from typing import Optional
 
 import requests
 
+# 2026-12-02 - THIS SCRIPT COULD NOT RUN ON WINDOWS, AND IT IS THE REPAIR TOOL.
+# public_receipts held ZERO NCAAB rows for 12-02 after the pipeline died at
+# step 9; repairing that by hand is exactly what this script is for, and it
+# died with UnicodeEncodeError encoding its own U+26A0 / U+2717 markers to
+# cp1252 -- *inside the exception handler*, so the real message was lost too
+# and the traceback pointed at a print statement rather than at the data.
+# Harmless in CI, fatal locally, i.e. broken precisely when it is needed.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding='utf-8')
+    except (AttributeError, ValueError, OSError):
+        pass
+
+
 _ENV = Path(__file__).parent / '.env'
 if _ENV.exists():
     for line in _ENV.read_text().splitlines():
