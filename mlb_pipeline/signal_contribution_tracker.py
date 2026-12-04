@@ -119,7 +119,16 @@ def analyze(sport: str, days: int, family_filter: str | None = None,
             min_sample: int = 20) -> dict:
     rows = _fetch_graded(sport, days, family_filter)
     if not rows:
-        return {'sport': sport, 'days': days, 'total_graded': 0, 'signals': []}
+        # The empty-slate path must return the SAME SHAPE as the full one.
+        # It used to omit min_sample / family_filter / universal_keys_dropped,
+        # and _print reads min_sample unconditionally -- so every run against
+        # an out-of-season sport died with KeyError('min_sample') instead of
+        # printing "0 graded". That crashed mlb_pipeline 20 times across
+        # 12-03 and 12-04, once per scheduled run, with MLB in the offseason.
+        return {'sport': sport, 'days': days, 'total_graded': 0,
+                'signals': [], 'min_sample': min_sample,
+                'family_filter': family_filter,
+                'universal_keys_dropped': []}
 
     # Per-signal stats
     sig_stats: dict = defaultdict(lambda: {'n': 0, 'w': 0, 'l': 0, 'p': 0,

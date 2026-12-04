@@ -226,6 +226,7 @@ SUITES = [
 def main() -> int:
     print(f'=== guard tests · {len(SUITES)} suite(s) ===')
     failed = []
+    fail_tails = []
     for label, argv in SUITES:
         try:
             p = subprocess.run(argv, cwd=HERE, capture_output=True,
@@ -241,6 +242,7 @@ def main() -> int:
         tail = (p.stdout or '') + (p.stderr or '')
         if not ok:
             failed.append(label)
+            fail_tails.append((label, tail))
             for ln in tail.strip().splitlines()[-40:]:
                 print(f'       {ln}')
         else:
@@ -249,10 +251,23 @@ def main() -> int:
                 print(f'       {last[-1]}')
 
     if failed:
-        print(f'\n*** {len(failed)} GUARD SUITE(S) FAILED: '
-              f'{", ".join(failed)} ***')
-        print('    A guard test failing means a guard is now wrong, not '
-              'that the test is stale. Fix the guard.')
+        msg = (f'\n*** {len(failed)} GUARD SUITE(S) FAILED: '
+               f'{", ".join(failed)} ***\n'
+               '    A guard test failing means a guard is now wrong, not '
+               'that the test is stale. Fix the guard.')
+        print(msg)
+        # ALSO to stderr. run_step.sh records only stderr in the heartbeat
+        # meta, and this script diagnoses on stdout, so a CI failure stored
+        # `rc: 1` with the literal note "no stderr: this step diagnoses on
+        # stdout, so only the workflow step log has the reason" -- 79 times
+        # across 12-03 and 12-04 with the cause unreadable from the DB.
+        # Whatever is failing, the next run says so in the heartbeat.
+        sys.stderr.write(msg + '\n')
+        for lbl, tail in fail_tails:
+            sys.stderr.write(f'--- {lbl} ---\n')
+            for ln in tail.strip().splitlines()[-25:]:
+                sys.stderr.write(f'    {ln}\n')
+        sys.stderr.flush()
         return 1
     print('\nall guard suites pass')
     return 0
