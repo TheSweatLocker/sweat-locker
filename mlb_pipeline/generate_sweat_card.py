@@ -5268,7 +5268,11 @@ def build_card():
     # keep the two in step or the card and the pick it renders disagree.
     _HARD_LOCK_HOUR = int(_os.environ.get('SWEAT_CARD_HARD_LOCK_ET_HOUR', '12'))
     _emergency = _os.environ.get('SWEAT_CARD_EMERGENCY_UNLOCK') == '1'
-    if _et_hour >= _HARD_LOCK_HOUR and not _emergency:
+    # `not DRY_RUN`: a dry run writes nothing, so a WRITE lock has no business
+    # stopping it. It did -- diagnosing the empty 12-03 card after noon ET
+    # was impossible because --dry-run returned at this lock before composing
+    # anything, so the floor-fill log that names the cause never printed.
+    if _et_hour >= _HARD_LOCK_HOUR and not _emergency and not DRY_RUN:
         try:
             r_ex = requests.get(
                 f"{SUPABASE_URL}/rest/v1/jerry_cache",
@@ -5279,11 +5283,27 @@ def build_card():
             if r_ex.status_code == 200 and r_ex.json():
                 _ex_data = (r_ex.json()[0].get('data') or {})
                 # Guard: only lock if card actually has content (not an empty stub).
-                # Content-check varies by shape — count any top-level items list.
+                # ══ 2026-12-04 · THIS GUARD WAS BLIND IN THE OFFSEASON ════
+                # It asked five keys and none of them is a key that holds the
+                # card's plays. `top_8` and `unified_top_picks` -- the two
+                # lists the app actually renders -- were not checked at all.
+                # `potd_picks` does not exist on the stored card (the key is
+                # `potd`, and it is a dict, not a list), so that arm could
+                # never fire. `top_props` and `total_edges` are MLB props and
+                # MLB totals: populated all summer, empty every day of the
+                # offseason.
+                #
+                # So from the moment MLB ended, the test reduced to "does
+                # football_picks or skip_alerts have anything" -- and on a
+                # night with no football that is False, the lock does not
+                # fire, and a post-noon rebuild is free to overwrite a card
+                # carrying a full top_8. On 12-03 it did let a 20:49 rebuild
+                # through; nothing was lost only because that card was
+                # already empty.
                 _has_content = any(
                     isinstance(_ex_data.get(k), list) and len(_ex_data.get(k)) > 0
-                    for k in ('football_picks', 'top_props', 'potd_picks',
-                              'total_edges', 'skip_alerts')
+                    for k in ('top_8', 'unified_top_picks', 'football_picks',
+                              'top_props', 'total_edges', 'skip_alerts')
                 )
                 if _has_content:
                     print(f"  🔒🔒 sweat_card_{today} HARD-LOCK — {_et_hour:02d}:00 ET "
@@ -6497,12 +6517,40 @@ def build_card():
         # ([[feedback_tier_demotion_needs_stake_boundary]]: a discipline
         # needs a boundary, not just a preference).
         _earned = len(unified_top_picks)
-        _need = min(_FLOOR - _earned, _earned)
+        # ══ 2026-12-04 · THE CAP WAS DEGENERATE AT ZERO ═════════════════
+        # `min(_FLOOR - _earned, _earned)` says the floor may add at most as
+        # many picks as the card already earned. That is the right rule for
+        # 1, 2 or 3 earned picks -- it stops a card of pure fill. At _earned
+        # == 0 it evaluates to min(4, 0) = 0 and disables the floor
+        # ENTIRELY, so a card that qualifies nothing ships with NOTHING.
+        #
+        # That happened on 12-03: MLB is out of season so top_8_curated was
+        # empty, no football pick qualified, the Dawg was None, _earned was
+        # 0, and a FORTY-GAME slate published a card with zero picks.
+        # publish_lock recorded no sweat_card publish all day and the next
+        # morning's recap correctly reported 0 wins / 0 losses / 0 resolved
+        # -- the record simply lost the night. An empty card is not the
+        # honest outcome the comment below describes; it is no outcome.
+        #
+        # So the cap now falls back to the weak-rung limit when nothing was
+        # earned. CARD_FLOOR_WEAK is already the documented line between
+        # RESCUING a card and PADDING one, and every veto above this point
+        # still runs first -- including _MEASURED_LOSING_FILL, which keeps
+        # the rescue out of the cells measured negative. Behaviour at
+        # _earned >= 1 is unchanged: 1 -> 2, 2 -> 4, 3 -> 4 exactly as
+        # before.
+        _cap = _earned if _earned else CARD_FLOOR_WEAK
+        _need = max(0, min(_FLOOR - _earned, _cap))
         if _need <= 0:
             print(f'  = floor: {_earned} qualifying pick(s), so the floor '
                   f'may add at most {max(0, _earned)} — publishing the '
                   f'{_earned} we earned rather than filling to {_FLOOR}. '
                   f'A card of pure fill has no opinion in it.')
+        elif not _earned:
+            print(f'  🪑 floor: NOTHING qualified tonight, so the floor may '
+                  f'rescue up to {_need} slot(s) (the weak-rung limit) '
+                  f'rather than ship an empty card. Every veto above still '
+                  f'applies, so a measured-losing cell cannot fill one.')
         # == 2026-11-11 . THE FLOOR FILL RE-ADDED THE POTD ==
         # `_have` is keyed on (sport, game_id) and the POTD slot carries
         # game_id = NULL -- its source is daily_best_bet_history, which

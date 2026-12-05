@@ -69,6 +69,15 @@ SUITES = [
     # themselves. Offline; verified to import with .env moved aside.
     ('card dedupe keys + CARD_FLOOR ladder',
      [sys.executable, 'test_card_floor_and_dedupe.py']),
+    # 2026-12-04. The unified floor fill capped itself at "no more than what
+    # the card earned", which is right at 1-3 earned and DEGENERATE at zero:
+    # min(4, 0) == 0 disabled the rescue entirely, and on 12-03 a 40-game
+    # slate shipped a Sweat Card with no picks at all while the floor pool
+    # held 8 candidates. Pins that zero earned rescues up to the weak-rung
+    # limit, that every non-zero case is unchanged, and that the republish
+    # hard-lock still inspects the lists the app renders. Arithmetic only.
+    ('unified floor fill at zero earned',
+     [sys.executable, 'test_card_floor_zero_earned.py']),
     # The NCAAB engine is the source of the card's NCAAB sides as of
     # 2026-12-01. Pins the sign map (close_spread is a HOME handicap, so
     # the away number is its negation -- getting it backwards publishes a
