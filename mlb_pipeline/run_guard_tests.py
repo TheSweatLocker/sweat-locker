@@ -89,6 +89,16 @@ SUITES = [
     # respected rather than a flat constant. No network call.
     ('edge_weight: a bad measurement is not a missing one',
      [sys.executable, 'test_edge_weight_bad_measurement.py']),
+    # 2026-12-04. The +150 ML dog ceiling leaves the +100..+150 band open,
+    # and inside it the split is CORROBORATION not price: one signal
+    # 21-35 for -20.66% ROI (n=56, z=-2.23) against positive on two or
+    # more, with the same ordering in every favourite band. Pins that a
+    # lone-signal dog is withdrawn, that 2+ and every favourite are
+    # untouched, that a pick with no countable trail skips the gate and
+    # says so, and that the gate is wired into every sport chain rather
+    # than merely defined. No network call.
+    ('ml dog corroboration (a lone signal on a dog)',
+     [sys.executable, 'test_ml_dog_corroboration.py']),
     # The NCAAB engine is the source of the card's NCAAB sides as of
     # 2026-12-01. Pins the sign map (close_spread is a HOME handicap, so
     # the away number is its negation -- getting it backwards publishes a

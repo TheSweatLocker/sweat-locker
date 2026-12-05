@@ -559,6 +559,34 @@ def _read_ml_price(pp: dict, ctx: dict) -> int | None:
 # -200+ trap is about RUN-LINE covers, a different market.
 ML_DOG_PRICE_CEILING = 150
 
+# ══ 2026-12-04 · A LONE SIGNAL ON A DOG IS THE WORST BUCKET IN THE ENGINE ══
+# apply_ml_dog_price_ceiling_gate withdraws anything longer than +150. The
+# band it leaves open, +100..+150, splits hard on CORROBORATION rather than
+# on price. Graded from signal_attribution joined to each sport's close ML:
+#
+#     +100..+150, 1 signal    21-35  37.50%  ROI -20.66%  -11.57u  z -2.23
+#     +100..+150, 2 signals    8-6   57.14%  ROI +28.29%   +3.96u  z +0.36
+#     +100..+150, 3+ signals   5-4   55.56%  ROI +13.78%   +1.24u  z +0.19
+#
+# and the same split holds across every price band, so it is not the price
+# wearing a disguise:
+#
+#     band          1 signal      2-3        4+
+#     <=-250          -1.65%    -3.70%    +7.73%
+#     -250..-150      -2.78%    +0.20%    +0.65%
+#     -150..-100      -7.65%    -2.03%   +11.23%
+#
+# 70.9% of picks in the dog band are single-signal, which is why the bucket
+# is big enough to matter: it is -11.57u of real loss. The multi-signal dog
+# buckets measure POSITIVE but at n=14 and n=9, so they are left alone
+# rather than promoted -- this gate only removes the measured-negative one.
+#
+# Why corroboration and not conviction: a lone signal's weight is usually a
+# PRIOR, not an earned rate (47 of 100 enabled NFL game signals sit at n<30
+# and 18 at no sample), so conviction on a one-signal pick is asserting
+# precision nothing supplied.
+ML_DOG_MIN_SIGNALS = int(os.environ.get('ML_DOG_MIN_SIGNALS', '2'))
+
 
 def apply_ml_dog_price_ceiling_gate(pp: dict | None, ctx: dict,
                                     sport: str = 'MLB') -> dict | None:
@@ -586,6 +614,69 @@ def apply_ml_dog_price_ceiling_gate(pp: dict | None, ctx: dict,
             'reason': (f'Moneyline withdrawn: side price +{o} is longer than '
                        f'the measured +{ML_DOG_PRICE_CEILING} ceiling, where '
                        f'graded picks run 9-30 for -38.49% ROI (n=39).'),
+        }
+        pp['tier'] = 'COVERAGE'
+    except Exception:
+        pass
+    return pp
+
+
+def apply_ml_dog_corroboration_gate(pp: dict | None, ctx: dict,
+                                    sport: str = 'MLB') -> dict | None:
+    """Withdraw a moneyline DOG backed by a single signal. Any tier.
+
+    See ML_DOG_MIN_SIGNALS for the measured band table. In short: inside the
+    +150 ceiling the dog band runs -20.66% on one signal (21-35, n=56,
+    z=-2.23) and positive on two or more, and the same ordering holds in
+    every favourite band too.
+
+    FAVOURITES ARE NOT TOUCHED. Single-signal favourites are the engine's
+    highest-volume bucket and only mildly negative (-3.72% on n=587); they
+    are a separate question with a separate fix, and widening this gate to
+    cover them would withdraw most of the card on a measurement that does
+    not support it.
+
+    AN UNCOUNTABLE TRAIL DOES NOT FIRE THE GATE. lr_v1 picks carry no
+    `_ensemble_sources`, so the signal count is unknown rather than one.
+    Gating on an absent field is how a guard ends up refusing everything it
+    cannot see; this passes and stamps why, so the skip is auditable rather
+    than silent.
+    """
+    try:
+        if not (pp and isinstance(pp, dict)):
+            return pp
+        if str(pp.get('type', '')).lower() != 'ml':
+            return pp
+        o = _read_ml_price(pp, ctx)
+        if o is None or o <= 0:
+            return pp                      # favourite, or no price quoted
+        srcs = pp.get('_ensemble_sources')
+        if not isinstance(srcs, list) or not srcs:
+            pp['_dog_corroboration_skipped'] = {
+                'reason': ('no _ensemble_sources on this pick, so the signal '
+                           'count is unknown rather than one -- gate not '
+                           'applied'),
+                'side_price': o,
+                'engine': pp.get('_engine'),
+            }
+            return pp
+        n = len(srcs)
+        if n >= ML_DOG_MIN_SIGNALS:
+            return pp
+        pp['_dog_corroboration'] = {
+            'side_price': o,
+            'signals': n,
+            'required': ML_DOG_MIN_SIGNALS,
+            'orig_tier': pp.get('tier'),
+            'sport': sport,
+            'basis': ('ml dogs by corroborating signal count: 1 signal '
+                      '21-35, 37.50%, ROI -20.66% (n=56, z=-2.23); '
+                      '2 signals 8-6 +28.29%; 3+ 5-4 +13.78%. Ordering '
+                      'holds inside every favourite price band too.'),
+            'reason': (f'Moneyline dog withdrawn: +{o} backed by {n} '
+                       f'signal, under the {ML_DOG_MIN_SIGNALS} the measured '
+                       f'split requires. One signal on a dog runs 21-35 for '
+                       f'-20.66% ROI (n=56).'),
         }
         pp['tier'] = 'COVERAGE'
     except Exception:
@@ -3690,6 +3781,12 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     # the publish gate, so a long-dog ml cannot reach a published
     # tier. Measured ceiling; see the gate for the band table.
     pp = apply_ml_dog_price_ceiling_gate(pp, ctx, sport=sport)
+    # 2026-12-04: the ceiling above stops at +150; INSIDE it the dog band
+    # splits on CORROBORATION, not price -- one signal 21-35 for -20.66%
+    # (n=56, z=-2.23) against positive on two or more, and the same
+    # ordering holds in every favourite band. Runs here so a lone-signal
+    # dog cannot reach a published tier. Favourites are untouched.
+    pp = apply_ml_dog_corroboration_gate(pp, ctx, sport=sport)
     if sport == 'NCAAF':
         pp = apply_ncaaf_large_spread_gate(pp, ctx)
         # 2026-09-30: measured dog/fav split on 256 graded sides — see the
@@ -3746,6 +3843,12 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     # the publish gate, so a long-dog ml cannot reach a published
     # tier. Measured ceiling; see the gate for the band table.
     pp = apply_ml_dog_price_ceiling_gate(pp, ctx, sport=sport)
+    # 2026-12-04: the ceiling above stops at +150; INSIDE it the dog band
+    # splits on CORROBORATION, not price -- one signal 21-35 for -20.66%
+    # (n=56, z=-2.23) against positive on two or more, and the same
+    # ordering holds in every favourite band. Runs here so a lone-signal
+    # dog cannot reach a published tier. Favourites are untouched.
+    pp = apply_ml_dog_corroboration_gate(pp, ctx, sport=sport)
     if sport == 'NFL':
         pp = apply_nfl_big_favourite_spread_cap(pp, ctx)
     # 2026-09-03 MLB TOTAL LR OVERRIDE — supervised total model.
