@@ -99,6 +99,14 @@ SUITES = [
     # than merely defined. No network call.
     ('ml dog corroboration (a lone signal on a dog)',
      [sys.executable, 'test_ml_dog_corroboration.py']),
+    # 2026-12-05. The factor forward series is the only clean evidence the
+    # leak-prone context columns will ever have, so its direction logic has
+    # to be right: a lower turnover rate points at the team with it, a lower
+    # defensive eFG likewise, a MISSING column must not vote at all, and an
+    # inverted close_spread must RAISE rather than write every row
+    # backwards. Its own --self-test covers those; no network, no writes.
+    ('factor forward series direction logic',
+     [sys.executable, 'audit_factor_forward_series.py', '--self-test']),
     # The NCAAB engine is the source of the card's NCAAB sides as of
     # 2026-12-01. Pins the sign map (close_spread is a HOME handicap, so
     # the away number is its negation -- getting it backwards publishes a

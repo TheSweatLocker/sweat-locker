@@ -1610,6 +1610,38 @@ jobs:
           cd mlb_pipeline
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh"             --label "stamp_ncaab_model_columns.py"             python stamp_ncaab_model_columns.py --days 3 --apply
 
+      # ══ 2026-12-05 · CAPTURE THE FACTORS BEFORE THE ROW IS REWRITTEN ══
+      # The context row does not stay still. The 12-04 NCAAB slate was
+      # feature-stamped BEFORE tip on 18 of 18 rows when the board was built
+      # at 15:00 ET, and the next morning the same 18 rows read 17 of 18
+      # stamped AFTER tip -- the enrichment re-ran once the results were
+      # known. So a factor post-mortem that reads the context row the
+      # morning after is reading values computed with the result in hand,
+      # and it would look completely reasonable.
+      #
+      # This step freezes which way each factor POINTED, pre-game, onto
+      # factor_forward_slates.pretip_snapshot. The grading step (see
+      # resolve_chain) scores against the frozen directions. Without this
+      # the grader skips every leak-prone factor rather than record it
+      # dirty, which is safe but leaves us with only the baselines.
+      #
+      # continue-on-error: a missed capture costs one night of factor
+      # evidence; it must never take the slate down. The script refuses
+      # outright if the table is absent, so an unapplied migration shows up
+      # as a clean refusal rather than a silent no-op.
+      - name: Freeze tonight's factor directions (pre-tip)
+        if: steps.effective_mode.outputs.mode == 'full'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --detector \
+            --label "audit_factor_forward_series.py --snapshot" \
+            python audit_factor_forward_series.py --snapshot --sport NCAAB
+
       # 2026-09-08 wired: grade NCAAB jerry_reads after resolver so
       # NCAAB doesn't wait on the MLB nightly for grading. Parallels
       # NBA/NHL wiring. NCAAB in RESULTS_TABLE already. Season starts

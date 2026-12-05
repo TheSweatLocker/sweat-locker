@@ -1,0 +1,791 @@
+# -*- coding: utf-8 -*-
+"""Record every factor's FORWARD record, one graded slate at a time.
+
+WHY THIS EXISTS. A single night's factor tally is worthless, and we proved
+it twice in three days. On 12-03, 17 of 23 NCAAB games went OVER, so every
+total factor read 73-93% on its OVER calls and 14-40% on its UNDER calls;
+the tally ranked `venue scoring vs close` first at 19-4. On 12-04, 5 of 18
+went over and that same factor went 4-13. Of the 21 factors present on both
+near-mirror nights, 15 flipped sign. They were reading the slate, not the
+games.
+
+WHY FORWARD AND NOT A BACKTEST. For the factors that matter most -- turnover
+rate, FT rate, eFG, h2h, money flow -- a backtest is impossible:
+`team_form_enriched_at` lands AFTER tip on roughly three quarters of
+ncaab_game_context rows, so their stored history contains the games they are
+meant to predict. Forward recording is the only clean evidence they can ever
+have. The walk-forward figures in BASELINE below are the ones that COULD be
+tested, over 8,866 games, and they are carried here so a forward run can be
+compared against something.
+
+WHAT IT GUARANTEES
+  * IDEMPOTENT. One row per (game_date, sport, factor, market, pointed) with
+    a unique index; a re-run upserts. A doubled night would inflate every
+    rate built on the table -- the same failure class as the 30,079 surplus
+    receipts.
+  * IT REFUSES A PARTIAL NIGHT. If any game on the slate has no final it
+    stops, because a slate recorded half-graded is a slate that will never
+    be completed and will quietly skew the series. --partial overrides and
+    stores games_settled so the gap is visible.
+  * IT STORES THE DIRECTION SPLIT. A factor is only interesting if it beats
+    break-even in BOTH directions; one-sided accuracy is the base rate.
+    Pooling that away is exactly what made the 12-03 read wrong.
+  * IT RECORDS THE LEAK STAMP. late_stamped counts context rows whose
+    feature columns were written after tip. A night with late_stamped > 0 is
+    recorded but is not clean evidence for the leak-prone columns.
+  * IT ASSERTS THE SPREAD CONVENTION before using it, against settled games.
+
+CLI
+    python audit_factor_forward_series.py                 # yesterday ET
+    python audit_factor_forward_series.py --date 2026-12-04
+    python audit_factor_forward_series.py --date 2026-12-04 --dry-run
+    python audit_factor_forward_series.py --report
+    python audit_factor_forward_series.py --self-test
+
+Exit 0 = recorded (or clean report), 1 = refused/failed, 2 = crashed.
+"""
+import argparse
+import collections
+import datetime
+import json
+import math
+import os
+import sys
+import time
+
+import requests
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding='utf-8')
+    except (AttributeError, ValueError, OSError):
+        pass
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (os.path.join(HERE, '.env'), os.path.join(os.path.dirname(HERE), '.env')):
+    if os.path.exists(_p):
+        try:
+            from dotenv import load_dotenv
+            load_dotenv(_p, override=False)
+        except ImportError:
+            pass
+
+SB = os.environ.get('SUPABASE_URL', '').rstrip('/')
+KEY = (os.environ.get('SUPABASE_SERVICE_ROLE_KEY')
+       or os.environ.get('SUPABASE_KEY') or '')
+H = {'apikey': KEY, 'Authorization': f'Bearer {KEY}'}
+HW = dict(H, **{'Content-Type': 'application/json',
+                'Prefer': 'resolution=merge-duplicates,return=representation'})
+
+SERIES_TABLE = 'factor_forward_series'
+SLATE_TABLE = 'factor_forward_slates'
+
+# NCAAB close_spread is a HOME HANDICAP. Asserted in _assert_convention
+# against settled games before anything uses it, because the convention
+# differs by sport (NFL stores a home MARGIN) and getting it backwards
+# inverts every row this script writes.
+HANDICAP_SPORTS = {'NCAAB', 'NBA', 'NHL', 'NCAAF'}
+
+# walk-forward hit rates over 8,866 NCAAB games, for the factors that could
+# be rebuilt from final scores. None = not testable on history, so the
+# forward series is the only evidence it will have.
+BASELINE = {
+    'my rating vs market': 0.4961,
+    'my rating gap (raw)': 0.4883,
+    'my SOS gap': 0.4903,
+    'my SOR gap': 0.4893,
+    'my season ATS gap': 0.4875,
+    'my venue ATS gap': 0.4858,
+    'my win% gap': 0.4904,
+    'my O/U tendency': 0.4991,
+    'venue scoring vs close': 0.5038,
+    'all-games scoring vs close': 0.4965,
+    'rest edge': 0.4916,
+    'BASELINE dog side': 0.5141,
+    'BASELINE home side': 0.4958,
+    'BASELINE over': 0.5024,
+}
+BREAKEVEN = 0.5238
+
+# ══ THE CONTEXT ROW IS REWRITTEN AFTER THE GAMES ════════════════════════
+# Measured while building this: the 12-04 slate was feature-stamped BEFORE
+# tip on 18 of 18 rows when the board was built at 15:00 ET, and the NEXT
+# DAY the same 18 rows read late_stamped 17 of 18. The enrichment re-ran
+# after the games finished.
+#
+# So a post-hoc read of ncaab_game_context does not recover what the factor
+# said before tip -- it recovers a value computed with the result known.
+# Grading these columns the morning after would build the series out of the
+# exact leakage the series exists to avoid, and it would look fine.
+#
+# Therefore: the factors below are only recorded when a PRE-TIP snapshot is
+# supplied with --factors-json. Without one they are skipped and said to be
+# skipped. The remaining factors are market-derived (the stored close and
+# open lines, the pre-tip money-flow archive, the baselines), which the
+# enrichment does not touch.
+LEAK_PRONE = {
+    'own eFG gap', 'eFG defence (lower better)', 'eFG crossed',
+    'turnover edge', 'off-reb edge', 'FT-rate edge',
+    'offence rating gap', 'defence rating gap', 'adj_em vs market',
+    'feed SOS gap', 'feed SOR gap', 'height edge', 'rest edge',
+    'stored cover% gap', 'h2h avg margin',
+    'my win% gap', 'my season ATS gap', 'my venue ATS gap',
+    'my rating vs market', 'my rating gap (raw)', 'my SOS gap', 'my SOR gap',
+    'venue scoring vs close', 'all-games scoring vs close',
+    'my O/U tendency', 'stored pace vs 68', 'tempo vs 68',
+    'h2h total vs close', 'our projection edge', 'our total edge',
+}
+
+# Column aliases. The board snapshot and the raw context row name the same
+# quantity differently -- `to_home` vs `home_to_o` -- and reading only the
+# snapshot spelling made every four-factor vote vanish silently on the
+# context-only path. Both spellings resolve here.
+ALIAS = {
+    'to_home': ('to_home', 'home_to_o'),
+    'to_away': ('to_away', 'away_to_o'),
+    'or_home': ('or_home', 'home_or_o'),
+    'or_away': ('or_away', 'away_or_o'),
+    'ftr_home': ('ftr_home', 'home_ftr_o'),
+    'ftr_away': ('ftr_away', 'away_ftr_o'),
+    'home_ht': ('home_ht', 'home_avg_ht_in'),
+    'away_ht': ('away_ht', 'away_avg_ht_in'),
+    'home_rest': ('home_rest', 'home_days_rest'),
+    'away_rest': ('away_rest', 'away_days_rest'),
+    'home_cover_pct': ('home_cover_pct', 'home_season_cover_pct'),
+    'away_cover_pct': ('away_cover_pct', 'away_season_cover_pct'),
+    'h2h_games': ('h2h_games', 'h2h_last5_games_played'),
+    'h2h_margin': ('h2h_margin', 'h2h_last5_avg_margin'),
+    'h2h_total': ('h2h_total', 'h2h_last5_avg_total'),
+}
+
+
+def pick(g, name):
+    """Read a field under either the snapshot or the context spelling."""
+    for k in ALIAS.get(name, (name,)):
+        if g.get(k) is not None:
+            return g.get(k)
+    return None
+
+
+def _get(table, select='*', retries=4, **params):
+    """Paged read with retry. A read timeout used to abort a whole build and
+    leave a stale artefact that then read as 'no data'."""
+    out, start = [], 0
+    while True:
+        h = dict(H, Range=f'{start}-{start + 999}')
+        p = dict(params, select=select)
+        chunk = None
+        for i in range(retries):
+            try:
+                r = requests.get(f'{SB}/rest/v1/{table}', headers=h, params=p,
+                                 timeout=180)
+                r.raise_for_status()
+                chunk = r.json()
+                break
+            except requests.exceptions.RequestException:
+                if i == retries - 1:
+                    raise
+                time.sleep(2 * (i + 1))
+        out.extend(chunk)
+        if len(chunk) < 1000:
+            return out
+        start += 1000
+
+
+def _table_exists(table):
+    try:
+        r = requests.get(f'{SB}/rest/v1/{table}', headers=dict(H, Range='0-0'),
+                         params={'select': 'id'}, timeout=60)
+        return r.status_code < 400
+    except requests.exceptions.RequestException:
+        return False
+
+
+def f(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def nz(s):
+    s = (s or '').lower()
+    for a, b in (('state', 'st'), ('.', ''), ('-', ' '), ('&', ' and '),
+                 ("'", '')):
+        s = s.replace(a, b)
+    return ''.join(c for c in s if c.isalnum())
+
+
+def recpct(s):
+    try:
+        a, b = str(s).split('-')[:2]
+        a, b = int(a), int(b)
+        return a / (a + b) if (a + b) else None
+    except Exception:
+        return None
+
+
+# ───────────────────────── the factor definitions ─────────────────────────
+# Each returns {name: +1 | -1} where +1 points at HOME (or OVER) and -1 at
+# AWAY (or UNDER). A factor with no value DOES NOT VOTE -- it is absent from
+# the dict rather than counted as 0, so a missing column can never be read
+# as a neutral opinion.
+def side_factors(g):
+    v = {}
+
+    def put(k, val):
+        x = f(val)
+        if x is not None and x != 0:
+            v[k] = 1 if x > 0 else -1
+
+    def gap(a, b):
+        x, y = f(pick(g, a)), f(pick(g, b))
+        return None if None in (x, y) else x - y
+
+    cs = f(g.get('close_spread'))
+    put('our projection edge', g.get('edge_home'))
+    put('my rating vs market', g.get('my_disagreement'))
+    put('my rating gap (raw)', gap('my_home_rating', 'my_away_rating'))
+    put('adj_em vs market', g.get('adj_em_vs_market'))
+    put('my SOS gap', gap('my_home_sos', 'my_away_sos'))
+    put('feed SOS gap', gap('home_sos', 'away_sos'))
+    put('feed SOR gap', gap('home_sor', 'away_sor'))
+    put('own eFG gap', gap('home_efg_o', 'away_efg_o'))
+    ed = gap('home_efg_d', 'away_efg_d')
+    put('eFG defence (lower better)', None if ed is None else -ed)
+    put('eFG crossed', gap('efg_cross_home', 'efg_cross_away'))
+    td = gap('to_home', 'to_away')
+    put('turnover edge', None if td is None else -td)
+    put('off-reb edge', gap('or_home', 'or_away'))
+    put('FT-rate edge', gap('ftr_home', 'ftr_away'))
+    put('offence rating gap', gap('home_adj_oe', 'away_adj_oe'))
+    od = gap('home_adj_de', 'away_adj_de')
+    put('defence rating gap', None if od is None else -od)
+    put('height edge', gap('home_ht', 'away_ht'))
+    put('rest edge', gap('home_rest', 'away_rest'))
+    for nm, hk, ak in (('my win% gap', 'my_home_su', 'my_away_su'),
+                       ('my season ATS gap', 'my_home_ats', 'my_away_ats'),
+                       ('my venue ATS gap', 'my_home_ats_venue',
+                        'my_away_ats_venue')):
+        a, b = recpct(g.get(hk)), recpct(g.get(ak))
+        if None not in (a, b):
+            put(nm, a - b)
+    put('stored cover% gap', gap('home_cover_pct', 'away_cover_pct'))
+    if f(pick(g, 'h2h_games')):
+        put('h2h avg margin', pick(g, 'h2h_margin'))
+    mv = f(g.get('spread_move'))
+    if mv:
+        # close - open on a HOME HANDICAP: more negative = home shortened
+        put('line move (toward)', -mv)
+    fl = g.get('flow') or {}
+    for mk, lbl in (('rl', 'money flow / spread'), ('ml', 'money flow / ML')):
+        s = fl.get(mk)
+        if isinstance(s, dict) and s.get('money') is not None:
+            pk = str(s.get('pick') or '').upper()
+            if pk in ('HOME', 'AWAY'):
+                sgn = 1 if pk == 'HOME' else -1
+                put(lbl, sgn * (f(s['money']) - 50))
+                d = f(s.get('div'))
+                if d is not None:
+                    put(lbl + ' divergence', sgn * d)
+    v['BASELINE home side'] = 1
+    if cs:
+        v['BASELINE dog side'] = 1 if cs > 0 else -1
+    return v
+
+
+def total_factors(g):
+    v = {}
+
+    def put(k, val):
+        x = f(val)
+        if x is not None and x != 0:
+            v[k] = 1 if x > 0 else -1
+
+    ct = f(g.get('close_total'))
+    put('our total edge', g.get('total_edge'))
+    put('venue scoring vs close', g.get('my_total_disagreement'))
+    mt = f(g.get('my_total_all'))
+    if None not in (mt, ct):
+        put('all-games scoring vs close', mt - ct)
+    pa = f(g.get('pace_avg'))
+    if pa is not None:
+        put('stored pace vs 68', pa - 68.0)
+    ht, at = f(g.get('home_tempo')), f(g.get('away_tempo'))
+    if None not in (ht, at):
+        put('tempo vs 68', (ht + at) / 2 - 68.0)
+    ho, ao = recpct(g.get('my_home_ou')), recpct(g.get('my_away_ou'))
+    if None not in (ho, ao):
+        put('my O/U tendency', (ho + ao) / 2 - 0.5)
+    put('total line move', g.get('total_move'))
+    h2 = f(pick(g, 'h2h_total'))
+    if None not in (h2, ct) and f(pick(g, 'h2h_games')):
+        put('h2h total vs close', h2 - ct)
+    fl = g.get('flow') or {}
+    s = fl.get('total')
+    if isinstance(s, dict) and s.get('money') is not None:
+        pk = str(s.get('pick') or '').upper()
+        if pk in ('OVER', 'UNDER'):
+            sgn = 1 if pk == 'OVER' else -1
+            put('money flow / total', sgn * (f(s['money']) - 50))
+            d = f(s.get('div'))
+            if d is not None:
+                put('money flow / total divergence', sgn * d)
+    v['BASELINE over'] = 1
+    return v
+
+
+SIDE_WORD = {1: 'HOME', -1: 'AWAY'}
+TOTAL_WORD = {1: 'OVER', -1: 'UNDER'}
+
+
+def _assert_convention(settled, sport):
+    """close_spread must be a HOME HANDICAP for this sport. Proven on
+    lopsided settled games: the favourite must carry the negative number."""
+    if sport not in HANDICAP_SPORTS:
+        raise SystemExit(f'{sport}: no asserted spread convention; refusing '
+                         f'to grade rather than guess one')
+    cand = [r for r in settled
+            if f(r.get('close_spread')) is not None
+            and abs(r['home_score'] - r['away_score']) >= 15
+            and abs(f(r['close_spread'])) >= 10]
+    if len(cand) < 3:
+        return None       # too thin to prove tonight; the season proof stands
+    agree = sum(1 for r in cand
+                if ((r['home_score'] - r['away_score']) > 0)
+                == (f(r['close_spread']) < 0))
+    rate = agree / len(cand)
+    if rate < 0.80:
+        raise SystemExit(
+            f'{sport} close_spread looks INVERTED: on {len(cand)} lopsided '
+            f'games the favourite won outright only {rate:.0%} of the time. '
+            f'Refusing to grade -- a flipped sign would write every row '
+            f'backwards.')
+    return f'{agree}/{len(cand)} lopsided games agree ({rate:.0%})'
+
+
+def snapshot(date, sport, dry=False):
+    """Capture, BEFORE TIP, which way each factor points on each game.
+
+    This has to run pre-game. The context row is rewritten after the games
+    -- 12-04 read 0 of 18 late-stamped when the board was built and 17 of 18
+    the next morning -- so the grader cannot recover the pre-tip direction
+    by re-reading it. Directions are what the grader needs, so directions
+    are what is stored.
+    """
+    ctx = _get(f'{sport.lower()}_game_context', '*', game_date=f'eq.{date}')
+    if not ctx:
+        print(f'no {sport} context rows for {date}')
+        return 1
+    late = sum(1 for c in ctx
+               if c.get('game_time_et') and c.get('team_form_enriched_at')
+               and str(c['team_form_enriched_at']) >= str(c['game_time_et']))
+    games = {}
+    for c in ctx:
+        g = dict(c)
+        g.update({'away': c.get('away_team'), 'home': c.get('home_team')})
+        key = f"{nz(c.get('away_team'))}|{nz(c.get('home_team'))}"
+        games[key] = {'side': side_factors(g), 'total': total_factors(g)}
+    nvotes = sum(len(v['side']) + len(v['total']) for v in games.values())
+    print(f'=== pre-tip snapshot · {sport} · {date} ===')
+    print(f'  {len(games)} game(s), {nvotes} factor direction(s) captured')
+    print(f'  late-stamped RIGHT NOW: {late} of {len(ctx)}'
+          + ('  <-- already contaminated before tip; the snapshot records '
+             'that' if late else '  (clean)'))
+    if late:
+        print('  WARNING: a non-zero count here means the enrichment had '
+              'already\n  re-run before tip, so even this capture is not '
+              'clean for those rows.')
+    if dry:
+        print('  [DRY RUN] nothing written')
+        return 0
+    row = {'game_date': date, 'sport': sport,
+           'games_settled': 0, 'games_on_slate': len(ctx),
+           'late_stamped': late,
+           'pretip_snapshot': games,
+           'snapshot_at': datetime.datetime.now(
+               datetime.timezone.utc).isoformat()}
+    r = requests.post(f'{SB}/rest/v1/{SLATE_TABLE}', headers=HW,
+                      params={'on_conflict': 'game_date,sport'},
+                      data=json.dumps([row]), timeout=120)
+    r.raise_for_status()
+    print('  stored on factor_forward_slates.pretip_snapshot')
+    print('  the post-game run will grade against this, not the rewritten '
+          'context row')
+    return 0
+
+
+def _load_pretip(date, sport):
+    """The stored pre-tip directions, if the snapshot step ran."""
+    try:
+        rows = _get(SLATE_TABLE, 'pretip_snapshot,snapshot_at',
+                    game_date=f'eq.{date}', sport=f'eq.{sport}')
+    except requests.exceptions.RequestException:
+        return None, None
+    if not rows:
+        return None, None
+    return rows[0].get('pretip_snapshot'), rows[0].get('snapshot_at')
+
+
+def build(date, sport, factors_json=None):
+    """Grade one slate. Returns (slate_row, counts) or raises SystemExit."""
+    ctx = _get(f'{sport.lower()}_game_context', '*', game_date=f'eq.{date}')
+    if not ctx:
+        raise SystemExit(f'no {sport} context rows for {date}')
+    res = _get(f'{sport.lower()}_game_results',
+               'game_date,home_team,away_team,home_score,away_score,'
+               'close_spread,close_total', game_date=f'eq.{date}')
+    settled = [r for r in res
+               if r.get('home_score') is not None
+               and r.get('away_score') is not None]
+    proof = _assert_convention(settled, sport)
+    fin = {(nz(r['away_team']), nz(r['home_team'])): r for r in settled}
+
+    late = sum(1 for c in ctx
+               if c.get('game_time_et') and c.get('team_form_enriched_at')
+               and str(c['team_form_enriched_at']) >= str(c['game_time_et']))
+
+    # the factor values come from the same builder the board uses, if a
+    # snapshot was handed in; otherwise straight off the context row.
+    # the stored pre-tip directions win over anything recomputed now
+    pretip, snap_at = _load_pretip(date, sport)
+    pretip = pretip if isinstance(pretip, dict) else {}
+    if pretip:
+        print(f'  using the pre-tip snapshot taken {str(snap_at)[:19]} '
+              f'({len(pretip)} games)')
+
+    snap = {}
+    if factors_json and os.path.exists(factors_json):
+        try:
+            d = json.load(open(factors_json, encoding='utf-8'))
+            for g in d.get('games', []):
+                snap[(nz(g.get('away')), nz(g.get('home')))] = g
+        except Exception as ex:                                # noqa: BLE001
+            print(f'  ! could not read {factors_json}: {ex}')
+
+    counts = collections.defaultdict(lambda: [0, 0])
+    skipped = set()
+    home = dog = over = sides = totals = joined = 0
+    for c in ctx:
+        key = (nz(c.get('away_team')), nz(c.get('home_team')))
+        fr = fin.get(key)
+        if not fr:
+            continue
+        joined += 1
+        g = dict(c)
+        g.update({'away': c.get('away_team'), 'home': c.get('home_team'),
+                  'edge_home': None})
+        g.update(snap.get(key) or {})
+        cs, ct = f(g.get('close_spread')), f(g.get('close_total'))
+        hs, as_ = fr['home_score'], fr['away_score']
+        margin, tot = hs - as_, hs + as_
+        sr = None if cs is None else (1 if margin + cs > 0
+                                      else (-1 if margin + cs < 0 else 0))
+        tr = None if ct is None else (1 if tot > ct
+                                      else (-1 if tot < ct else 0))
+        # A leak-prone factor is only trustworthy from a PRE-TIP snapshot.
+        # Reading it off the context row after the games is reading a value
+        # computed with the result known -- see LEAK_PRONE.
+        pkey = f'{key[0]}|{key[1]}'
+        stored = pretip.get(pkey) if pretip else None
+        pre = (key in snap) or bool(stored)
+        sv = (stored.get('side') if stored else None) or side_factors(g)
+        tv = (stored.get('total') if stored else None) or total_factors(g)
+        if sr in (1, -1):
+            sides += 1
+            home += (sr == 1)
+            if cs:
+                dog += ((1 if cs > 0 else -1) == sr)
+            for k, d in sv.items():
+                if k in LEAK_PRONE and not pre:
+                    skipped.add(k)
+                    continue
+                counts[(k, 'side', SIDE_WORD[d])][0 if d == sr else 1] += 1
+        if tr in (1, -1):
+            totals += 1
+            over += (tr == 1)
+            for k, d in tv.items():
+                if k in LEAK_PRONE and not pre:
+                    skipped.add(k)
+                    continue
+                counts[(k, 'total', TOTAL_WORD[d])][0 if d == tr else 1] += 1
+
+    slate = {'game_date': date, 'sport': sport,
+             'games_settled': joined, 'games_on_slate': len(ctx),
+             'home_covered': home, 'dog_covered': dog, 'went_over': over,
+             'sides_graded': sides, 'totals_graded': totals,
+             'late_stamped': late}
+    return slate, counts, proof, skipped
+
+
+def upsert(slate, counts, dry=False):
+    rows = [{'game_date': slate['game_date'], 'sport': slate['sport'],
+             'factor': k, 'market': m, 'pointed': p,
+             'right_n': w, 'wrong_n': l}
+            for (k, m, p), (w, l) in sorted(counts.items())]
+    if dry:
+        print(f'  [DRY RUN] would upsert 1 slate row and {len(rows)} factor '
+              f'rows; nothing written')
+        return len(rows)
+    r = requests.post(f'{SB}/rest/v1/{SLATE_TABLE}', headers=HW,
+                      params={'on_conflict': 'game_date,sport'},
+                      data=json.dumps([slate]), timeout=120)
+    r.raise_for_status()
+    for i in range(0, len(rows), 200):
+        r = requests.post(
+            f'{SB}/rest/v1/{SERIES_TABLE}', headers=HW,
+            params={'on_conflict': 'game_date,sport,factor,market,pointed'},
+            data=json.dumps(rows[i:i + 200]), timeout=120)
+        r.raise_for_status()
+    return len(rows)
+
+
+def report(sport):
+    try:
+        ser = _get(SERIES_TABLE, '*', sport=f'eq.{sport}')
+        sl = _get(SLATE_TABLE, '*', sport=f'eq.{sport}')
+    except requests.exceptions.RequestException as ex:
+        print(f'cannot read the series: {ex}')
+        return 1
+    if not ser:
+        print(f'no {sport} rows recorded yet')
+        return 0
+    print(f'=== {sport} FORWARD SERIES · {len(sl)} slate(s) ===')
+    print(f'{"date":12s} {"games":>6s} {"home":>7s} {"dog":>7s} {"over":>7s} '
+          f'{"late stamps":>12s}')
+    for s in sorted(sl, key=lambda x: str(x['game_date'])):
+        sd, td = s.get('sides_graded') or 0, s.get('totals_graded') or 0
+        print(f'{str(s["game_date"]):12s} {s["games_settled"]:6d} '
+              f'{(s.get("home_covered") or 0)}/{sd:<5d} '
+              f'{(s.get("dog_covered") or 0)}/{sd:<5d} '
+              f'{(s.get("went_over") or 0)}/{td:<5d} '
+              f'{s.get("late_stamped", 0):12d}')
+    agg = collections.defaultdict(lambda: [0, 0])
+    bydir = collections.defaultdict(lambda: collections.defaultdict(
+        lambda: [0, 0]))
+    nights = collections.defaultdict(lambda: collections.defaultdict(
+        lambda: [0, 0]))
+    for x in ser:
+        k = (x['factor'], x['market'])
+        agg[k][0] += x['right_n']
+        agg[k][1] += x['wrong_n']
+        bydir[k][x['pointed']][0] += x['right_n']
+        bydir[k][x['pointed']][1] += x['wrong_n']
+        nights[k][str(x['game_date'])][0] += x['right_n']
+        nights[k][str(x['game_date'])][1] += x['wrong_n']
+    print(f'\n{"factor":34s} {"mkt":5s} {"W-L":>9s} {"hit":>6s} {"z":>6s} '
+          f'{"base":>6s} {"dirs ok":>8s} {"nights+":>8s}')
+    out = []
+    for k, (w, l) in agg.items():
+        n = w + l
+        if n < 20:
+            continue
+        out.append((w / n, k, w, l, n))
+    for hit, k, w, l, n in sorted(out, reverse=True):
+        z = (hit - BREAKEVEN) / math.sqrt(0.25 / n)
+        b = BASELINE.get(k[0])
+        dirs = bydir[k]
+        okdirs = sum(1 for d, (a, c) in dirs.items()
+                     if (a + c) >= 5 and a / (a + c) > 0.5)
+        ndirs = sum(1 for d, (a, c) in dirs.items() if (a + c) >= 5)
+        nn = nights[k]
+        npos = sum(1 for d, (a, c) in nn.items()
+                   if (a + c) >= 5 and a / (a + c) > 0.5)
+        print(f'{k[0][:34]:34s} {k[1]:5s} {str(w)+"-"+str(l):>9s} '
+              f'{hit*100:5.1f}% {z:+6.2f} '
+              f'{(f"{b*100:.1f}%" if b else "--"):>6s} '
+              f'{f"{okdirs}/{ndirs}":>8s} {f"{npos}/{len(nn)}":>8s}')
+    print('\n  dirs ok  = directions (of those with n>=5) above 50%. A factor '
+          'above 50%\n             in only ONE direction is reading the base '
+          'rate.')
+    print('  nights+  = nights (of those with n>=5) above 50%. A factor that '
+          'flips\n             sign across mirror nights is not a signal.')
+    print(f'  z is against the {BREAKEVEN:.2%} break-even, not 50%.')
+    print('  base = the 8,866-game walk-forward hit rate where one exists; '
+          '"--" means\n         the column cannot be backtested and this '
+          'series is its only evidence.')
+    return 0
+
+
+def self_test():
+    """The direction logic, with no network and no writes."""
+    fails = []
+
+    def ck(label, got, want):
+        if got != want:
+            fails.append(f'{label}: got {got!r}, want {want!r}')
+
+    # a lower turnover rate is better, so HOME lower => points HOME
+    ck('turnover: home lower points HOME',
+       side_factors({'to_home': 15.0, 'to_away': 18.0}).get('turnover edge'), 1)
+    ck('turnover: home higher points AWAY',
+       side_factors({'to_home': 19.0, 'to_away': 18.0}).get('turnover edge'), -1)
+    # a lower defensive eFG is better
+    ck('eFG defence: home lower points HOME',
+       side_factors({'home_efg_d': 46.0, 'away_efg_d': 50.0})
+       .get('eFG defence (lower better)'), 1)
+    # a lower defence rating is better
+    ck('defence rating: home lower points HOME',
+       side_factors({'home_adj_de': 95.0, 'away_adj_de': 104.0})
+       .get('defence rating gap'), 1)
+    # a MISSING column must not vote at all
+    ck('a missing pair does not vote',
+       'turnover edge' in side_factors({'to_home': 15.0}), False)
+    ck('an equal pair does not vote',
+       'turnover edge' in side_factors({'to_home': 15.0, 'to_away': 15.0}),
+       False)
+    # the dog baseline follows the handicap sign
+    ck('dog baseline: home favoured points AWAY',
+       side_factors({'close_spread': -6.5}).get('BASELINE dog side'), -1)
+    ck('dog baseline: away favoured points HOME',
+       side_factors({'close_spread': 6.5}).get('BASELINE dog side'), 1)
+    ck('home baseline always points HOME',
+       side_factors({}).get('BASELINE home side'), 1)
+    # totals
+    ck('our total edge over the close points OVER',
+       total_factors({'total_edge': 4.0}).get('our total edge'), 1)
+    ck('our total edge under the close points UNDER',
+       total_factors({'total_edge': -4.0}).get('our total edge'), -1)
+    ck('over baseline always points OVER',
+       total_factors({}).get('BASELINE over'), 1)
+    ck('a line move up points OVER',
+       total_factors({'total_move': 2.0}).get('total line move'), 1)
+    # money flow carries the side it names, not the magnitude's sign
+    fl = {'flow': {'rl': {'pick': 'AWAY', 'money': 83, 'div': 17}}}
+    ck('flow on AWAY points AWAY',
+       side_factors(fl).get('money flow / spread'), -1)
+    ck('flow divergence follows the same side',
+       side_factors(fl).get('money flow / spread divergence'), -1)
+    # a flow reading at exactly 50% is no opinion
+    ck('flow at 50% does not vote',
+       'money flow / spread' in side_factors(
+           {'flow': {'rl': {'pick': 'HOME', 'money': 50}}}), False)
+    # an inverted spread convention must RAISE, not grade backwards
+    bad = [{'home_score': 50, 'away_score': 80, 'close_spread': -20.0},
+           {'home_score': 51, 'away_score': 81, 'close_spread': -21.0},
+           {'home_score': 52, 'away_score': 82, 'close_spread': -22.0}]
+    try:
+        _assert_convention(bad, 'NCAAB')
+        fails.append('an inverted close_spread did NOT raise')
+    except SystemExit:
+        pass
+    good = [{'home_score': 80, 'away_score': 50, 'close_spread': -20.0},
+            {'home_score': 81, 'away_score': 51, 'close_spread': -21.0},
+            {'home_score': 82, 'away_score': 52, 'close_spread': -22.0}]
+    try:
+        _assert_convention(good, 'NCAAB')
+    except SystemExit:
+        fails.append('a correct close_spread raised')
+    try:
+        _assert_convention(good, 'MLB')
+        fails.append('an unasserted sport did NOT refuse')
+    except SystemExit:
+        pass
+
+    if fails:
+        print('FAIL - factor forward series self-test')
+        for x in fails:
+            print(f'   {x}')
+        sys.stderr.write('factor forward series self-test FAILED:\n')
+        for x in fails:
+            sys.stderr.write(f'   {x}\n')
+        return 1
+    print('all factor forward series cases pass (direction logic, absent '
+          'columns do not vote, inverted convention raises)')
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--date', help='YYYY-MM-DD; default yesterday ET')
+    ap.add_argument('--sport', default='NCAAB')
+    ap.add_argument('--factors-json',
+                    help='optional board snapshot carrying the walk-forward '
+                         'fields (my_* / flow); context-only without it')
+    ap.add_argument('--partial', action='store_true',
+                    help='record a slate that is not fully settled')
+    ap.add_argument('--dry-run', action='store_true')
+    ap.add_argument('--snapshot', action='store_true',
+                    help='PRE-GAME: capture which way each factor points, '
+                         'before the context row is rewritten')
+    ap.add_argument('--report', action='store_true')
+    ap.add_argument('--self-test', action='store_true')
+    a = ap.parse_args()
+
+    if a.self_test:
+        return self_test()
+    if not SB or not KEY:
+        print('SUPABASE_URL / key missing')
+        return 1
+    if a.report:
+        return report(a.sport.upper())
+
+    sport = a.sport.upper()
+    # the snapshot runs on TODAY's slate; the grader on yesterday's
+    _now = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=5)
+    date = a.date or (_now if a.snapshot
+                      else _now - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
+
+    for t in (SERIES_TABLE, SLATE_TABLE):
+        if not _table_exists(t):
+            print(f'{t} does not exist. Apply '
+                  f'supabase/migrations/20261205a_factor_forward_series.sql '
+                  f'first.\nRefusing to run: writing this series anywhere '
+                  f'else would create a second source of truth.')
+            return 1
+
+    if a.snapshot:
+        return snapshot(date, sport, dry=a.dry_run)
+
+    slate, counts, proof, skipped = build(date, sport, a.factors_json)
+    print(f'=== factor forward series · {sport} · {date} ===')
+    if proof:
+        print(f'  close_spread convention asserted: {proof}')
+    print(f'  games on slate {slate["games_on_slate"]}, '
+          f'settled+joined {slate["games_settled"]}')
+    print(f'  sides graded {slate["sides_graded"]}, '
+          f'totals graded {slate["totals_graded"]}')
+    print(f'  home covered {slate["home_covered"]}, '
+          f'dog covered {slate["dog_covered"]}, '
+          f'over {slate["went_over"]}')
+    print(f'  feature columns stamped AFTER tip on '
+          f'{slate["late_stamped"]} row(s)'
+          + ('  <-- leak-prone factors are NOT clean evidence tonight'
+             if slate['late_stamped'] else '  (clean)'))
+
+    if skipped:
+        print(f'\n  SKIPPED {len(skipped)} leak-prone factor(s). No pre-tip '
+              f'snapshot was supplied, and the context row is rewritten '
+              f'after the games:\n  this slate read late_stamped '
+              f'{slate["late_stamped"]} today while the board saw 0 before '
+              f'tip. Pass --factors-json\n  with the snapshot taken before '
+              f'tip to record them.')
+        print(f'    {", ".join(sorted(skipped))[:300]}')
+    if slate['games_settled'] < slate['games_on_slate'] and not a.partial:
+        print(f'\nREFUSED: {slate["games_on_slate"] - slate["games_settled"]} '
+              f'game(s) on the slate have no final. A half-graded night will '
+              f'never be completed and would skew the series silently. '
+              f'Re-run when they settle, or pass --partial to record it '
+              f'with games_settled stored.')
+        return 1
+    if not counts:
+        print('\nREFUSED: no factor votes were produced. Nothing recorded.')
+        return 1
+
+    n = upsert(slate, counts, dry=a.dry_run)
+    print(f'\n  {"would record" if a.dry_run else "recorded"} {n} factor rows '
+          f'across {len(set((k[0], k[1]) for k in counts))} factors')
+    if not a.dry_run:
+        print('  re-running this date upserts the same keys; it cannot '
+              'double-count')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as ex:                                    # noqa: BLE001
+        print(f'CRASHED: {type(ex).__name__}: {ex}')
+        sys.exit(2)

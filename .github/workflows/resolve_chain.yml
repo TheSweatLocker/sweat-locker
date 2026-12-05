@@ -95,6 +95,34 @@ jobs:
         run: |
           python resolve_all_now.py --days "${{ github.event.inputs.days || 2 }}"
 
+      # ══ 2026-12-05 · SCORE YESTERDAY'S FACTORS, ONCE THE FINALS EXIST ══
+      # Runs AFTER the resolver, because it refuses a slate with any
+      # unsettled game rather than record a half-graded night that will
+      # never be completed. It grades against the pre-tip directions frozen
+      # by ncaab_pipeline, not the context row, which by now has been
+      # rewritten with the results known.
+      #
+      # Idempotent: unique on (game_date, sport, factor, market, pointed),
+      # so re-running the chain upserts instead of double-counting. A
+      # doubled night would inflate every rate built on the table.
+      #
+      # WHY IT EXISTS. On 12-03, 17 of 23 NCAAB games went OVER and the
+      # single-night tally ranked `venue scoring vs close` first at 19-4. On
+      # 12-04, 5 of 18 went over and the same factor went 4-13. Of 21
+      # factors present on both near-mirror nights, 15 flipped sign. One
+      # night's tally reads the slate, not the games; only an accumulated
+      # forward series can tell them apart.
+      - name: Score yesterday's factors into the forward series
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+          PYTHONIOENCODING: utf-8
+        working-directory: mlb_pipeline
+        run: |
+          python audit_factor_forward_series.py --sport NCAAB || true
+          python audit_factor_forward_series.py --sport NCAAB --report || true
+
       - name: Heartbeat — end
         if: always()
         continue-on-error: true
