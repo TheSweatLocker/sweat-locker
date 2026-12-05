@@ -78,6 +78,17 @@ SUITES = [
     # hard-lock still inspects the lists the app renders. Arithmetic only.
     ('unified floor fill at zero earned',
      [sys.executable, 'test_card_floor_zero_earned.py']),
+    # 2026-12-04. edge_weight tested the sample floor BEFORE the breakeven
+    # bar, so a signal with a known hit rate under its own bar collected
+    # RAMP_UP_PRIOR (0.50) whenever its sample was under 25 -- the largest
+    # weight the function emits, paid to the signals we have the most
+    # evidence against. 303 registry rows qualified (NFL 70), including
+    # injury_out at 9.5% right on n=21. Pins the ORDER: measured-bad earns
+    # 0 at any n, while the ramp-up still survives for a measured-GOOD thin
+    # signal, unmeasured still takes the floor, and the per-market bar is
+    # respected rather than a flat constant. No network call.
+    ('edge_weight: a bad measurement is not a missing one',
+     [sys.executable, 'test_edge_weight_bad_measurement.py']),
     # The NCAAB engine is the source of the card's NCAAB sides as of
     # 2026-12-01. Pins the sign map (close_spread is a HOME handicap, so
     # the away number is its negation -- getting it backwards publishes a

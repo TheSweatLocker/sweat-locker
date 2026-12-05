@@ -1515,6 +1515,52 @@ def edge_weight(hit_rate: Optional[float], n: int,
         return (UNMEASURED_FLOOR
                 if tier in ('DISCOVERY', 'UNVALIDATED', 'VALIDATED')
                 else UNMEASURED_FLOOR_UNKNOWN)
+    # ══ 2026-12-04 · A BAD MEASUREMENT IS NOT A MISSING ONE ═════════════
+    # The breakeven test below used to sit AFTER the sample floor, so a
+    # signal with a known hit rate UNDER its own bar never reached it: the
+    # n < SAMPLE_MIN_N branch returned RAMP_UP_PRIOR (0.50) first. That is
+    # the largest weight this function can emit, and it was going to the
+    # signals we have the most evidence against.
+    #
+    # Measured in signal_registry on 2026-12-04: 303 rows carry a hit rate
+    # on n<25, sit below their market's bar, and are not ANTI_VALIDATED --
+    # MLB 187, NFL 70, NCAAF 13, NCAAB 13, NHL 9, UFC 7, NBA 4. Every one
+    # collected 0.50, against the 0.124 a measured-GOOD signal earns at
+    # n=40 and 1pp of edge. The worst NFL cases:
+    #
+    #     injury_out                 9.5% right on n=21   -> paid 0.50
+    #     injury_body_part           9.1% on n=22         -> paid 0.50
+    #     COHORT_NFL_HEAVY_HOME_DOG 16.7% on n=24         -> paid 0.50
+    #
+    # COHORT_NFL_HEAVY_HOME_DOG is 4-20 on signal_was_right (z=-3.27), the
+    # only NFL signal with a significant verdict, and its NCAAF sibling at
+    # 28.1% is already ANTI_VALIDATED. It kept full weight here purely
+    # because its sample is 24 and the threshold is 25.
+    #
+    # The ramp-up prior exists for a signal with NO track record so new
+    # analytics can compete before accumulating a sample. It was never
+    # meant to shelter a signal with a BAD one. Testing the bar first is a
+    # correctness fix, not a tuning change: it can only ever REMOVE weight,
+    # and only from signals measured below the number they must beat to
+    # make money. Per apply_signal_weight_discipline's own rule, removing
+    # an unearned weight needs no new claim; paying weight for being wrong
+    # needs a very good one.
+    #
+    # NOT touched here: UNMEASURED_FLOOR / RAMP_UP_PRIOR themselves. Those
+    # are a scoring change across every sport and the note above requires a
+    # backtest first. One was run on 2026-12-04 over the 42 NFL picks
+    # carrying both a chosen and a runner-up trail: dropping the ramp from
+    # 0.50 to 0.05 flipped 1-2 picks and left the record at 23-19 in every
+    # variant, so the magnitude of the prior is NOT what drives the
+    # favourite bias. The signal POOL is -- 72.0% of NFL firings are on the
+    # favourite (784 v 305, z=+14.52) while favourite- and dog-side firings
+    # are equally accurate (53.3% v 53.1%), so the side with more signals
+    # wins the sum on count, not merit. That needs dog-side signals or a
+    # side-exposure normaliser, and a sample bigger than 42 to test on.
+    _be_bar = breakeven if breakeven is not None else BREAKEVEN
+    _bar_pre = _be_bar if baseline is None else max(baseline, _be_bar)
+    if hit_rate <= _bar_pre:
+        return 0.0
     # 2026-08-22: sample floor — n < SAMPLE_MIN_N produces noise, not
     # evidence. Below the threshold, ignore the edge formula and use
     # ramp-up prior instead. See constant docstring for CLE @ COL example.
