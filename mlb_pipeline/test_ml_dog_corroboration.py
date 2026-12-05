@@ -51,37 +51,63 @@ def main():
         if not cond:
             fails.append(label)
 
-    # ── a lone-signal dog is withdrawn ──
+    # ── a lone-signal dog is FADED to the other side at its real price ──
+    # A 37.50% bucket is a 62.50% bucket on the other side, and the flip
+    # held +4.00% / +10.74% across both halves, so withdrawing it would
+    # leave 15.7u unclaimed.
     pp = {'type': 'ml', 'side': 'AWAY', 'tier': 'STRONG', 'conviction': 70,
-          '_ensemble_sources': list(SRC1)}
-    out = DG.apply_ml_dog_corroboration_gate(dict(pp), ctx(away_ml=130),
+          'label': 'A ML', '_ensemble_sources': list(SRC1)}
+    out = DG.apply_ml_dog_corroboration_gate(
+        dict(pp), ctx(home_ml=-150, away_ml=130), sport='NFL')
+    check('lone-signal dog flips side', out.get('side') == 'HOME')
+    check('the fade is relabelled to the other team',
+          out.get('label') == 'H ML')
+    check('the fade carries the OTHER side price',
+          out.get('odds') == -150)
+    check('the fade tier is capped at LEAN, not left at STRONG',
+          out.get('tier') == DG.ML_DOG_FADE_TIER_CAP)
+    check('the fade is stamped with its measurement',
+          isinstance(out.get('_dog_faded'), dict)
+          and out['_dog_faded'].get('signals') == 1
+          and out['_dog_faded'].get('faded_to') == 'HOME')
+    check('the stamp keeps the original side/tier/label for the audit trail',
+          out['_dog_faded'].get('orig_side') == 'AWAY'
+          and out['_dog_faded'].get('orig_tier') == 'STRONG'
+          and out['_dog_faded'].get('orig_label') == 'A ML')
+    check('no gate error was swallowed', '_dog_gate_error' not in out)
+
+    # ── a fade that cannot be PRICED must withdraw, not ship unpriced ──
+    pup = {'type': 'ml', 'side': 'AWAY', 'tier': 'STRONG',
+           '_ensemble_sources': list(SRC1)}
+    oup = DG.apply_ml_dog_corroboration_gate(dict(pup), ctx(away_ml=130),
                                              sport='NFL')
-    check('lone-signal dog demoted to COVERAGE',
-          out.get('tier') == 'COVERAGE')
-    check('lone-signal dog stamped with the basis',
-          isinstance(out.get('_dog_corroboration'), dict)
-          and out['_dog_corroboration'].get('signals') == 1)
-    check('the stamp keeps the original tier for the audit trail',
-          out['_dog_corroboration'].get('orig_tier') == 'STRONG')
+    check('an unpriceable fade withdraws instead',
+          oup.get('tier') == 'COVERAGE' and '_dog_faded' not in oup)
+    check('an unpriceable fade keeps the original side',
+          oup.get('side') == 'AWAY')
+    check('an unpriceable fade says why',
+          'could not be priced' in
+          str((oup.get('_dog_corroboration') or {}).get('reason', '')))
 
     # ── two signals on the same dog is untouched ──
     pp2 = {'type': 'ml', 'side': 'AWAY', 'tier': 'STRONG',
            '_ensemble_sources': list(SRC2)}
-    out2 = DG.apply_ml_dog_corroboration_gate(dict(pp2), ctx(away_ml=130),
-                                              sport='NFL')
+    out2 = DG.apply_ml_dog_corroboration_gate(
+        dict(pp2), ctx(home_ml=-150, away_ml=130), sport='NFL')
     check('two-signal dog keeps its tier', out2.get('tier') == 'STRONG')
+    check('two-signal dog keeps its side', out2.get('side') == 'AWAY')
     check('two-signal dog is not stamped',
-          '_dog_corroboration' not in out2)
+          '_dog_corroboration' not in out2 and '_dog_faded' not in out2)
 
     # ── FAVOURITES are never touched, however thin ──
     for px in (-110, -150, -250, -800):
         pf = {'type': 'ml', 'side': 'HOME', 'tier': 'PRIME',
               '_ensemble_sources': list(SRC1)}
-        of = DG.apply_ml_dog_corroboration_gate(dict(pf), ctx(home_ml=px),
-                                                sport='NFL')
+        of = DG.apply_ml_dog_corroboration_gate(
+            dict(pf), ctx(home_ml=px, away_ml=abs(px) + 20), sport='NFL')
         check(f'favourite at {px} untouched', of.get('tier') == 'PRIME')
         check(f'favourite at {px} not stamped',
-              '_dog_corroboration' not in of)
+              '_dog_corroboration' not in of and '_dog_faded' not in of)
 
     # ── an uncountable trail does NOT fire the gate, and says so ──
     for trail in (None, [], 'not-a-list'):
@@ -89,8 +115,8 @@ def main():
               '_engine': 'lr_v1'}
         if trail is not None:
             pu['_ensemble_sources'] = trail
-        ou = DG.apply_ml_dog_corroboration_gate(dict(pu), ctx(away_ml=130),
-                                                sport='NFL')
+        ou = DG.apply_ml_dog_corroboration_gate(
+            dict(pu), ctx(home_ml=-150, away_ml=130), sport='NFL')
         check(f'uncountable trail ({trail!r}) keeps its tier',
               ou.get('tier') == 'STRONG')
         check(f'uncountable trail ({trail!r}) stamps the skip',
@@ -100,9 +126,9 @@ def main():
     pn = {'type': 'rl', 'side': 'AWAY', 'tier': 'STRONG', 'line': 3.5,
           '_ensemble_sources': list(SRC1)}
     check('a spread pick is a no-op',
-          DG.apply_ml_dog_corroboration_gate(dict(pn), ctx(away_ml=130),
-                                             sport='NFL').get('tier')
-          == 'STRONG')
+          DG.apply_ml_dog_corroboration_gate(
+              dict(pn), ctx(home_ml=-150, away_ml=130),
+              sport='NFL').get('tier') == 'STRONG')
     pnp = {'type': 'ml', 'side': 'AWAY', 'tier': 'STRONG',
            '_ensemble_sources': list(SRC1)}
     check('an unpriced ml is a no-op',

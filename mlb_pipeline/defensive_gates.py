@@ -587,6 +587,34 @@ ML_DOG_PRICE_CEILING = 150
 # precision nothing supplied.
 ML_DOG_MIN_SIGNALS = int(os.environ.get('ML_DOG_MIN_SIGNALS', '2'))
 
+# ══ 2026-12-05 · AND A 37% BUCKET IS A 63% BUCKET ON THE OTHER SIDE ══
+# ANDY: "if we know somehting hits 37% of the time why cant we use that data
+# as an anti signal?" He is right, and withdrawing the bucket left the money
+# on the table. Graded at the OPPOSITE side's own stored price, never -110:
+#
+#     lone-signal ml dog, +100..+150
+#         as published   21-35  37.50%  ROI -20.66%  -11.57u
+#         FADED          35-21  62.50%  ROI  +7.37%   +4.13u
+#         fade 1st half  17-11  60.71%  ROI  +4.00%   n=28
+#         fade 2nd half  18-10  64.29%  ROI +10.74%   n=28
+#
+# It survives the split. Withdrawing earns 0u, publishing as-is loses
+# 11.57u, fading makes 4.13u -- so the fade is the correct action and the
+# withdrawal was leaving 15.7u unclaimed.
+#
+# THE FADE IS SCOPED, NOT A BLANKET INVERSION, because the controls say so:
+# fading lone-signal FAVOURITES returns -11.47% (z=-10.44, negative in both
+# halves) and fading 2+ favourites -4.67%. And of six per-signal fade
+# candidates only two held both halves -- ncaaf_home_field_baseline went
+# +51.61% then -11.92%, ANCHOR +38.23% then -61.63%. A losing cell is not an
+# anti-signal; this one earned the flip by inverting out of sample, and the
+# others did not ([[feedback_a_fade_needs_a_negative_correlation]]).
+#
+# Tier is capped at LEAN. n=56 with both halves positive is a lean, not a
+# lock, and the conviction was earned for the side we are now leaving.
+ML_DOG_FADE = os.environ.get('ML_DOG_FADE', '1') == '1'
+ML_DOG_FADE_TIER_CAP = 'LEAN'
+
 
 def apply_ml_dog_price_ceiling_gate(pp: dict | None, ctx: dict,
                                     sport: str = 'MLB') -> dict | None:
@@ -663,24 +691,77 @@ def apply_ml_dog_corroboration_gate(pp: dict | None, ctx: dict,
         n = len(srcs)
         if n >= ML_DOG_MIN_SIGNALS:
             return pp
-        pp['_dog_corroboration'] = {
+        orig_side = str(pp.get('side') or '').upper()
+        if orig_side not in ('HOME', 'AWAY'):
+            return pp
+        orig_tier = pp.get('tier')
+        orig_label = pp.get('label')
+        stamp = {
             'side_price': o,
             'signals': n,
             'required': ML_DOG_MIN_SIGNALS,
-            'orig_tier': pp.get('tier'),
+            'orig_side': orig_side,
+            'orig_label': orig_label,
+            'orig_tier': orig_tier,
             'sport': sport,
             'basis': ('ml dogs by corroborating signal count: 1 signal '
                       '21-35, 37.50%, ROI -20.66% (n=56, z=-2.23); '
                       '2 signals 8-6 +28.29%; 3+ 5-4 +13.78%. Ordering '
                       'holds inside every favourite price band too.'),
-            'reason': (f'Moneyline dog withdrawn: +{o} backed by {n} '
-                       f'signal, under the {ML_DOG_MIN_SIGNALS} the measured '
-                       f'split requires. One signal on a dog runs 21-35 for '
-                       f'-20.66% ROI (n=56).'),
         }
-        pp['tier'] = 'COVERAGE'
-    except Exception:
-        pass
+        if not ML_DOG_FADE:
+            stamp['reason'] = (
+                f'Moneyline dog withdrawn: +{o} backed by {n} signal, under '
+                f'the {ML_DOG_MIN_SIGNALS} the measured split requires. One '
+                f'signal on a dog runs 21-35 for -20.66% ROI (n=56).')
+            pp['_dog_corroboration'] = stamp
+            pp['tier'] = 'COVERAGE'
+            return pp
+        # FADE IT. A 37.50% bucket is a 62.50% bucket on the other side, and
+        # the flip held +4.00% / +10.74% across the two halves.
+        other = 'AWAY' if orig_side == 'HOME' else 'HOME'
+        team = ctx.get('away_team' if other == 'AWAY' else 'home_team')
+        new_px = _read_ml_price({'type': 'ml', 'side': other}, ctx)
+        if team is None or new_px is None:
+            # Cannot name or price the other side, so the fade is not
+            # actionable. Withdraw rather than ship a side with no price --
+            # a label with no number is how an unpriced pick reaches a
+            # record.
+            stamp['reason'] = (
+                f'Moneyline dog withdrawn rather than faded: +{o} on {n} '
+                f'signal, and the opposite side has '
+                f'{"no stored price" if new_px is None else "no team name"} '
+                f'so the fade could not be priced.')
+            pp['_dog_corroboration'] = stamp
+            pp['tier'] = 'COVERAGE'
+            return pp
+        step = {'PRIME': ML_DOG_FADE_TIER_CAP, 'STRONG': ML_DOG_FADE_TIER_CAP,
+                'LEAN': ML_DOG_FADE_TIER_CAP, 'LIGHT_LEAN': 'LIGHT_LEAN',
+                'COVERAGE': 'COVERAGE'}
+        stamp['faded_to'] = other
+        stamp['faded_price'] = new_px
+        stamp['reason'] = (
+            f'FADED off {orig_label or orig_side}: a moneyline dog at +{o} '
+            f'backed by {n} signal runs 21-35 (37.50%, ROI -20.66%, n=56), '
+            f'and the other side at that price runs 35-21 (62.50%, '
+            f'ROI +7.37%), holding +4.00% and +10.74% across both halves. '
+            f'Tier capped at {ML_DOG_FADE_TIER_CAP} -- the conviction was '
+            f'earned for the side we just left.')
+        pp['side'] = other
+        pp['label'] = f'{team} ML'
+        pp['odds'] = new_px
+        pp['tier'] = step.get(str(orig_tier or 'LEAN').upper(),
+                              ML_DOG_FADE_TIER_CAP)
+        pp['_dog_faded'] = stamp
+    except Exception as ex:                                    # noqa: BLE001
+        # A bare `pass` here hid a NameError in this gate for its whole
+        # first draft: the gate silently did nothing and the pick shipped
+        # unchanged, which is indistinguishable from the gate deciding not
+        # to fire. Stamp the failure so a dead gate is visible on the row.
+        try:
+            pp['_dog_gate_error'] = f'{type(ex).__name__}: {str(ex)[:160]}'
+        except Exception:                                      # noqa: BLE001
+            pass
     return pp
 
 
