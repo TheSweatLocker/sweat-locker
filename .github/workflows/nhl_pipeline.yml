@@ -1112,6 +1112,38 @@ jobs:
             --label "repair_spread_labels.py (NHL)" \
             python repair_spread_labels.py --sport NHL --days 2 --apply
 
+      # == 2026-12-06 . THE TRIGGER ENFORCES; THIS DECIDES WHEN ==
+      # 20261206a extended enforce_pick_lock() to all six context tables, but
+      # the trigger only protects a STAMPED row (or one whose game has already
+      # started) -- the auto-stamp was deliberately removed on 09-29 because
+      # stamping on first publish froze the whole NFL season at its September
+      # state, 192 refused changes in one day. The schedule lives in
+      # lock_football_slate.py instead.
+      #
+      # It was scheduled for NFL and NCAAF only, so after the migration NHL
+      # had the enforcement and no stamper: a newly published pick stayed
+      # unprotected until its game started. That is exactly the window that
+      # broke on 12-06, when re-running the NCAAB resolver mid-afternoon
+      # rewrote primary_play under 17 already-published receipts.
+      #
+      # A daily sport needs no new lock window: the game is on its own slate
+      # day, so the module's `imminent` path (tip within 24h) covers it while
+      # LOCK_SLATE_DAYS and the app's read horizon still stop anything days
+      # out from being frozen.
+      #
+      # Runs after the pick is composed and gated, so it stamps the final
+      # pick rather than an intermediate one.
+      - name: Stamp the pick lock on today's NHL slate
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+            --label "lock_football_slate.py (NHL)" \
+            python lock_football_slate.py --sport NHL
+
       - name: Sync NHL jerry_reads from context
         continue-on-error: true
         env:

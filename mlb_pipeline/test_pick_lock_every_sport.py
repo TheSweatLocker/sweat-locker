@@ -162,6 +162,41 @@ def static_cases() -> list:
                   'ONE ENFORCEMENT POINT' in sql
                   and 'ONE ENFORCEMENT POINT' not in code))
 
+    # 6b. ENFORCEMENT WITHOUT A STAMPER IS HALF A GUARD.
+    # The trigger only protects a row that is STAMPED, or whose game has
+    # already started. The auto-stamp was deliberately removed on 09-29
+    # (stamping on first publish froze the whole NFL season at its September
+    # state, 192 refused changes in one day), so a scheduled stamper decides
+    # when. It covered NFL and NCAAF only, which left the four sports this
+    # migration enforces on with no stamper at all -- a newly published
+    # NCAAB pick would stay unprotected until tip, the exact window that
+    # broke on 12-06. MLB is excluded on purpose: no start timestamp, so
+    # nothing to compute `imminent` from.
+    lk = (HERE / 'lock_football_slate.py')
+    lsrc = lk.read_text(encoding='utf-8', errors='replace') if lk.exists() \
+        else ''
+    want_stamp = {'NFL', 'NCAAF', 'NCAAB', 'NBA', 'NHL'}
+    cases.append(('the stamper serves every sport the trigger enforces on, '
+                  'except MLB',
+                  all(f"'{s}':" in lsrc for s in want_stamp)
+                  and "'MLB':" not in lsrc.split('START_COL')[0]
+                  .split('CTX_TABLE')[-1]))
+    cases.append(('the stamper reads each sport\'s own start column, not a '
+                  'hard-coded kickoff_utc',
+                  'START_COL[sport]' in lsrc
+                  and "_iso(g.get('kickoff_utc'))" not in lsrc))
+    # and it has to be SCHEDULED, or it is the written-but-never-run trap
+    wf = HERE.parent / '.github' / 'workflows'
+    scheduled = set()
+    for s in want_stamp:
+        for p in wf.glob('*.y*ml'):
+            t = p.read_text(encoding='utf-8', errors='replace')
+            if 'lock_football_slate.py' in t and f'--sport {s}' in t:
+                scheduled.add(s)
+    cases.append((f'the stamper is scheduled for all five '
+                  f'({len(scheduled)}/5: {sorted(scheduled)})',
+                  scheduled == want_stamp))
+
     # 7. the Python verdict must match the SQL verdict
     rpp = _load_resolver()
     sb = rpp._same_bet

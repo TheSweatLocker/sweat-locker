@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Stamp pick_locked_at on the current football slate, on schedule.
+"""Stamp pick_locked_at on the current slate, on schedule.
+
+Serves NFL, NCAAF, NCAAB, NBA and NHL. The filename still says
+"football" because four workflows reference it by name and renaming it
+would be churn with a chance of silently de-scheduling a step.
 
 WHY THIS EXISTS
 ---------------
@@ -102,7 +106,48 @@ LOCK_IMMINENT_HOURS = 24
 # grade another. That is a records decision, not a constant.
 LOCK_SLATE_DAYS = 5
 
-CTX_TABLE = {'NFL': 'nfl_game_context', 'NCAAF': 'ncaaf_game_context'}
+# == 2026-12-06 . THE DB ENFORCES ON SIX SPORTS; THIS STAMPED TWO ==
+#
+# 20261206a extended enforce_pick_lock() to all six context tables. But the
+# trigger only protects a STAMPED row (or one whose game has started), and
+# the auto-stamp was deliberately removed on 2026-09-29 -- see this module's
+# header for why: stamping on first publish froze the whole NFL season at its
+# September state and produced 192 refused changes in one day. The schedule
+# lives here instead.
+#
+# So after the migration, the four new sports had the enforcement and no
+# stamper: a newly published NCAAB pick was unprotected until its game
+# started, which is exactly the window that broke on 12-06 (17 published
+# receipts rewritten mid-afternoon, 'Siena ML' @ -195 becoming
+# 'Quinnipiac ML').
+#
+# DAILY SPORTS NEED NO NEW SCHEDULE. `lock_active` encodes football's weekly
+# window; a daily sport's game is on its own slate day, so the `imminent`
+# path below (tip within LOCK_IMMINENT_HOURS) already covers it, and
+# LOCK_SLATE_DAYS plus the app's read horizon still bound it. That keeps the
+# 09-29 lesson intact -- nothing is frozen weeks out -- while closing the
+# publish-to-tip window the trigger alone cannot.
+CTX_TABLE = {
+    'NFL': 'nfl_game_context',
+    'NCAAF': 'ncaaf_game_context',
+    'NCAAB': 'ncaab_game_context',
+    'NBA': 'nba_game_context',
+    'NHL': 'nhl_game_context',
+}
+
+#: Each sport's own start-time column, matching the CASE in
+#: 20261206a_pick_lock_every_sport.sql. ncaab's `game_time_et` stores UTC
+#: despite its name (1,369/1,369 verified), so it is read RAW and not
+#: shifted ([[feedback_game_time_et_stores_utc]]). MLB is absent on purpose:
+#: it has no start timestamp at all, so there is nothing to compute
+#: `imminent` from and it keeps the trigger's coarse ET-date fallback.
+START_COL = {
+    'NFL': 'kickoff_utc',
+    'NCAAF': 'kickoff_utc',
+    'NCAAB': 'game_time_et',
+    'NBA': 'commence_time_utc',
+    'NHL': 'commence_time',
+}
 
 _ENV = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env')
 if os.path.exists(_ENV):
@@ -135,6 +180,9 @@ def _iso(s):
 
 def run(sport, dry=False, unlock=False, beyond_slate=False):
     tbl = CTX_TABLE[sport]
+    # One lookup, used everywhere below. Naming kickoff_utc directly is
+    # what limited this module to football.
+    kcol = START_COL[sport]
     today = _today_et()
     horizon = read_horizon(sport, on=today)
     now = datetime.now(timezone.utc)
@@ -142,8 +190,8 @@ def run(sport, dry=False, unlock=False, beyond_slate=False):
     r = requests.get(
         f'{SUPABASE_URL}/rest/v1/{tbl}',
         headers=HDRS,
-        params={'select': 'game_id,game_date,kickoff_utc,away_team,home_team,'
-                          'pick_locked_at,primary_play',
+        params={'select': f'game_id,game_date,{kcol},away_team,home_team,'
+                          f'pick_locked_at,primary_play',
                 'game_date': f'gte.{today}', 'limit': '500',
                 'order': 'game_date.asc'},
         timeout=30)
@@ -154,7 +202,7 @@ def run(sport, dry=False, unlock=False, beyond_slate=False):
 
     if unlock or beyond_slate:
         targets = [g for g in rows if g.get('pick_locked_at')
-                   and (_iso(g.get('kickoff_utc')) or now) > now]
+                   and (_iso(g.get(kcol)) or now) > now]
         if beyond_slate:
             # 2026-10-08 SCOPED UNLOCK. Measured: 80 upcoming NFL games were
             # stamped, out to 2027-01-10, with 65 of them BEYOND the slate
@@ -175,7 +223,7 @@ def run(sport, dry=False, unlock=False, beyond_slate=False):
             # LOCK_IMMINENT_HOURS.
             keep = []
             for g in targets:
-                ko = _iso(g.get('kickoff_utc'))
+                ko = _iso(g.get(kcol))
                 on_slate = bool(ko and (ko - now) <= timedelta(
                     days=LOCK_SLATE_DAYS))
                 imminent = bool(ko and (ko - now) <= timedelta(
@@ -238,7 +286,7 @@ def run(sport, dry=False, unlock=False, beyond_slate=False):
     for g in rows:
         if not g.get('primary_play') or g.get('pick_locked_at'):
             continue
-        ko = _iso(g.get('kickoff_utc'))
+        ko = _iso(g.get(kcol))
         if ko and ko <= now:
             continue                       # already started; trigger covers it
         gd = g.get('game_date')
