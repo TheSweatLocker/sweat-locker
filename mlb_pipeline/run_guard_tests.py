@@ -143,6 +143,25 @@ SUITES = [
     # total literal carries both a line and the cap. No network, no writes.
     ('total pick line + NCAAB totals cap',
      [sys.executable, 'test_total_line_repair.py']),
+    # 2026-12-06. ncaab_mc_simulator draws two independent normals, so the
+    # margin is normal and the DOG TAIL IS 2.7x TOO FAT: over 1,429 graded
+    # games, dog p<0.15 is n=432 where the sim expected 26.9 wins and got
+    # 10. Wilson95 on the actual rate [1.26%,4.21%] excludes the sim's
+    # 6.22%; Poisson P(X<=10|26.9)=0.00018. NCAAB-only -- NCAAF x1.18
+    # (n=79), NBA n=27, NFL n=14, NHL n=2, all tiny and all the other way --
+    # because only NCAAB schedules 30-point mismatches where a normal with
+    # sd 13.4 gives a 25-point favourite's opponent 3.1%.
+    #
+    # defensive_gates uses mc as a DISSENT brake, so an inflated dog tail
+    # makes it too permissive on exactly the longshots it exists to stop.
+    #
+    # Pins the shape rather than the number: full strength below 0.15,
+    # identity at and above 0.20, continuous and monotone across the ramp,
+    # home/away still complementary, never RAISES a dog probability, the
+    # raw value kept for reversibility, and MC_DOG_TAIL_K=1.0 disabling it.
+    # Arithmetic only -- no sims, no network.
+    ('ncaab mc dog-tail calibration',
+     [sys.executable, 'ncaab_mc_simulator.py', '--self-test']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower

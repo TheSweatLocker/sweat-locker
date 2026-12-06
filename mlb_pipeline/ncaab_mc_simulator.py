@@ -84,6 +84,116 @@ N_SIMS = 10_000
 HIGH_CONF_MARGIN_ABS = 5.0
 HIGH_CONF_STDDEV_MAX = 13.5
 
+# ══ 2026-12-06 · THE DOG TAIL WAS 2.7x TOO FAT ═══════════════════════════
+#
+# `mc_p_home = mean(margins > 0)` over margins that are normal by
+# construction (two independent normals, so the margin is normal with
+# sd = SIGMA_TEAM_SCORE*sqrt(2) ~ 13.4). Checked against the stored blobs,
+# Phi(mc_expected_margin / mc_stddev_margin) reproduces mc_p_home to a mean
+# absolute error of 0.0019 -- so the simulation IS the normal, exactly.
+#
+# A normal is wrong in the tail. Measured over 1,429 graded NCAAB games,
+# 2026-11-01..12-06, taking whichever side the sim put under 50%:
+#
+#   mc dog p    n     mc says   actual    gap     +-1SE
+#   0.00-0.05   210   0.025     0.005     -0.020  0.005
+#   0.05-0.10   124   0.075     0.032     -0.042  0.016
+#   0.10-0.15    98   0.126     0.051     -0.075  0.022
+#   0.15-0.20    87   0.174     0.161     -0.013  0.039   <- noise
+#   0.20-0.50   909     --        --      within 1.3 SE
+#
+# Pooled under 0.15: n=432, the sim expects 26.9 dog wins and got 10.
+# Wilson95 on the actual rate is [1.26%, 4.21%] and excludes the sim's
+# 6.22%; P(X<=10 | Poisson(26.9)) = 0.00018. Overstatement x2.69.
+#
+# IT IS NCAAB-ONLY, and that is the mechanism: only NCAAB schedules genuine
+# 30-point mismatches (D-I vs non-D-I), where a 25-point favourite
+# essentially never loses while a normal with sd 13.4 gives the dog 3.1%.
+# Same measurement on the other sports' blobs: NCAAF x1.18 (n=79, noise),
+# NBA n=27, NFL n=14, NHL n=2 -- all tiny and all pointing the other way.
+# So this correction lives here, in the NCAAB simulator, and nowhere else.
+#
+# WHAT WAS TRIED AND REJECTED. Two other fixes were fitted and measured
+# before this one:
+#
+#  * Platt scaling on logit(p_home), 2 params. Holdout logloss moved 0.003
+#    nats and the Brier verdict FLIPPED between splits (better walk-forward,
+#    worse odd/even). A global monotone map cannot fix a local tail.
+#  * Correcting the margin at its cause. The projected margin IS light on
+#    mismatches -- actual minus predicted is +3.57 at |margin| 20-30
+#    (n=199, +3.94 SE) and +6.24 at 30+ (n=55, +3.13 SE) -- and an OLS
+#    correction fits a stable b~1.14 on both splits. But it does not improve
+#    point accuracy (holdout margin MAE 9.162 -> 9.253 walk-forward, worse;
+#    9.764 -> 9.744 odd/even, better) because it trades the 495 close games,
+#    where the bias is -1.25, for the 254 blowouts; and it still leaves the
+#    tail x1.74 off. Nor is sigma the problem: the actual margin sd in the
+#    blowout bin is 14.78, LARGER than the 13.4 the sim uses.
+#
+# The defect is the tail SHAPE, so it is corrected at the probability.
+# The margin bias above is real and is NOT fixed here -- recorded so the
+# next person does not have to re-measure it.
+#
+# VALIDATION. Shrink factor fit on a train block, reported on a holdout,
+# twice. Holdout mean-absolute calibration error on the dog bins under 0.15:
+#
+#   walk-forward (cut 11-24)  K=0.415   0.0504 -> 0.0018
+#   odd/even                  K=0.223   0.0300 -> 0.0223
+#
+# and on the 0.15-0.50 band the ramp is meant not to disturb, 0.0011 ->
+# 0.0001 and 0.0046 -> 0.0020. Walk-forward improves logloss and Brier too;
+# odd/even improves Brier and leaves logloss flat (-0.00016 nats).
+#
+# K estimates: 0.415 / 0.223 / 0.372 full-sample. The DIRECTION is robust
+# and the magnitude is not, so the default takes the conservative end --
+# 0.40 shrinks LESS than the full-sample fit. Env-tunable, and setting
+# MC_DOG_TAIL_K=1.0 disables the correction outright.
+MC_DOG_TAIL_K = float(os.environ.get('MC_DOG_TAIL_K', '0.40'))
+#: Full strength below this dog probability...
+MC_DOG_TAIL_FULL = float(os.environ.get('MC_DOG_TAIL_FULL', '0.15'))
+#: ...ramping linearly back to no correction at this one. The ramp exists so
+#: there is no cliff: without it a dog at 0.149 would be shrunk to 0.060
+#: while one at 0.151 kept 0.151. 0.15/0.20 are where the measured gap stops
+#: clearing 1 SE, not round numbers chosen for looks.
+MC_DOG_TAIL_OFF = float(os.environ.get('MC_DOG_TAIL_OFF', '0.20'))
+
+
+def calibrate_dog_tail(p_home: float) -> tuple:
+    """(p_home_calibrated, meta or None). Pure, so --self-test drives it.
+
+    Shrinks whichever side the simulation puts under 50%, and gives the
+    complement to the favourite so the pair still sums to 1. Monotone in
+    p_home, and the identity for every dog probability at or above
+    MC_DOG_TAIL_OFF.
+    """
+    if not (0.0 <= p_home <= 1.0):
+        return p_home, None
+    k, full, off = MC_DOG_TAIL_K, MC_DOG_TAIL_FULL, MC_DOG_TAIL_OFF
+    if k >= 1.0:
+        return p_home, None
+    p_dog = min(p_home, 1.0 - p_home)
+    if p_dog >= off:
+        return p_home, None
+    if p_dog < full:
+        factor = k
+    else:
+        # linear ramp from k at `full` to 1.0 at `off`
+        span = off - full
+        factor = k + (1.0 - k) * ((p_dog - full) / span) if span > 0 else k
+    p_dog_cal = p_dog * factor
+    p_home_cal = p_dog_cal if p_home < 0.5 else 1.0 - p_dog_cal
+    return p_home_cal, {
+        'p_home_raw': round(p_home, 4),
+        'p_dog_raw': round(p_dog, 4),
+        'p_dog_calibrated': round(p_dog_cal, 4),
+        'factor': round(factor, 4),
+        'k': k, 'full_below': full, 'off_at': off,
+        'basis': ('NCAAB dog p<0.15 measured n=432: sim expected 26.9 wins, '
+                  'got 10 (x2.69); Wilson95 [1.26%,4.21%] excludes the '
+                  "sim's 6.22%; Poisson P(X<=10|26.9)=0.00018. Shrink "
+                  'validated on two holdouts, tail calibration error '
+                  '0.0504->0.0018 and 0.0300->0.0223.'),
+    }
+
 
 def _load_games(game_date: date) -> list:
     """Return today's ncaab_game_context rows with rating fields already joined."""
@@ -146,9 +256,15 @@ def simulate_game(home_adj_oe: float, home_adj_de: float, home_tempo: float,
     mean_total = float(np.mean(totals))
     p_home = float(np.mean(margins > 0))
 
+    # The dog tail is 2.7x too fat because the simulated margin is
+    # normal; see calibrate_dog_tail for the measurement and for the
+    # two fixes that were tried and rejected. The raw value is kept in
+    # the blob so this is reversible and auditable.
+    p_home_cal, _tail_meta = calibrate_dog_tail(p_home)
+
     blob = {
-        'mc_p_home': round(p_home, 4),
-        'mc_p_away': round(1.0 - p_home, 4),
+        'mc_p_home': round(p_home_cal, 4),
+        'mc_p_away': round(1.0 - p_home_cal, 4),
         'mc_expected_margin': round(mean_margin, 2),
         'mc_expected_total': round(mean_total, 2),
         'mc_stddev_margin': round(std_margin, 2),
@@ -161,6 +277,8 @@ def simulate_game(home_adj_oe: float, home_adj_de: float, home_tempo: float,
         'mc_neutral_site': bool(neutral),
         'generated_at': datetime.now(timezone.utc).isoformat(),
     }
+    if _tail_meta is not None:
+        blob['mc_dog_tail_calibration'] = _tail_meta
     if close_total is not None:
         blob['mc_p_over_line'] = round(float(np.mean(totals > float(close_total))), 4)
         blob['mc_line_used'] = float(close_total)
@@ -257,11 +375,119 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
     return n_ok
 
 
+def _self_test() -> int:
+    """Drives calibrate_dog_tail with literals. No network, no sims."""
+    cases = []
+    K, FULL, OFF = MC_DOG_TAIL_K, MC_DOG_TAIL_FULL, MC_DOG_TAIL_OFF
+
+    # full-strength band
+    p, m = calibrate_dog_tail(0.10)
+    cases.append(('an away dog at 0.10 shrinks by exactly K',
+                  abs(p - 0.10 * K) < 1e-9 and m is not None))
+    p, m = calibrate_dog_tail(0.90)
+    cases.append(('a HOME favourite at 0.90 takes the complement',
+                  abs(p - (1.0 - 0.10 * K)) < 1e-9))
+    # Calibrating a probability and calibrating its complement must give
+    # complementary answers, or the home and away sides of one game stop
+    # summing to 1.
+    a, _ = calibrate_dog_tail(0.08)
+    b, _ = calibrate_dog_tail(0.92)
+    cases.append(('calibrate(p) and calibrate(1-p) stay complements',
+                  abs(a - (1.0 - b)) < 1e-9))
+    cases.append(('each side plus its own complement is 1',
+                  abs(a + (1.0 - a) - 1.0) < 1e-12))
+
+    # Untouched band. Deliberately NOT testing 1.0-OFF: in floating point
+    # 1.0-0.2 gives a dog probability of 0.19999999999999996, a hair INSIDE
+    # the ramp, so it correctly returns a (numerically identical) value with
+    # a meta attached. Asserting `m is None` there tests float arithmetic,
+    # not the calibration.
+    # Each q here must leave the DOG above OFF: q=0.81 would not, it
+    # gives the dog 0.19, which is inside the ramp by design.
+    for q in (0.25, 0.40, 0.50, 0.60, 0.75, 0.79):
+        p, m = calibrate_dog_tail(q)
+        if abs(p - q) > 1e-12 or m is not None:
+            cases.append((f'p={q} must be untouched', False))
+            break
+    else:
+        cases.append((f'every dog p > {OFF} is the identity', True))
+
+    # The boundary itself: the value must not move materially, whichever
+    # side of the last float the dog probability lands on.
+    for q in (OFF, 1.0 - OFF):
+        p, _ = calibrate_dog_tail(q)
+        if abs(p - q) > 1e-9:
+            cases.append((f'p={q} moves at the boundary', False))
+            break
+    else:
+        cases.append((f'the {OFF} boundary does not move the value', True))
+
+    # the ramp: continuous at both ends, and no cliff in between
+    lo, _ = calibrate_dog_tail(FULL - 1e-6)
+    hi, _ = calibrate_dog_tail(FULL + 1e-6)
+    cases.append((f'continuous at the {FULL} edge', abs(lo - hi) < 1e-3))
+    near, _ = calibrate_dog_tail(OFF - 1e-6)
+    cases.append((f'continuous at the {OFF} edge',
+                  abs(near - (OFF - 1e-6)) < 1e-3))
+
+    # monotone in p_home across the whole range, which a cliff would break
+    xs = [i / 1000.0 for i in range(1001)]
+    ys = [calibrate_dog_tail(x)[0] for x in xs]
+    cases.append(('monotone non-decreasing in p_home',
+                  all(ys[i] <= ys[i + 1] + 1e-12 for i in range(len(ys) - 1))))
+
+    # it must only ever REDUCE a dog's probability
+    cases.append(('never raises a dog probability',
+                  all(min(y, 1 - y) <= min(x, 1 - x) + 1e-12
+                      for x, y in zip(xs, ys))))
+
+    # a coin flip is untouched, and the midpoint cannot move
+    p, m = calibrate_dog_tail(0.5)
+    cases.append(('0.5 is untouched', abs(p - 0.5) < 1e-12 and m is None))
+
+    # the kill switch
+    _k = MC_DOG_TAIL_K
+    try:
+        globals()['MC_DOG_TAIL_K'] = 1.0
+        p, m = calibrate_dog_tail(0.02)
+        cases.append(('MC_DOG_TAIL_K=1.0 disables it entirely',
+                      p == 0.02 and m is None))
+    finally:
+        globals()['MC_DOG_TAIL_K'] = _k
+
+    # out-of-range input is returned untouched rather than mangled
+    cases.append(('a nonsense probability is returned as-is',
+                  calibrate_dog_tail(1.7)[0] == 1.7
+                  and calibrate_dog_tail(-0.2)[0] == -0.2))
+
+    # provenance carries the raw value, so the change is reversible
+    _, m = calibrate_dog_tail(0.03)
+    cases.append(('provenance keeps the raw probability',
+                  bool(m) and m.get('p_home_raw') == 0.03
+                  and 'basis' in m))
+
+    # the measured direction: the sim said 6.22% under 0.15, actual 2.31%.
+    # The default K must land the 0.00-0.15 band inside the measured range.
+    mid = sum(calibrate_dog_tail(x)[0] for x in
+              (0.025, 0.075, 0.126)) / 3.0
+    cases.append((f'the default K={K} lands the tail near the measured 2.3%',
+                  0.010 <= mid <= 0.040))
+
+    bad = [n for n, ok in cases if not ok]
+    for n, ok in cases:
+        print(f'  {"PASS" if ok else "FAIL"}  {n}')
+    print(f'  {len(cases) - len(bad)}/{len(cases)} passed')
+    return 1 if bad else 0
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--game-date', help='YYYY-MM-DD; defaults to today')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--self-test', action='store_true')
     args = p.parse_args()
+    if args.self_test:
+        raise SystemExit(_self_test())
     gd = date.fromisoformat(args.game_date) if args.game_date else None
     run(gd, dry_run=args.dry_run)
 
