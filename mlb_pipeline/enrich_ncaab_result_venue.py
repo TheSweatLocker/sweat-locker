@@ -132,10 +132,17 @@ import requests
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
-for _l in open(os.path.join(_HERE, '.env')):
-    if '=' in _l and not _l.startswith('#'):
-        _k, _v = _l.split('=', 1)
-        os.environ.setdefault(_k.strip(), _v.strip())
+# == 2026-12-06 - .env IS GITIGNORED, SO CI HAS NONE ==
+# A bare open() here raised FileNotFoundError at import on every GitHub
+# run while the step's `continue-on-error: true` kept the run green.
+# Credentials arrive through the step `env:` instead; the os.environ
+# reads below still raise when they are absent from BOTH sources, which
+# is the correct failure. Pinned by test_dotenv_optional_in_ci.py.
+if os.path.exists(os.path.join(_HERE, '.env')):
+    for _l in open(os.path.join(_HERE, '.env'), encoding='utf-8'):
+        if '=' in _l and not _l.startswith('#'):
+            _k, _v = _l.split('=', 1)
+            os.environ.setdefault(_k.strip(), _v.strip())
 
 SB = os.environ['SUPABASE_URL'].rstrip('/')
 K = (os.environ.get('SUPABASE_SERVICE_ROLE_KEY')

@@ -50,10 +50,35 @@ import numpy as np
 import requests
 
 _HERE = Path(__file__).parent
-for _l in open(_HERE / '.env').read().split('\n'):
-    if '=' in _l and not _l.startswith('#'):
-        _k, _v = _l.split('=', 1)
-        os.environ.setdefault(_k.strip(), _v.strip())
+# == 2026-12-06 - THIS open() WAS UNGUARDED AND CI HAS NO .env ==
+# `.env` is gitignored, so on a GitHub runner the file does not exist and the
+# bare open() raised FileNotFoundError at import. The workflow step carries
+# `continue-on-error: true`, so the run stayed green while the script never
+# executed a single line.
+#
+# Measured from workflow_heartbeat: `ncaab_engine_score.py - exit 1 after 0s`
+# on EVERY ncaab_pipeline full/card_only run from 2026-12-01 onward, which is
+# every run since this file was added on 11-30 (d43a456a). It has never once
+# written a row from CI. The dates where ncaab_game_context.engine_score is
+# populated (12-01, 12-02, 12-05, 12-06) were all written by hand from this
+# machine; 12-03 reads 0/24 and 12-04 reads 14/18, which is what the column
+# looks like with no scheduled writer at all.
+#
+# `exit 1 after 0s` is the signature of an import crash, not a data problem
+# ([[feedback_exit_1_after_0s_is_an_import_crash]]) - the duration is the
+# tell, and it sat in the heartbeat table for five days.
+#
+# Every other NCAAB script in this chain already guards with
+# `if _env.exists()` and takes credentials from the environment the workflow
+# injects. This one now matches. The os.environ[...] reads below still raise
+# when credentials are absent from BOTH sources, which is the correct
+# failure: a missing key is fatal, a missing .env is not.
+_env = _HERE / '.env'
+if _env.exists():
+    for _l in _env.read_text().split('\n'):
+        if '=' in _l and not _l.startswith('#'):
+            _k, _v = _l.split('=', 1)
+            os.environ.setdefault(_k.strip(), _v.strip())
 SB = os.environ['SUPABASE_URL'].rstrip('/')
 K = os.environ.get('SUPABASE_SERVICE_ROLE_KEY') or os.environ['SUPABASE_KEY']
 H_READ = {'apikey': K, 'Authorization': f'Bearer {K}'}

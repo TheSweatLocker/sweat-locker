@@ -48,10 +48,18 @@ from pathlib import Path
 import numpy as np
 import requests
 
-for _l in open(Path(__file__).parent / '.env').read().split('\n'):
-    if '=' in _l and not _l.startswith('#'):
-        _k, _v = _l.split('=', 1)
-        os.environ.setdefault(_k.strip(), _v.strip())
+# == 2026-12-06 - .env IS GITIGNORED, SO CI HAS NONE ==
+# A bare open() here raised FileNotFoundError at import on every GitHub
+# run while the step's `continue-on-error: true` kept the run green.
+# Credentials arrive through the step `env:` instead; the os.environ
+# reads below still raise when they are absent from BOTH sources, which
+# is the correct failure. Pinned by test_dotenv_optional_in_ci.py.
+_env = Path(__file__).parent / '.env'
+if _env.exists():
+    for _l in _env.read_text().split('\n'):
+        if '=' in _l and not _l.startswith('#'):
+            _k, _v = _l.split('=', 1)
+            os.environ.setdefault(_k.strip(), _v.strip())
 SB = os.environ['SUPABASE_URL'].rstrip('/')
 K = os.environ.get('SUPABASE_SERVICE_ROLE_KEY') or os.environ['SUPABASE_KEY']
 H = {'apikey': K, 'Authorization': 'Bearer ' + K}

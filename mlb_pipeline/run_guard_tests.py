@@ -99,6 +99,28 @@ SUITES = [
     # than merely defined. No network call.
     ('ml dog corroboration (a lone signal on a dog)',
      [sys.executable, 'test_ml_dog_corroboration.py']),
+    # 2026-12-06. `.env` is gitignored, so CI has none, and
+    # ncaab_engine_score.py read it with a bare open() -- FileNotFoundError at
+    # IMPORT on every run since the file was added 11-30, under a step with
+    # continue-on-error, so the run stayed green and the column was written
+    # only by hand (0/24 on 12-03, 14/18 on 12-04). Fixing that file alone did
+    # NOT fix it: it importlib-loads ncaab_engine_v1.py, which carried the same
+    # bug spelled differently, so a grep for one form missed the other. This
+    # actually imports every scheduled script in a directory with no .env.
+    ('.env must be optional on a CI runner',
+     [sys.executable, 'test_dotenv_optional_in_ci.py', '--static-only']),
+    # 2026-12-06. Companion to the above, for the schedule rather than the
+    # code. mc/panel were never broken -- 100% filled on all nine NCAAB slate
+    # dates -- but every cron lands 5-8h late (median 6.95h, n=116), so the
+    # earliest lens write of the day arrived 14:10 ET and the 12-04/12-05
+    # slates were stamped 21:00 and 20:47 ET, after the whole slate tipped.
+    # Pins that a full-mode slot still lands before noon ET at the measured
+    # offset, that nothing fires before 05:00 UTC (the previous ET day), that
+    # every slot has an explicit mode case rather than a silent fallthrough,
+    # and that all four lens writers run through run_step.sh so the next
+    # crash reaches workflow_heartbeat instead of a collapsed log line.
+    ('ncaab lens schedule + failure visibility',
+     [sys.executable, 'test_ncaab_lens_schedule.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower

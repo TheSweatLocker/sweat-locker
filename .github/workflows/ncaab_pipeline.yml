@@ -14,6 +14,52 @@ on:
     # CBB is nightly during season (Nov-Mar). Off-season these fire as no-ops
     # (Odds API returns 0 events, game_context builds nothing). Cheap to leave
     # scheduled year-round rather than gating on month.
+    # ══ 2026-12-06 · NOTHING BUILT THE LENSES IN THE ET MORNING ══
+    #
+    # ANDY: "fix the mc and panel cron". They were never broken: measured
+    # 2026-12-06, mc_probabilities and panel_prediction are 100% filled on
+    # all nine NCAAB slate dates from 11-28 to 12-06. What is broken is WHEN.
+    #
+    # Measured from workflow_heartbeat, n=116 firings since 11-01:
+    #
+    #   cron (UTC)    n  median late   nominal ET -> median landing ET
+    #   23 11 * * *  31      7.79h     06:23 -> 14:10 ET
+    #   23 14 * * *  30      7.44h     09:22 -> 16:49 ET
+    #   41 16 * * *   5      6.83h     11:41 -> 18:30 ET
+    #   41 18 * * *   5      6.66h     13:41 -> 20:20 ET
+    #   23 20 * * *  31      5.41h     15:22 -> 20:47 ET
+    #   all slots   116      6.95h  (p90 11.39h, max 22.16h)
+    #
+    # Every slot lands 5-8h after its nominal time, so the EARLIEST lens
+    # write of the day arrived at 14:10 ET median. The mc `generated_at`
+    # stamps confirm it end to end: the 12-04 slate's lenses were written
+    # 12-04 21:00 ET and the 12-05 slate's 12-05 20:47 ET -- both AFTER the
+    # whole slate had tipped. A board built at 09:00 ET finds the columns
+    # empty because on those days they genuinely did not exist yet, which is
+    # what got reported twice as "the cron is not firing".
+    #
+    # WHY MORE SLOTS, AND WHY THIS HOUR. The delay is a per-day systemic
+    # offset, not per-slot noise: within-day spread across slots is a tight
+    # 2.62h median while the day's MINIMUM lateness ranges 0.22h to 19.89h,
+    # and only 1 of 34 days had any slot land within 3h. So firing the same
+    # hours more often buys nothing -- every slot inherits that day's queue.
+    # But the offset SHRINKS as the nominal hour gets later (+7.78h at 06:23
+    # ET falling to +5.42h at 15:22 ET), which means an earlier nominal slot
+    # really does land earlier, and the offset is large and stable enough to
+    # compensate for deliberately.
+    #
+    # 05:23 UTC is the earliest hour that is SAFE, and the bound is the ET
+    # date, not the queue: UTC 00:00-04:59 is the PREVIOUS ET day, so a
+    # pre-05:00 cron that fired close to on time (0.22h observed) would
+    # build yesterday's slate over today's. At 05:23 UTC an on-time firing
+    # lands 00:36 ET, still the correct date, and the median +7.8h offset
+    # puts it near 08:20 ET -- an actual morning build.
+    #
+    # Mode is `full` (the case below is explicit, though the default already
+    # is). Every build step is an upsert and the enrichers refuse past dates
+    # and tipped games on their own, so the later slots still refine this
+    # one and an early run cannot corrupt a game that has started.
+    - cron: '23 5 * * *'    # 12:23am ET nominal -> ~8:20am ET actual — the morning lens build
     - cron: '23 14 * * *'   # 10am ET  — morning slate build (Odds + context + Jerry)
     - cron: '23 20 * * *'   # 4pm  ET  — pre-tip refresh (Odds movement, externals)
     - cron: '23 11 * * *'   # 7am  ET  — overnight resolver (last night's finals + cohorts)
@@ -150,6 +196,13 @@ jobs:
             SCHED="${{ github.event.schedule }}"
             echo "cron that fired: '${SCHED:-<none>}'"
             case "$SCHED" in
+              '23 5 * * *')   echo "mode=full"          >> $GITHUB_OUTPUT ;;
+              # 2026-12-06: the 10am slate build had NO case of its own and
+              # reached `full` only by falling through to `*)`. That is the
+              # silent-fallthrough this block's own header warns about -- it
+              # is how kenpom_only stayed dead from August to 11-03. Explicit
+              # now, so a future edit to the default cannot retire it quietly.
+              '23 14 * * *')  echo "mode=full"          >> $GITHUB_OUTPUT ;;
               '23 11 * * *')  echo "mode=resolver_only" >> $GITHUB_OUTPUT ;;
               '23 20 * * *')  echo "mode=card_only"     >> $GITHUB_OUTPUT ;;
               '23 15 * * 1')  echo "mode=kenpom_only"   >> $GITHUB_OUTPUT ;;
@@ -934,7 +987,16 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
-          python ncaab_panel_predictor.py
+          # run_step.sh, not a bare `python`: this step is
+          # continue-on-error, so a bare invocation leaves a crash in
+          # nothing but a collapsed log line. On 2026-12-05/06 "panel
+          # 0/N" read as a cron that never fired; the heartbeat shows
+          # every slot fired. A wrapped step writes step_failed with
+          # the stderr tail, which is how ncaab_engine_score.py's
+          # 5-day import crash was finally found.
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+            --label "ncaab_panel_predictor.py" \
+            python ncaab_panel_predictor.py
 
       # 2026-08-25: materialize the panel into ncaab_team_efficiency so
       # downstream consumers (lens framework, PPP/tempo comparisons) can
@@ -1043,7 +1105,12 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
-          python ncaab_mc_simulator.py
+          # Wrapped for the same reason as the Panel step above: a
+          # continue-on-error step that is not wrapped cannot report
+          # its own failure.
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+            --label "ncaab_mc_simulator.py" \
+            python ncaab_mc_simulator.py
 
       # ══ 2026-11-30 · INDEPENDENT LENS PANEL ═══════════════════
       # Writes ncaab_game_context.lens_panel: four spread lenses (ratings,
