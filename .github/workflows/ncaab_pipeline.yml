@@ -1310,6 +1310,29 @@ jobs:
             --label "apply_pick_gates_post_pass.py (NCAAB)" \
             python apply_pick_gates_post_pass.py --sport NCAAB --apply
 
+      # == 2026-12-06 . NCAAB WAS THE ONLY SPORT WITHOUT THIS STEP ==
+      # repair_spread_labels.py has run nightly for NBA, NCAAF, NFL and NHL
+      # since 11-05 and was never wired for NCAAB. Measured over
+      # 2026-11-01..12-06: NCAAB held 147 stored picks with line=None against
+      # 0 in each of the other four sports. 100 of the 147 were TOTALS whose
+      # label already printed the number and whose close_total was present --
+      # so the tool also had to learn totals, since it skipped anything that
+      # was not rl/spread and registering NCAAB alone would have repaired
+      # none of them.
+      #
+      # A pick carrying line=None is stamped NO_LINE by posted_market_gate
+      # and can neither publish nor grade. Runs AFTER the gate post-pass so
+      # it repairs what that pass has just screened.
+      - name: Repair picks published without a line (NCAAB)
+        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh"             --label "repair_spread_labels.py (NCAAB)"             python repair_spread_labels.py --sport NCAAB --days 2 --apply
+
       - name: Sync NCAAB jerry_reads from ctx
         if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'card_only'
         continue-on-error: true

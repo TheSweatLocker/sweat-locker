@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -81,13 +82,51 @@ H_WRITE = {**H_READ, 'Content-Type': 'application/json',
 #: than guessed (feedback_edge_formula_sign_audit).
 CFG = {
     'NBA':   ('nba_game_context', 'close_spread', False),
+    'NCAAB': ('ncaab_game_context', 'close_spread', False),
     'NCAAF': ('ncaaf_game_context', 'close_spread', False),
     'NFL':   ('nfl_game_context', 'close_spread', True),
     'NHL':   ('nhl_game_context', 'close_puckline', False),
 }
 
 #: Market code per sport, for a label that still cannot get a number.
-MARKET_CODE = {'NBA': 'ATS', 'NCAAF': 'ATS', 'NFL': 'ATS', 'NHL': 'PL'}
+MARKET_CODE = {'NBA': 'ATS', 'NCAAB': 'ATS', 'NCAAF': 'ATS', 'NFL': 'ATS',
+               'NHL': 'PL'}
+
+#: sport -> the total column on that sport's context table. A sport absent
+#: here has its totals skipped rather than guessed, exactly as CFG does for
+#: spreads.
+TOTAL_COL = {
+    'NBA': 'close_total', 'NCAAB': 'close_total', 'NCAAF': 'close_total',
+    'NFL': 'close_total', 'NHL': 'close_total',
+}
+
+#: == 2026-12-06 - NCAAB WAS THE ONLY SPORT LEFT OUT, AND TOTALS THE ONLY
+#: SHAPE LEFT OUT ==
+#:
+#: This tool was scheduled for NBA, NCAAF, NFL and NHL and never for NCAAB,
+#: and it skipped every pick whose type was not rl/spread. Measured
+#: 2026-12-06 over 11-01..12-06: NCAAB held 147 picks with line=None against
+#: 0 in each of the other four sports, and 100 of the 147 were TOTALS whose
+#: label already printed the number and whose close_total was present. So
+#: registering NCAAB without teaching this tool totals would have repaired
+#: none of them.
+#:
+#: THE NUMBER COMES FROM THE LABEL, NOT THE CLOSE. The spread path below
+#: rebuilds both line and label from the current close, which is right for a
+#: label built before any line had landed. A total is the opposite case: the
+#: label already carries the number that was PUBLISHED, and the close moves
+#: afterwards -- Wyoming @ Denver on 11-14 reads label 'Under 149.5' against
+#: a close_total now 150.5. Taking the close would restate a published pick
+#: at a number nobody was offered, which is the one thing a repair must
+#: never do ([[feedback_grade_at_the_published_line]]). So: parse the label,
+#: and fall back to the close only when the label carries no number at all.
+_NUM = re.compile(r'[-+]?\d+(?:\.\d+)?')
+
+
+def _line_from_label(label) -> float | None:
+    """The number a total label printed, or None if it printed none."""
+    m = _NUM.search(str(label or ''))
+    return _f(m.group(0)) if m else None
 
 
 def _f(v):
@@ -133,10 +172,69 @@ def run(date_from: str, days: int, apply: bool, sports: list):
             pp = row.get('primary_play')
             if not isinstance(pp, dict) or not pp:
                 continue
-            if str(pp.get('type') or '').lower() not in ('rl', 'spread'):
+            _ptype = str(pp.get('type') or '').lower()
+            if _ptype not in ('rl', 'spread', 'total'):
                 continue
             if pp.get('line') is not None:
                 ok += 1
+                continue
+
+            # ---- totals: the label is the source of truth, see TOTAL_COL --
+            if _ptype == 'total':
+                _lab_line = _line_from_label(pp.get('label'))
+                _close_tot = _f(row.get(TOTAL_COL.get(sport, '')))
+                _src = ('label' if _lab_line is not None
+                        else 'close' if _close_tot is not None else None)
+                if _src is None:
+                    stuck += 1
+                    print(f'    - still no number: {pp.get("label")!r} '
+                          f'(label carries none and '
+                          f'{TOTAL_COL.get(sport)}={row.get(TOTAL_COL.get(sport, ""))})')
+                    continue
+                _line = _lab_line if _src == 'label' else _close_tot
+                new_pp = dict(pp)
+                new_pp['line'] = _line
+                # Label deliberately UNCHANGED when it already printed the
+                # number: restating a published pick is not a repair.
+                new_pp['_label_repair'] = {
+                    'from': pp.get('label'), 'to': pp.get('label'),
+                    'line': _line,
+                    'source': (f'label text (published number; '
+                               f'{TOTAL_COL.get(sport)}='
+                               f'{row.get(TOTAL_COL.get(sport, ""))})'
+                               if _src == 'label'
+                               else f'{tbl}.{TOTAL_COL.get(sport)}={_line}'),
+                    'at': datetime.now(timezone.utc).isoformat(),
+                    'note': ('total pick carried line=None while its label '
+                             'already printed the number; line set from the '
+                             'label so the published number is preserved'
+                             if _src == 'label' else
+                             'total pick carried line=None and a bare label; '
+                             'line taken from the context row'),
+                }
+                print(f'    {str(pp.get("label"))[:26]:26s} -> line={_line:g} '
+                      f'(from {_src}, label unchanged)')
+                if not apply:
+                    fixed += 1
+                    continue
+                pr = requests.patch(f'{SB}/rest/v1/{tbl}', headers=H_WRITE,
+                                    timeout=60,
+                                    params={'game_id': f'eq.{row["game_id"]}',
+                                            'game_date':
+                                                f'eq.{row["game_date"]}'},
+                                    json={'primary_play': new_pp})
+                good = False
+                if pr.status_code in (200, 201):
+                    back = pr.json() or []
+                    good = bool(back) and (
+                        (back[0].get('primary_play') or {}).get('line')
+                        == _line)
+                if good:
+                    fixed += 1
+                else:
+                    failed += 1
+                    print(f'      ! NOT CONFIRMED (HTTP {pr.status_code}) — '
+                          f'a lock trigger may be reverting it')
                 continue
             sp = _f(row.get(spcol))
             side = str(pp.get('side') or '').upper()

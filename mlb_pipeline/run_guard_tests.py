@@ -121,6 +121,28 @@ SUITES = [
     # crash reaches workflow_heartbeat instead of a collapsed log line.
     ('ncaab lens schedule + failure visibility',
      [sys.executable, 'test_ncaab_lens_schedule.py']),
+    # 2026-12-06. Both NCAAB total branches in ncaab_resolve_primary_play
+    # built 'label': f'{side} {close_total}' and never set 'line', so
+    # posted_market_gate stamped the pick NO_LINE and it could neither
+    # publish nor grade: 100 of 1,312 stored NCAAB picks, every one a total,
+    # every one with close_total present; NBA/NCAAF/NFL/NHL all 0, because
+    # repair_spread_labels.py was scheduled for them and NCAAB was the only
+    # sport absent from its CFG -- and totals the only shape it skipped, so
+    # registering NCAAB alone would have repaired none of the 100.
+    #
+    # The missing line was ALSO masking a missing tier cap: the NO_LINE stamp
+    # force-demoted the tier to COVERAGE, which is what NCAAB_TOTAL_TIER_CAP
+    # would have done anyway. Setting the line put 6 uncapped UNDER totals at
+    # PRIME/STRONG on the 12-06 board. Stored NCAAB totals graded at their
+    # PUBLISHED line are 123-121, 50.4% (+-3.2) on n=244 vs a 52.38%
+    # breakeven, so the cap stands and now lives in both writers.
+    #
+    # Pins the published-number rule (label 'Under 149.5' beats a close that
+    # has since moved to 150.5), that a repair never rewrites a label that
+    # already had a number, that no ml literal gains a line, and that every
+    # total literal carries both a line and the cap. No network, no writes.
+    ('total pick line + NCAAB totals cap',
+     [sys.executable, 'test_total_line_repair.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower

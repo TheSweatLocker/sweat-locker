@@ -88,7 +88,8 @@ if _env.exists():
 #: The moneyline tier ceiling lives in ncaab_game_context so both writers
 #: of primary_play share one number. See the measurement table beside it,
 #: and the note in resolve() below for why this file needed it too.
-from ncaab_game_context import NCAAB_ML_TIER_CAP  # noqa: E402
+from ncaab_game_context import (NCAAB_ML_TIER_CAP,  # noqa: E402
+                                NCAAB_TOTAL_TIER_CAP)  # noqa: E402
 
 #: Worst ML price NCAAB will SELECT. Module-level so the gate can be
 #: A/B-replayed (set it to -1e9 to measure the board without it) rather than
@@ -645,9 +646,32 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
         side = 'Over' if total_edge > 0 else 'Under'
         primary_play = {
             'type': 'total',
-            'tier': tier if tier != 'PASS' else 'STRONG',
+            # == 2026-12-06 - THE TOTALS CAP LIVED IN ONLY ONE WRITER ==
+            # ncaab_game_context.compute_primary_play applies
+            # NCAAB_TOTAL_TIER_CAP; this resolver runs AFTER it and
+            # REPLACES primary_play, and it never applied the cap -- the
+            # exact failure its own line-497 note names
+            # ([[feedback_fix_every_writer_to_the_table]]). It went
+            # unnoticed because these picks also carried line=None, so
+            # posted_market_gate stamped them NO_LINE and force-demoted
+            # the tier to COVERAGE -- the bug was masking the missing
+            # cap. Setting `line` above removed the masking and put 6
+            # uncapped UNDER totals at PRIME/STRONG on the 12-06 board.
+            # The cap is the measured policy and the measurement still
+            # holds, so it is applied here as the ML cap already is.
+            'tier': NCAAB_TOTAL_TIER_CAP,
             'label': f'{side} {close_total}',
+            # 2026-12-06: `line` was never set here while the label
+            # carried the number, so posted_market_gate stamped the
+            # pick NO_LINE and it could not publish or grade: 100 of
+            # 1,312 stored NCAAB picks, every one a total, every one
+            # with close_total present. NCAAB was the only sport
+            # affected. Same expression as the label, so the two agree
+            # by construction rather than by a later repair.
+            'line': close_total,
             'sub': f'{total_majority}/3 total lens agreement, {abs(total_edge):.1f}pt edge',
+            '_total_cap': {'from': tier, 'to': NCAAB_TOTAL_TIER_CAP,
+                           'why': 'NCAAB totals do not clear the vig: stored total picks graded at their PUBLISHED line are 123-121, 50.4% (+-3.2) on n=244 against a 52.38% breakeven, and the only prices stored cover 71 of 244 so the ROI on them is not a record. Measured 2026-12-06.'},
             'signal_floor': 78,
             'lenses_agreeing': total_votes['over' if total_edge > 0 else 'under'],
         }
@@ -670,9 +694,20 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
         side = 'Over' if total_edge > 0 else 'Under'
         primary_play = {
             'type': 'total',
-            'tier': tier,
+            # Same cap as branch 2 above, same reason.
+            'tier': NCAAB_TOTAL_TIER_CAP,
             'label': f'{side} {close_total}',
+            # 2026-12-06: `line` was never set here while the label
+            # carried the number, so posted_market_gate stamped the
+            # pick NO_LINE and it could not publish or grade: 100 of
+            # 1,312 stored NCAAB picks, every one a total, every one
+            # with close_total present. NCAAB was the only sport
+            # affected. Same expression as the label, so the two agree
+            # by construction rather than by a later repair.
+            'line': close_total,
             'sub': f'{total_majority}/3 total lens lean, {abs(total_edge):.1f}pt edge',
+            '_total_cap': {'from': tier, 'to': NCAAB_TOTAL_TIER_CAP,
+                           'why': 'NCAAB totals do not clear the vig: stored total picks graded at their PUBLISHED line are 123-121, 50.4% (+-3.2) on n=244 against a 52.38% breakeven, and the only prices stored cover 71 of 244 so the ROI on them is not a record. Measured 2026-12-06.'},
             'signal_floor': 55,
         }
 
