@@ -649,6 +649,234 @@ def apply_ml_dog_price_ceiling_gate(pp: dict | None, ctx: dict,
     return pp
 
 
+#: == 2026-12-06 . TWO SURFACES, OPPOSITE SIDES, ONE GUARANTEED LOSS ==
+#:
+#: ANDY, on which surface should yield: "Fade since it sbetter right?"
+#: Measured, and yes -- but only on SPREADS, and that is the whole gate.
+#:
+#: consistency_watchdog's `cross_surface_opposite_sides` had been CRITICAL on
+#: an NBA game (fade: Orlando, sweat_card: Cleveland). It is not a glitch.
+#: Over 2026-09-01..12-06, every opposite-side collision between the Fade and
+#: a curated surface is on the SPREAD market -- 11 of 11, six against
+#: sweat_card and five against sharp_card, across NBA and NCAAF. In every one
+#: the Fade took the DOG and the curated surface took the FAVOURITE, so the
+#: pair goes exactly 1-1 by construction and the vig is a guaranteed loss on
+#: a user who holds both.
+#:
+#: WHO IS RIGHT, on the market that actually collides (graded, posted odds):
+#:
+#:     fade / rl        84-64   56.8% (+-4.1)   ROI  +7.93%   n=147
+#:     sharp_card / rl  70-73   49.0% (+-4.2)   ROI  -4.19%   n=119
+#:     sweat_card / rl  32-42   43.2% (+-5.8)   ROI -14.02%   n=62
+#:
+#: All three clear n>=30 and the Fade is 12 to 22 points of ROI ahead. Note
+#: BOTH curated surfaces are negative on spreads with or without a
+#: collision, so declining to publish the curated side is an improvement on
+#: its own terms -- this gate does not rest on the Fade being right, only on
+#: the curated spread being wrong.
+#:
+#: SPREADS ONLY, because the Fade is NOT better anywhere else:
+#:
+#:     fade / total     31-35   47.0% (+-6.2)   ROI  -8.82%   n=66
+#:     sweat_card/total 43-20   68.3% (+-6.3)   ROI +30.30% at -110, n=63
+#:     sharp_card / ml 133-76   63.6% (+-3.5)   ROI  +5.43%   n=204
+#:
+#: and the Fade has no graded `ml` cell at all. A gate that let the Fade win
+#: every collision would hand totals to a -8.82% surface.
+#:
+#: SPREAD BANDS, because the edge is not flat across the line. At
+#: |line| <= 7, where the collisions actually sit, the two surfaces are
+#: mirror images and both cells are well powered:
+#:
+#:     fade       |line| <= 7   46-30   60.5%   ROI +14.79%   n=75
+#:     sharp_card |line| <= 7   37-51   42.0%   ROI -12.24%   n=80
+#:
+#: a 27-point gap. Above 7 neither surface has a supported claim
+#: (fade 7.5-10.5 +2.30% n=41 and >10.5 -1.24% n=31; sharp_card n=24
+#: and n=23). The gate still resolves those collisions toward the
+#: Fade -- any resolution removes a guaranteed loss, and on a thin
+#: cell that costs nothing measurable -- but the thinness is recorded
+#: here so nobody later mistakes it for evidence.
+#:
+#: WHY WITHDRAW RATHER THAN FLIP. The Fade publishes its own play, so
+#: withdrawing the curated pick leaves the user
+#: with ONE actionable side instead of two contradictory ones -- the Fade's,
+#: the better one. Flipping the curated pick onto the Fade's side would
+#: double the same bet across surfaces and inflate the record with one
+#: outcome counted twice.
+#:
+#: WHY NOT AT THE RECEIPT LAYER. receipt_invariants.check_line_coherence
+#: already settled that question for this exact shape: refusing the second
+#: receipt leaves a pick visible on a surface with NO receipt behind it, and
+#: an unrecorded play cannot be graded at all. So the collision has to be
+#: resolved where the pick is CHOSEN, which is here, in the one chain both
+#: cards read through.
+#:
+#: The head-to-head record decides nothing and is deliberately not used:
+#: fade 5-6 against curated 6-5 on n=11, both +-15.1.
+FADE_COLLISION_GATE = os.environ.get('FADE_COLLISION_GATE', '1') == '1'
+
+#: Markets this gate governs. `total` and `ml` are deliberately absent --
+#: see the table above.
+FADE_COLLISION_MARKETS = frozenset({'rl', 'spread', 'puckline', 'pl'})
+
+
+#: (sport, game_date) -> {(game_id, market): side}. One read per date per
+#: process; the Fade publishes once a day and this gate is called per pick.
+_FADE_SIDES_CACHE: dict = {}
+
+
+def _fade_published_sides(sport: str, game_date: str) -> dict | None:
+    """{(game_id, market): HOME/AWAY} for the Fade's PUBLISHED plays.
+
+    == 2026-12-06 . THE FIRST VERSION OF THIS READ THE WRONG COLUMN ==
+    It read `consensus_fade_flag` / `consensus_fade_side` off the context
+    row, which is a DIFFERENT feature -- `detect_consensus_fade.py` writes
+    those, and they carry no market. Measured before shipping: the gate
+    would have withdrawn 0 of 640 spread picks, because NCAAB/NBA/NHL have
+    no such columns at all and NCAAF/NFL have them with the flag true on
+    zero rows. A dead gate that reads green
+    ([[feedback_zero_audit_rows_prove_a_guard_never_fired]],
+    [[feedback_absent_key_makes_a_gate_dead]]).
+
+    The Fade surface is built by `generate_the_fade.py` from `line_snapshot`
+    public splits, and its plays carry (game_id, market, pick_side). Its
+    cache key is ambiguous -- `fade_public_{date}` rows exist with a
+    different payload shape and no market -- so the gate reads the
+    PUBLISHED RECEIPT instead, which is unambiguous, is the same thing
+    consistency_watchdog compares, and cannot drift from what the user was
+    shown.
+
+    ORDERING. The Fade runs in its own workflow (`the_fade.yml`), not
+    `daily_card.yml`, so it can publish after the cards compose -- today it
+    landed 20:59Z. When that happens this returns no entry for the game and
+    the gate does nothing on that run; `apply_pick_gates_post_pass.py` then
+    re-applies the gates later and catches it. The gate is idempotent, so a
+    second application is harmless.
+
+    Returns None when the read FAILS, which the caller treats as "do not
+    judge" -- distinct from {} meaning "the Fade published nothing".
+    """
+    key = (str(sport or '').upper(), str(game_date or ''))
+    if key in _FADE_SIDES_CACHE:
+        return _FADE_SIDES_CACHE[key]
+    if not key[1]:
+        return None
+    sb = os.environ.get('SUPABASE_URL')
+    k = (os.environ.get('SUPABASE_SERVICE_ROLE_KEY')
+         or os.environ.get('SUPABASE_KEY'))
+    if not sb or not k:
+        return None
+    try:
+        r = requests.get(
+            f'{sb.rstrip("/")}/rest/v1/public_receipts',
+            headers={'apikey': k, 'Authorization': f'Bearer {k}'}, timeout=20,
+            params={'select': 'game_id,market,pick_side,pick_line,pick_label',
+                    'game_date': f'eq.{key[1]}', 'surface': 'eq.fade',
+                    'sport': f'eq.{key[0]}', 'limit': '500'})
+        if r.status_code != 200:
+            return None
+        out = {}
+        for x in (r.json() or []):
+            gid = str(x.get('game_id') or '')
+            mkt = str(x.get('market') or '').lower()
+            side = str(x.get('pick_side') or '').upper().strip()
+            if not gid or not mkt or side not in ('HOME', 'AWAY'):
+                continue
+            out[(gid, mkt)] = side
+        _FADE_SIDES_CACHE[key] = out
+        return out
+    except requests.exceptions.RequestException:
+        return None
+
+
+def _fade_side(ctx: dict, market: str) -> str | None:
+    """The side the Fade published on this game and market, or None."""
+    if not isinstance(ctx, dict):
+        return None
+    idx = _fade_published_sides(ctx.get('sport') or '',
+                                ctx.get('game_date') or '')
+    if not idx:
+        return None
+    gid = str(ctx.get('game_id') or '')
+    if not gid:
+        return None
+    # The Fade files spreads under 'rl'; a caller may arrive with another
+    # spelling, so try the pick's own market and then 'rl'.
+    for mk in (str(market or '').lower(), 'rl'):
+        hit = idx.get((gid, mk))
+        if hit:
+            return hit
+    return None
+
+
+def apply_fade_collision_gate(pp: dict | None, ctx: dict,
+                              sport: str = 'MLB') -> dict | None:
+    """Withdraw a curated SPREAD pick when the Fade holds the other side.
+
+    See FADE_COLLISION_GATE for the measurement. Totals and moneylines are
+    untouched, and so is a spread the Fade agrees with.
+    """
+    try:
+        if not FADE_COLLISION_GATE:
+            return pp
+        if not (pp and isinstance(pp, dict)):
+            return pp
+        market = str(pp.get('type') or pp.get('market') or '').lower()
+        if market not in FADE_COLLISION_MARKETS:
+            return pp
+        side = str(pp.get('side') or '').upper().strip()
+        if side not in ('HOME', 'AWAY'):
+            # Without a readable side the collision cannot be judged. Say so
+            # rather than pass silently: a gate that abstains quietly is how
+            # three sports ran ungated for two months.
+            out = dict(pp)
+            out['_fade_collision_skipped'] = (
+                f'spread pick carries side={pp.get("side")!r}, so the Fade '
+                f'collision could not be judged')
+            return out
+        fade = _fade_side(ctx, market)
+        if fade is None and not isinstance(
+                _fade_published_sides(ctx.get('sport') or '',
+                                      ctx.get('game_date') or ''),
+                dict):
+            # The read failed. Say so rather than letting an
+            # unreadable Fade look like a Fade with no play.
+            out = dict(pp)
+            out['_fade_collision_skipped'] = (
+                'could not read the Fade\'s published plays for this '
+                'date, so the collision was not judged')
+            return out
+        if fade is None or fade == side:
+            return pp
+        out = dict(pp)
+        out['conviction'] = 0
+        out['tier'] = 'COVERAGE'
+        out['_fade_collision'] = {
+            'withdrawn_side': side,
+            'fade_side': fade,
+            'market': market,
+            'sport': sport,
+            'fade_pct': ctx.get('consensus_fade_pct'),
+            'fade_n': ctx.get('consensus_fade_n'),
+            'why': ('the Fade holds the other side of this spread and the '
+                    'Fade is the better surface on spreads: fade/rl +7.93% '
+                    'on n=147 against sharp_card/rl -4.19% (n=119) and '
+                    'sweat_card/rl -14.02% (n=62). Publishing both sides '
+                    'makes one a guaranteed loss, and the curated spread is '
+                    'negative on its own terms.'),
+        }
+        return out
+    except Exception as _e:                                    # noqa: BLE001
+        # A gate must never be the reason a card fails to build, but a
+        # swallowed exception is how the dog gate silently did nothing for a
+        # day. Stamp it and move on.
+        out = dict(pp) if isinstance(pp, dict) else pp
+        if isinstance(out, dict):
+            out['_fade_collision_error'] = f'{type(_e).__name__}: {_e}'
+        return out
+
+
 def apply_ml_dog_corroboration_gate(pp: dict | None, ctx: dict,
                                     sport: str = 'MLB') -> dict | None:
     """Withdraw a moneyline DOG backed by a single signal. Any tier.
@@ -3868,6 +4096,13 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     # ordering holds in every favourite band. Runs here so a lone-signal
     # dog cannot reach a published tier. Favourites are untouched.
     pp = apply_ml_dog_corroboration_gate(pp, ctx, sport=sport)
+    # 2026-12-06: every opposite-side collision between the Fade and
+    # a curated surface is on the SPREAD (11 of 11), and on spreads
+    # the Fade is 12-22 points of ROI ahead while BOTH curated
+    # surfaces are negative. Withdraws the curated spread so the user
+    # holds one actionable side, not two that cancel. Totals and
+    # moneylines untouched -- the Fade is worse there.
+    pp = apply_fade_collision_gate(pp, ctx, sport=sport)
     if sport == 'NCAAF':
         pp = apply_ncaaf_large_spread_gate(pp, ctx)
         # 2026-09-30: measured dog/fav split on 256 graded sides — see the
@@ -3930,6 +4165,13 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     # ordering holds in every favourite band. Runs here so a lone-signal
     # dog cannot reach a published tier. Favourites are untouched.
     pp = apply_ml_dog_corroboration_gate(pp, ctx, sport=sport)
+    # 2026-12-06: every opposite-side collision between the Fade and
+    # a curated surface is on the SPREAD (11 of 11), and on spreads
+    # the Fade is 12-22 points of ROI ahead while BOTH curated
+    # surfaces are negative. Withdraws the curated spread so the user
+    # holds one actionable side, not two that cancel. Totals and
+    # moneylines untouched -- the Fade is worse there.
+    pp = apply_fade_collision_gate(pp, ctx, sport=sport)
     if sport == 'NFL':
         pp = apply_nfl_big_favourite_spread_cap(pp, ctx)
     # 2026-09-03 MLB TOTAL LR OVERRIDE — supervised total model.

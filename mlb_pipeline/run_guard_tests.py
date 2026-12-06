@@ -178,6 +178,29 @@ SUITES = [
     # is caught. Arithmetic only -- no network, no writes.
     ('restore published pick (receipt is immutable)',
      [sys.executable, 'restore_published_pick.py', '--self-test']),
+    # 2026-12-06. consistency_watchdog's cross_surface_opposite_sides was
+    # CRITICAL on an NBA game -- fade on Orlando, sweat_card on Cleveland --
+    # and it is systemic: every opposite-side collision between the Fade and
+    # a curated surface is on the SPREAD, 11 of 11 at the receipt layer and
+    # 65 at the primary_play layer, and in every one the Fade took the dog
+    # while the curated surface took the favourite. The pair goes 1-1 by
+    # construction, so the vig is a guaranteed loss.
+    #
+    # Andy chose the Fade. Measured, and at |line| <= 7 where the collisions
+    # sit the two are mirror images on well-powered cells: fade 46-30, 60.5%,
+    # +14.79% (n=75) against sharp_card 37-51, 42.0%, -12.24% (n=80).
+    #
+    # SPREADS ONLY is the part this pins. fade/total is -8.82% (n=66) against
+    # sweat_card/total +30.30% at -110 (n=63), and sharp_card/ml is +5.43%
+    # on n=204 while the Fade has no graded ml cell -- so "the Fade wins
+    # every collision" would hand totals to a losing surface.
+    #
+    # Also pins that the gate reads the Fade's PUBLISHED plays. Its first
+    # version read the unrelated consensus_fade_* columns and would have
+    # withdrawn 0 of 640 spread picks; three of the five context tables do
+    # not even have those columns. Arithmetic only, cache seeded, no network.
+    ('fade wins a spread collision, and only a spread',
+     [sys.executable, 'test_fade_collision_gate.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower
