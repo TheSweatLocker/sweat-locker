@@ -162,6 +162,22 @@ SUITES = [
     # Arithmetic only -- no sims, no network.
     ('ncaab mc dog-tail calibration',
      [sys.executable, 'ncaab_mc_simulator.py', '--self-test']),
+    # 2026-12-06. ncaab_resolve_primary_play guarded on TIP TIME and not on
+    # PUBLICATION, and those are most of a day apart. The 01:55Z run
+    # published 17 NCAAB receipts; re-resolving at ~17:50Z was legal under
+    # `_has_started` because nothing had tipped, and it rewrote primary_play
+    # underneath them -- 21 of 31 rows then disagreed with jerry_reads,
+    # including Siena ML @ -195 becoming 'Quinnipiac ML' (opposite sides) and
+    # a published sharp_card play erased to no pick at all.
+    #
+    # A receipt cannot be restated, only voided, so the repair moves the
+    # MUTABLE side back to the IMMUTABLE one. Pins that direction: identity
+    # comes from the receipt, conviction 0 survives a falsy check because it
+    # is a withdrawal, a None line is not written as a key, an empty stored
+    # pick differs on every key rather than matching, and a moved total line
+    # is caught. Arithmetic only -- no network, no writes.
+    ('restore published pick (receipt is immutable)',
+     [sys.executable, 'restore_published_pick.py', '--self-test']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower

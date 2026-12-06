@@ -88,6 +88,12 @@ if _env.exists():
 #: The moneyline tier ceiling lives in ncaab_game_context so both writers
 #: of primary_play share one number. See the measurement table beside it,
 #: and the note in resolve() below for why this file needed it too.
+#: Rewriting a pick that is already published has no honest repair --
+#: a receipt can only be voided, never restated. Set this to 1 ONLY to
+#: deliberately re-resolve over published picks, knowing every receipt
+#: on the date will then disagree with the row it came from.
+FORCE_OVER_PUBLISHED = os.environ.get('FORCE_OVER_PUBLISHED') == '1'
+
 from ncaab_game_context import (NCAAB_ML_TIER_CAP,  # noqa: E402
                                 NCAAB_TOTAL_TIER_CAP)  # noqa: E402
 
@@ -782,6 +788,91 @@ def _has_started(g: dict) -> bool:
     return ts <= datetime.now(timezone.utc)
 
 
+def _published_games(game_date: date) -> dict:
+    """{game_id or 'away|home': [receipt labels]} for PUBLISHED NCAAB picks.
+
+    ══ 2026-12-06 · THE GUARD WAS ON TIP TIME, NOT ON PUBLICATION ═══════
+    `_has_started` protects a pick whose GAME has begun. Nothing protected
+    a pick whose RECEIPT had already gone out. Those are different events
+    and the gap between them is most of a day: on 12-06 the 01:55Z run
+    published 17 NCAAB receipts, and re-running this resolver at ~17:50Z --
+    legal under `_has_started`, since the games had not tipped -- rewrote
+    primary_play underneath them. 21 of 31 rows then disagreed with
+    jerry_reads, and the damage was not uniform:
+
+      Siena @ Quinnipiac      receipt 'Siena ML' @ -195  -> ctx 'Quinnipiac ML'
+                              OPPOSITE SIDES, one of them must lose
+      Sacred Heart @ St Peter's  receipt + SHARP 'Saint Peter's +1.5' @ -125
+                              -> ctx no pick at all; a published play erased
+      Vanderbilt @ California receipt 'Under 151.5' @ -114 -> ctx no pick
+      Maryland @ Ohio St.     receipt 'Under 155.5' -> ctx 'Under 153.5'
+                              same side, DIFFERENT NUMBER
+      Vermont @ Florida       receipt 'Florida ML' -> ctx 'Under 140.5'
+      Mt St Mary's @ Canisius receipt 'Canisius +3.5' -> ctx 'Canisius ML'
+
+    A receipt cannot be restated -- PATCHing public_receipts.pick_line
+    returns 200 and silently keeps the old value, so a published pick can
+    only ever be VOIDED
+    ([[feedback_a_published_receipts_line_is_immutable]]). So the engine
+    changing its mind after publication has no honest downstream repair,
+    and consistency_watchdog's own note already states the rule: a change
+    has to be all-or-nothing across surfaces -- either it lands before
+    anything publishes, or it does not land.
+
+    Hence: publication freezes the pick, exactly as tip-off does.
+
+    Returns {} on any read failure. That is deliberate and it is the SAFE
+    direction here only because a failed read means no freeze and the
+    resolver behaves as it did before; a loud line is printed so a silent
+    empty cannot be mistaken for "nothing published"
+    ([[feedback_a_zero_row_read_on_a_trimmed_table_is_not_absence]]).
+    """
+    out = {}
+    try:
+        rows, off = [], 0
+        while True:
+            r = requests.get(
+                f'{SB}/rest/v1/public_receipts', headers=H_READ, timeout=30,
+                params={'select': 'surface,pick_label,pick_line,pick_odds,'
+                                  'game_date,sport,game_id,matchup',
+                        'game_date': f'eq.{game_date.isoformat()}',
+                        'sport': 'eq.NCAAB',
+                        'order': 'id', 'offset': str(off), 'limit': '1000'})
+            if r.status_code != 200:
+                print(f'  ! public_receipts HTTP {r.status_code} — NOT freezing '
+                      f'on publication this run; a pick already published can '
+                      f'be rewritten under it')
+                return {}
+            page = r.json() or []
+            rows += page
+            if len(page) < 1000:
+                break
+            off += 1000
+            if off > 20000:
+                break
+        for x in rows:
+            lbl = str(x.get('pick_label') or '').strip()
+            if not lbl:
+                continue
+            # `game_id` is the md5 key and it MATCHES
+            # ncaab_game_context.game_id. `source_id` does NOT: it is the
+            # jerry_reads row id (e.g. '35151'), so keying on it made this
+            # freeze look alive -- it printed '17 game(s) frozen' -- while
+            # skipping exactly ZERO of them
+            # ([[feedback_two_tables_two_key_spaces]]).
+            _gid = str(x.get('game_id') or '')
+            if not _gid:
+                continue
+            out.setdefault(_gid, []).append(
+                {'surface': x.get('surface'), 'label': lbl,
+                 'line': x.get('pick_line'), 'odds': x.get('pick_odds')})
+    except requests.exceptions.RequestException as _e:
+        print(f'  ! public_receipts read failed ({type(_e).__name__}) — NOT '
+              f'freezing on publication this run')
+        return {}
+    return out
+
+
 def _load_games(game_date: date) -> list:
     # close_home_ml/close_away_ml added 2026-11-05: without them an ML pick
     # reaches posted_market_gate with the keys missing entirely, and a gate
@@ -930,13 +1021,29 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
     jerry = _load_jerry(game_date)
     print(f'  jerry picks: {len(jerry)}')
 
+    published = {} if FORCE_OVER_PUBLISHED else _published_games(game_date)
+    if published:
+        print(f'  published receipts on this date: {len(published)} '
+              f'game(s) — their picks are frozen')
+
     n_ok = 0; tier_counts = {}
     n_started = 0
+    n_published = 0
     for g in games:
         # A started game's pick is a record of what we published, not a
         # candidate for re-scoring. See _has_started.
         if _has_started(g):
             n_started += 1
+            continue
+        # Nor is a pick we have ALREADY PUBLISHED a receipt for, even
+        # though its game has not started. See _published_games.
+        _pub = published.get(str(g.get('game_id') or ''))
+        if _pub:
+            n_published += 1
+            print(f'  = {g.get("away_team")} @ {g.get("home_team")}: '
+                  f'frozen, already published as '
+                  f'{", ".join(sorted(set(str(p["label"]) for p in _pub)))}'
+                  f' on {", ".join(sorted(set(str(p["surface"]) for p in _pub)))}')
             continue
         result = resolve(g, g.get('mc_probabilities'), g.get('panel_prediction'),
                           jerry.get(g.get('game_id')))
@@ -1303,6 +1410,8 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
 
     if n_started:
         print(f'  · {n_started} game(s) already tipped — pick left as published')
+    if n_published:
+        print(f'  · {n_published} game(s) already had a PUBLISHED receipt — pick left as published')
     print(f'  ✓ {n_ok} rows resolved; tier breakdown: {tier_counts}')
     return n_ok
 
