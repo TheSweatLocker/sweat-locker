@@ -834,7 +834,8 @@ def _published_games(game_date: date) -> dict:
             r = requests.get(
                 f'{SB}/rest/v1/public_receipts', headers=H_READ, timeout=30,
                 params={'select': 'surface,pick_label,pick_line,pick_odds,'
-                                  'game_date,sport,game_id,matchup',
+                                  'market,pick_side,game_date,sport,'
+                                  'game_id,matchup',
                         'game_date': f'eq.{game_date.isoformat()}',
                         'sport': 'eq.NCAAB',
                         'order': 'id', 'offset': str(off), 'limit': '1000'})
@@ -864,7 +865,14 @@ def _published_games(game_date: date) -> dict:
             if not _gid:
                 continue
             out.setdefault(_gid, []).append(
+                # market and pick_side are what _same_bet compares. They
+                # were missing from both the SELECT and this dict, so every
+                # comparison read None and an IDENTICAL pick was reported as
+                # a changed one -- 'Kansas ML' refused against 'Kansas ML'.
+                # The explicit-SELECT silent-blank trap, again
+                # ([[feedback_a_gate_reading_an_unselected_column_always_passes]]).
                 {'surface': x.get('surface'), 'label': lbl,
+                 'market': x.get('market'), 'side': x.get('pick_side'),
                  'line': x.get('pick_line'), 'odds': x.get('pick_odds')})
     except requests.exceptions.RequestException as _e:
         print(f'  ! public_receipts read failed ({type(_e).__name__}) — NOT '
@@ -997,6 +1005,47 @@ def _write(game_id, result: dict) -> bool:
     return r.status_code in (200, 204)
 
 
+def _same_bet(a, b) -> bool:
+    """True when two picks are the SAME BET at a possibly different number.
+
+    == 2026-12-06 . ONE RULE, NOT TWO ==
+    The publication freeze shipped earlier today froze the WHOLE pick once a
+    receipt existed. `enforce_pick_lock()` -- the DB trigger that has
+    protected NFL and NCAAF since 09-26, and which 20261206a extends to the
+    other four sports -- is deliberately looser: it freezes SIDE, MARKET and
+    TEAM and lets the NUMBER track the market, because a stale line
+    published as a pick is its own defect and the 10-31 note counts 799
+    refusals that were pure line refreshes.
+
+    Two rules on one column is the exact pattern this whole day was about, so
+    the stricter local one yields to the established one
+    ([[feedback_a_convention_with_correct_readers]]). The trigger is the
+    enforcement point; this function exists so the resolver reaches the SAME
+    verdict the database will, rather than attempting a write it knows will
+    be refused -- or, worse, skipping a legitimate line refresh.
+
+    Team comparison strips the LAST space-separated token, matching the
+    trigger's `regexp_replace(lbl, '\\s+\\S+$', '')`: college names contain
+    spaces, so comparing the first token would read "Penn State" and
+    "Penn Quakers" as the same team.
+    """
+    a = a if isinstance(a, dict) else {}
+    b = b if isinstance(b, dict) else {}
+    if not a or not b:
+        return False
+
+    def _team(lbl):
+        s = str(lbl or '').strip()
+        parts = s.rsplit(' ', 1)
+        return (parts[0] if len(parts) == 2 else s).strip().upper()
+
+    return (str(a.get('side') or '').upper()
+            == str(b.get('side') or '').upper()
+            and str(a.get('type') or '').lower()
+            == str(b.get('type') or '').lower()
+            and _team(a.get('label')) == _team(b.get('label')))
+
+
 def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
     if game_date is None:
         # 2026-11-03: ET, not UTC. datetime.now(timezone.utc).date() rolls at
@@ -1027,6 +1076,7 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
               f'game(s) — their picks are frozen')
 
     n_ok = 0; tier_counts = {}
+    n_pub_same = 0
     n_started = 0
     n_published = 0
     for g in games:
@@ -1038,13 +1088,6 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
         # Nor is a pick we have ALREADY PUBLISHED a receipt for, even
         # though its game has not started. See _published_games.
         _pub = published.get(str(g.get('game_id') or ''))
-        if _pub:
-            n_published += 1
-            print(f'  = {g.get("away_team")} @ {g.get("home_team")}: '
-                  f'frozen, already published as '
-                  f'{", ".join(sorted(set(str(p["label"]) for p in _pub)))}'
-                  f' on {", ".join(sorted(set(str(p["surface"]) for p in _pub)))}')
-            continue
         result = resolve(g, g.get('mc_probabilities'), g.get('panel_prediction'),
                           jerry.get(g.get('game_id')))
         # ═══ 2026-11-03 · ENSEMBLE MERGE, NOT REPLACE ═══════════════════
@@ -1394,6 +1437,27 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
             print(f'  ⚠ calibrated conviction failed for {g.get("game_id")}: '
                   f'{type(_ce).__name__}: {_ce}')
 
+        # == 2026-12-06 . A PUBLISHED PICK IS THE SAME BET OR IT IS NOT ==
+        # Same verdict the DB trigger reaches, so the resolver never attempts
+        # a write the database will refuse and never skips a legitimate line
+        # refresh. See _same_bet and supabase/migrations/20261206a.
+        if _pub:
+            _new_pp = result.get('primary_play') or {}
+            _pub_pp = {'side': _pub[0].get('side'),
+                       'type': _pub[0].get('market'),
+                       'label': _pub[0].get('label')}
+            if _same_bet(_new_pp, _pub_pp):
+                n_pub_same += 1
+            else:
+                n_published += 1
+                print(f'  = {g.get("away_team")} @ {g.get("home_team")}: '
+                      f'{str(_new_pp.get("label") or "no play")!r} refused, '
+                      f'already published as '
+                      f'{", ".join(sorted(set(str(p["label"]) for p in _pub)))}'
+                      f' on '
+                      f'{", ".join(sorted(set(str(p["surface"]) for p in _pub)))}')
+                continue
+
         tier_counts[result['sweat_tier']] = tier_counts.get(result['sweat_tier'], 0) + 1
 
         if dry_run:
@@ -1411,7 +1475,11 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
     if n_started:
         print(f'  · {n_started} game(s) already tipped — pick left as published')
     if n_published:
-        print(f'  · {n_published} game(s) already had a PUBLISHED receipt — pick left as published')
+        print(f'  · {n_published} game(s) would have changed a PUBLISHED pick\'s '
+              f'side, market or team — refused, left as published')
+    if n_pub_same:
+        print(f'  · {n_pub_same} game(s) are published and still the SAME bet — '
+              f'line allowed to track the market')
     print(f'  ✓ {n_ok} rows resolved; tier breakdown: {tier_counts}')
     return n_ok
 

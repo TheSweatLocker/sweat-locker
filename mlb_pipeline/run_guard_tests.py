@@ -201,6 +201,27 @@ SUITES = [
     # not even have those columns. Arithmetic only, cache seeded, no network.
     ('fade wins a spread collision, and only a spread',
      [sys.executable, 'test_fade_collision_gate.py']),
+    # 2026-12-06. Andy: "do the one composer per column fix". primary_play
+    # has 24 SCHEDULED writers -- one composer per sport plus ~23 post-hoc
+    # mutators, each re-implementing whatever invariant it cares about. A
+    # Python chokepoint cannot fix that class, because a writer forgetting to
+    # call the chokepoint IS the bug. enforce_pick_lock() is a BEFORE UPDATE
+    # trigger and cannot be forgotten -- and it was live on 2 sports of 6:
+    # NFL 29/29 stamped, NCAAF 70/78, and NCAAB/NBA/NHL/MLB had no
+    # pick_locked_at column at all. That is exactly why re-running the NCAAB
+    # resolver mid-day rewrote primary_play under 17 published receipts.
+    #
+    # 20261206a adds the column to those four, generalises the function to
+    # resolve each table's OWN start-time column through to_jsonb(OLD) (the
+    # old body named kickoff_utc, which only football has), and attaches the
+    # trigger. Pins the migration's two CASE maps against the live column
+    # names, that a started game still freezes the number, that
+    # stamped-not-started still lets the line move, the repo's no-NOTIFY and
+    # no-BEGIN rules, and that Python's _same_bet reaches the SAME verdict as
+    # the trigger's SQL including the college-name trap. Static only; `--live`
+    # adds the schema checks and needs the migration applied.
+    ('one pick-lock enforcement point, all six sports',
+     [sys.executable, 'test_pick_lock_every_sport.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower
