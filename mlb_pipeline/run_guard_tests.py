@@ -252,6 +252,8 @@ SUITES = [
      [sys.executable, 'test_mlb_offseason_gate.py']),
     ('opposite-sides check excludes a voided receipt',
      [sys.executable, 'test_opposite_sides_excludes_void.py']),
+    ('every void records a reason, through one writer',
+     [sys.executable, 'test_void_records_a_reason.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower

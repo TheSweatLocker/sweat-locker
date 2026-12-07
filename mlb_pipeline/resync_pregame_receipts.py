@@ -181,12 +181,22 @@ def run(sport: str, apply: bool) -> dict:
 
     from public_receipt import capture
     for r, pp in acts:
-        v = requests.patch(f"{SB}/rest/v1/public_receipts?id=eq.{r['id']}",
-                           headers=H_W, json={'result': 'VOID'}, timeout=60)
-        if v.status_code not in (200, 204):
-            print(f"  x void {r['id']} -> {v.status_code} {v.text[:120]}")
+        # 2026-12-06 (B307): the reason travels with the void now; receipt_void is the single writer for this table and reports the void and the reason SEPARATELY.
+        from receipt_void import void_receipt
+        _vr = void_receipt(
+            r['id'], by='resync_pregame_receipts', quiet=True,
+            reason=('the stored pre-game pick no longer matches what this '
+                    'receipt states; replaced by the current call in the '
+                    'same pass'),
+            extra={'pick_label': r.get('pick_label')})
+        if not _vr['ok']:
+            print(f"  x void {r['id']} -> HTTP {_vr.get('http')} "
+                  f"{_vr['note']}")
             out['failed'] += 1
             continue
+        if not _vr['reason_ok']:
+            print(f"  ~  receipt {r['id']} VOIDED BUT UNEXPLAINED: "
+                  f"{_vr['note']}")
         row = {
             'sport': sport, 'game_id': r['game_id'], 'game_date': r['game_date'],
             'surface': 'game_read',

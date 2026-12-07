@@ -172,31 +172,29 @@ def group_wagers(rows: list):
     return groups, ambiguous
 
 
-def void_row(rid, apply: bool) -> tuple[bool, str]:
-    """PATCH result=VOID and READ IT BACK. (ok, detail)."""
+def void_row(rid, apply: bool, reason: str = '') -> tuple[bool, str]:
+    """Void one receipt WITH ITS REASON, and read both back. (ok, detail).
+
+    2026-12-06 (B307): the reason now travels with the void. This sent `result` alone, so WHY was never recorded -- 0 of 1,048 voids in the table carried a reason. receipt_void is the single writer and reports the void and the reason SEPARATELY.
+    """
     if not apply:
         return True, 'dry-run'
+    from receipt_void import void_receipt
     try:
-        resp = requests.patch(
-            f'{SB}/rest/v1/public_receipts', headers=H_WRITE,
-            params={'id': f'eq.{rid}'}, json={'result': 'VOID'}, timeout=30)
+        r = void_receipt(rid, by='dedupe_duplicate_receipts', quiet=True,
+                         reason=reason or (
+                             'surplus duplicate of one wager: an identical '
+                             'receipt for the same sport, surface, date, '
+                             'source, market, side and line is being kept'))
     except Exception as e:                                     # noqa: BLE001
         return False, f'{type(e).__name__}: {e}'
-    if resp.status_code not in (200, 204):
-        return False, f'HTTP {resp.status_code}: {resp.text[:140]}'
-    # The status code cannot tell a refused write from a successful one.
-    try:
-        back = requests.get(f'{SB}/rest/v1/public_receipts', headers=H_READ,
-                            params={'id': f'eq.{rid}', 'select': 'id,result'},
-                            timeout=30).json()
-    except Exception as e:                                     # noqa: BLE001
-        return False, f'readback raised {type(e).__name__}: {e}'
-    if not back:
-        return False, 'readback returned no row'
-    got = str(back[0].get('result') or '')
-    if got.upper() != 'VOID':
-        return False, f'readback says result={got!r} — the write was refused'
-    return True, 'VOID confirmed'
+    if not r['ok']:
+        return False, r['note'] or f'HTTP {r.get("http")}'
+    if not r['reason_ok']:
+        # Voided but unexplained is NOT a success to print as one -- that
+        # misreport is the whole of B307.
+        return True, 'VOID confirmed, REASON REFUSED: ' + r['note']
+    return True, 'VOID + reason confirmed'
 
 
 def main() -> int:

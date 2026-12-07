@@ -220,20 +220,26 @@ def run(apply_it):
         return 0
     ok = bad = 0
     for x in target:
-        p = requests.patch(f'{SB}/rest/v1/public_receipts', headers=H_W,
-                           params={'id': f'eq.{x["id"]}'},
-                           data=json.dumps({'result': VOID}), timeout=30)
-        v = requests.get(f'{SB}/rest/v1/public_receipts', headers=H_R,
-                         params={'id': f'eq.{x["id"]}', 'select': 'id,result'},
-                         timeout=20)
-        got = (v.json() or [{}])[0].get('result') if v.status_code == 200 \
-            else None
-        if str(got).upper() == VOID:
+        # 2026-12-06 (B307): the reason travels with the void now;
+        # receipt_void is the single writer and reports the void and
+        # the reason SEPARATELY.
+        from receipt_void import void_receipt
+        vr = void_receipt(
+            x['id'], by='void_ungradeable_lineless_receipts', quiet=True,
+            reason=('the receipt carries no line, so the bet it states '
+                    'cannot be graded either way; VOID is the decided '
+                    'outcome for a missing number'),
+            extra={'pick_label': x.get('pick_label'),
+                   'market': x.get('market')})
+        if vr['ok']:
             ok += 1
+            if not vr['reason_ok']:
+                print(f'    ~ id={x["id"]} VOIDED BUT UNEXPLAINED: '
+                      f'{vr["note"]}')
         else:
             bad += 1
-            print(f'    ! id={x["id"]} NOT voided (patch {p.status_code}, '
-                  f'reads back {got!r})')
+            print(f'    ! id={x["id"]} NOT voided '
+                  f'(HTTP {vr.get("http")}, {vr["note"]})')
     print(f'\n  VOID confirmed on readback: {ok} of {len(target)}')
     if bad:
         print(f'  failed: {bad} — a 204 is not a write, which is why every '

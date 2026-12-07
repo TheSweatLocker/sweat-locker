@@ -172,19 +172,21 @@ def void_duplicates(apply: bool) -> int:
         print('       survives as live receipt %s' % same[0]['id'])
         if not apply:
             continue
-        pr = requests.patch(SB + '/rest/v1/public_receipts', headers=H_W,
-                            timeout=60, params={'id': 'eq.%s' % x['id']},
-                            json={'result': 'VOID',
-                                  'graded_at': dt.datetime.now(
-                                      dt.timezone.utc).isoformat()})
-        back = pr.json() if pr.status_code in (200, 201) else []
-        ok = bool(back) and str(back[0].get('result')) == 'VOID'
-        if not ok:
-            gg = get('public_receipts', select='result',
-                     id='eq.%s' % x['id']) or []
-            ok = bool(gg) and str(gg[0].get('result')) == 'VOID'
-        print('       HTTP %s %s' % (pr.status_code,
-                                     'CONFIRMED' if ok else 'NOT CONFIRMED'))
+        # 2026-12-06 (B307): the reason travels with the void now. 0 of 1,048 voids in the table carried one; receipt_void is the single writer and reports the void and the reason SEPARATELY.
+        from receipt_void import void_receipt
+        vr = void_receipt(
+            x['id'], by='repair_reconciled_card_item_identity', quiet=True,
+            reason=('duplicate identity for one bet after reconciliation; '
+                    'receipt %s survives as the live copy' % same[0]['id']),
+            extra={'pick_label': x.get('pick_label'),
+                   'receipt_kept': same[0]['id'],
+                   'source_id': x.get('source_id')})
+        ok = vr['ok']
+        print('       HTTP %s %s, reason %s'
+              % (vr.get('http'), 'CONFIRMED' if ok else 'NOT CONFIRMED',
+                 'recorded' if vr['reason_ok'] else 'REFUSED'))
+        if vr['note']:
+            print('       %s' % vr['note'])
         done += 1 if ok else 0
         failed += 0 if ok else 1
     print('  voided %d' % done)

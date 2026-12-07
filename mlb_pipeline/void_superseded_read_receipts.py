@@ -138,21 +138,20 @@ def main() -> int:
               f'({rd_side}/{rd.get("call_market")}) -> receipt is SUPERSEDED')
         if not a.apply:
             continue
-        pr = requests.patch(f'{SB}/rest/v1/public_receipts', headers=H_W,
-                            timeout=60, params={'id': f'eq.{rc["id"]}'},
-                            json={'result': GRADE,
-                                  'graded_at': dt.datetime.now(
-                                      dt.timezone.utc).isoformat()})
-        back = pr.json() if pr.status_code in (200, 201) else []
-        ok = bool(back) and str(back[0].get('result')) == GRADE
-        if not ok:
-            gg = requests.get(f'{SB}/rest/v1/public_receipts', headers=H_R,
-                              timeout=60, params={'id': f'eq.{rc["id"]}',
-                                                  'select': 'result'})
-            gj = gg.json() if gg.status_code == 200 else []
-            ok = bool(gj) and str(gj[0].get('result')) == GRADE
-        print(f'    HTTP {pr.status_code} '
-              f'{"CONFIRMED VOID" if ok else "NOT CONFIRMED - nothing changed"}')
+        # 2026-12-06 (B307): the reason travels with the void now; receipt_void is the single writer and reports the void and the reason SEPARATELY.
+        from receipt_void import void_receipt
+        vr = void_receipt(
+            rc['id'], by='void_superseded_read_receipts', quiet=True,
+            reason=('the read was regenerated onto a different side, and a '
+                    'wrong-side receipt can only ever be voided, never '
+                    'patched'),
+            extra={'pick_label': rc.get('pick_label')})
+        ok = vr['ok']
+        print(f'    HTTP {vr.get("http")} '
+              f'{"CONFIRMED VOID" if ok else "NOT CONFIRMED - nothing changed"}'
+              f', reason {"recorded" if vr["reason_ok"] else "REFUSED"}')
+        if vr['note']:
+            print(f'    {vr["note"]}')
         voided += 1 if ok else 0
         failed += 0 if ok else 1
 

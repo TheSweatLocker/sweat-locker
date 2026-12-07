@@ -136,22 +136,27 @@ def paged(table: str, params: dict) -> list:
         off += 1000
 
 
-def void_receipt(rid) -> bool:
-    """Void one receipt, CONFIRMED BY READBACK.
+def void_receipt(rid, reason: str = '', extra: dict | None = None) -> bool:
+    """Void one receipt WITH ITS REASON, both confirmed by read-back.
 
     A PATCH against this table returns 200 with nothing changed when the
     trigger refuses it, so the status code proves nothing
     ([[feedback_204_is_not_a_write]]).
+
+    2026-12-06 (B307): this used to send `result` and `graded_at` only, so
+    the void landed and WHY was never recorded -- 0 of 1,048 voids in the
+    table carry a reason. Delegated to `receipt_void`, which is now the
+    single writer for the whole table and reports the void and the reason
+    SEPARATELY; seven call sites each had their own copy of this PATCH,
+    which is why one bug was in all seven
+    ([[feedback_fix_every_writer_to_the_table]]).
     """
-    requests.patch(f'{SB}/rest/v1/public_receipts', headers=H_W, timeout=30,
-                   params={'id': f'eq.{rid}'},
-                   json={'result': 'VOID',
-                         'graded_at': dt.datetime.now(
-                             dt.timezone.utc).isoformat()})
-    g = requests.get(f'{SB}/rest/v1/public_receipts', headers=H_R, timeout=30,
-                     params={'id': f'eq.{rid}', 'select': 'result'})
-    j = g.json() if g.status_code == 200 else []
-    return bool(j and str(j[0].get('result')).upper() == 'VOID')
+    from receipt_void import void_receipt as _void
+    r = _void(rid, reason=reason or (
+        'receipt diverges from the read it was reconstructed from, so it is '
+        'a receipt of nothing; replaced on the current call of its read'),
+        by='receipt_divergence', extra=extra)
+    return bool(r['ok'])
 
 
 def _american(v):

@@ -426,16 +426,19 @@ def run_date(date: str, apply: bool) -> int:
                       'a decided result is not mine to erase'
                       % (x['id'], lbl, x['result']))
                 continue
-            pv = requests.patch(SB + '/rest/v1/public_receipts', headers=H_W,
-                                timeout=60, params={'id': 'eq.%s' % x['id']},
-                                json={'result': 'VOID',
-                                      'graded_at': dt.datetime.now(
-                                          dt.timezone.utc).isoformat()})
-            bk = pv.json() if pv.status_code in (200, 201) else []
-            vok = bool(bk) and str(bk[0].get('result')) == 'VOID'
-            print('      receipt %s %r -> VOID  HTTP %s %s'
-                  % (x['id'], lbl, pv.status_code,
-                     'CONFIRMED' if vok else 'NOT CONFIRMED'))
+            # 2026-12-06 (B307): the reason travels with the void now. This sent result+graded_at only, so WHY was never recorded -- 0 of 1,048 voids in the table carried one. receipt_void is the single writer for the table and reports the void and the reason SEPARATELY.
+            from receipt_void import void_receipt
+            vr = void_receipt(
+                x['id'], by='dedupe_card_same_bet_twice', quiet=True,
+                reason=('the same bet was published twice on one card; this '
+                        'copy is the surplus one and the other is kept'),
+                extra={'pick_label': lbl})
+            print('      receipt %s %r -> %s  (HTTP %s), reason %s'
+                  % (x['id'], lbl, 'VOID' if vr['ok'] else 'NOT VOIDED',
+                     vr.get('http'),
+                     'recorded' if vr['reason_ok'] else 'REFUSED'))
+            if vr['note']:
+                print('        %s' % vr['note'])
     return 0
 
 

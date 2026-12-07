@@ -201,23 +201,26 @@ def main() -> int:
 
     done = failed = 0
     for x in targets:
-        r = requests.patch(SB + '/rest/v1/public_receipts?id=eq.%s' % x['id'],
-                           headers=H_W, timeout=30, json={'result': 'VOID'})
-        if r.status_code not in (200, 204):
-            print('      ! PATCH %s on %s: %s'
-                  % (r.status_code, x['id'], r.text[:140]))
+        # 2026-12-06 (B307): the reason travels with the void now; receipt_void is the single writer and reports the void and the reason SEPARATELY.
+        from receipt_void import void_receipt
+        _vr = void_receipt(
+            x['id'], by='void_juiced_ml_read_receipts', quiet=True,
+            reason=('the moneyline price on this read is past the juice '
+                    'band, so the play should never have been published'),
+            extra={'pick_label': x.get('pick_label'),
+                   'pick_odds': x.get('pick_odds')})
+        if not _vr['ok']:
+            print('      ! void refused on %s: HTTP %s %s'
+                  % (x['id'], _vr.get('http'), _vr['note']))
             failed += 1
             continue
-        # A 204 is not a write, and this column has frozen before. Confirm.
-        back = requests.get(SB + '/rest/v1/public_receipts', headers=H_R,
-                            timeout=30,
-                            params={'select': 'id,result',
-                                    'id': 'eq.%s' % x['id']}).json() or []
-        if not back or str(back[0].get('result') or '').upper() != 'VOID':
-            print('      ! NOT confirmed on readback for %s (frozen column?)'
-                  % x['id'])
-            failed += 1
-            continue
+        if not _vr['reason_ok']:
+            print('      ~ receipt %s VOIDED BUT UNEXPLAINED: %s'
+                  % (x['id'], _vr['note']))
+        # The read-back lives in receipt_void now -- a 204 is not a write
+        # and this column has frozen before, so the confirmation did not
+        # go away, it moved into the shared writer. `_vr['ok']` IS that
+        # read-back, and the refusal was handled above.
         done += 1
     print('  voided %d of %d (%d not confirmed)'
           % (done, len(targets), failed))

@@ -169,22 +169,22 @@ def main() -> int:
         if not a.apply:
             continue
 
-        pr = requests.patch(SB + '/rest/v1/public_receipts', headers=H_W,
-                            timeout=60, params={'id': 'eq.%d' % rid},
-                            json={'result': GRADE,
-                                  'graded_at': dt.datetime.now(
-                                      dt.timezone.utc).isoformat()})
-        back = pr.json() if pr.status_code in (200, 201) else []
-        ok = bool(back) and str(back[0].get('result')) == GRADE
-        if not ok:                        # readback, never the status code
-            gg = requests.get(SB + '/rest/v1/public_receipts', headers=H_R,
-                              timeout=60, params={'id': 'eq.%d' % rid,
-                                                  'select': 'result'})
-            gj = gg.json() if gg.status_code == 200 else []
-            ok = bool(gj) and str(gj[0].get('result')) == GRADE
-        print('      HTTP %s %s' % (pr.status_code,
-                                    'CONFIRMED' if ok else
-                                    'NOT CONFIRMED -- nothing changed'))
+        # 2026-12-06 (B307): the reason travels with the void now; receipt_void is the single writer and reports the void and the reason SEPARATELY.
+        from receipt_void import void_receipt
+        vr = void_receipt(
+            rid, by='void_superseded_ufc_receipts', quiet=True,
+            reason=('a later receipt supersedes this one for the same '
+                    'fight; freeze_receipt_identity makes pick_label '
+                    'immutable, so VOID is the only legal write here'),
+            extra={'pick_label': q.get('pick_label'),
+                   'pick_odds': q.get('pick_odds')})
+        ok = vr['ok']
+        print('      HTTP %s %s, reason %s'
+              % (vr.get('http'),
+                 'CONFIRMED' if ok else 'NOT CONFIRMED -- nothing changed',
+                 'recorded' if vr['reason_ok'] else 'REFUSED'))
+        if vr['note']:
+            print('      %s' % vr['note'])
         failed += 0 if ok else 1
 
     if not a.apply:

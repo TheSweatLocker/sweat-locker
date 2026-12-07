@@ -161,21 +161,22 @@ def main() -> int:
                          r['result']))
                 if not a.apply:
                     continue
-                pv = requests.patch(SB + '/rest/v1/public_receipts',
-                                    headers=H_W, timeout=60,
-                                    params={'id': 'eq.%s' % r['id']},
-                                    json={'result': 'VOID',
-                                          'graded_at': dt.datetime.now(
-                                              dt.timezone.utc).isoformat()})
-                back = pv.json() if pv.status_code in (200, 201) else []
-                ok = bool(back) and str(back[0].get('result')) == 'VOID'
-                if not ok:
-                    gg = get('public_receipts', select='result',
-                             id='eq.%s' % r['id']) or []
-                    ok = bool(gg) and str(gg[0].get('result')) == 'VOID'
-                print('          HTTP %s %s'
-                      % (pv.status_code,
-                         'CONFIRMED' if ok else 'NOT CONFIRMED'))
+                # 2026-12-06 (B307): the reason travels with the void now; receipt_void is the single writer for this table and reports the void and the reason SEPARATELY.
+                from receipt_void import void_receipt
+                vr = void_receipt(
+                    r['id'], by='void_card_duplicate_bet_receipts',
+                    quiet=True,
+                    reason=('the same bet appears twice on one card; this '
+                            'copy is the surplus one'),
+                    extra={'pick_label': r.get('pick_label'),
+                           'tier': r.get('tier')})
+                ok = vr['ok']
+                print('          HTTP %s %s, reason %s'
+                      % (vr.get('http'),
+                         'CONFIRMED' if ok else 'NOT CONFIRMED',
+                         'recorded' if vr['reason_ok'] else 'REFUSED'))
+                if vr['note']:
+                    print('          %s' % vr['note'])
                 done += 1 if ok else 0
                 failed += 0 if ok else 1
     if a.apply:

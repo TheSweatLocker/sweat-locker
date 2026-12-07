@@ -130,19 +130,16 @@ def main() -> int:
                  x.get('conviction')))
         if not a.apply:
             continue
-        pv = requests.patch(SB + '/rest/v1/public_receipts', headers=H_W,
-                            timeout=60, params={'id': 'eq.%s' % x['id']},
-                            json={'result': 'VOID',
-                                  'graded_at': dt.datetime.now(
-                                      dt.timezone.utc).isoformat()})
-        back = pv.json() if pv.status_code in (200, 201) else []
-        ok = bool(back) and str(back[0].get('result')) == 'VOID'
-        if not ok:                        # readback, never the status code
-            gg = requests.get(SB + '/rest/v1/public_receipts', headers=H_R,
-                              timeout=60, params={'id': 'eq.%s' % x['id'],
-                                                  'select': 'result'})
-            gj = gg.json() if gg.status_code == 200 else []
-            ok = bool(gj) and str(gj[0].get('result')) == 'VOID'
+        # 2026-12-06 (B307): the reason travels with the void now; receipt_void is the single writer and reports the void and the reason SEPARATELY.
+        from receipt_void import void_receipt
+        vr = void_receipt(
+            x['id'], by='void_no_play_read_receipts', quiet=True,
+            reason=('the read resolved to NO PLAY, so this receipt states a '
+                    'bet we did not make'),
+            extra={'pick_label': x.get('pick_label'), 'tier': x.get('tier')})
+        ok = vr['ok']
+        if ok and not vr['reason_ok']:
+            print('        %s' % vr['note'])
         if ok:
             done += 1
         else:

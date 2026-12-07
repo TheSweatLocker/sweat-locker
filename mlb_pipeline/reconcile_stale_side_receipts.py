@@ -661,21 +661,33 @@ def main():
         # the irreversible half, so it goes last of the two
         # (feedback_gate_the_stored_row_not_the_inflight_row).
         if str(r.get('result') or '').upper() != 'VOID':
-            _x, st = req('PATCH', 'public_receipts', {'id': 'eq.%s' % rid},
-                         {'result': 'VOID'}, {'Prefer': 'return=minimal'})
-            if st not in (200, 204):
+            # 2026-12-06 (B307): this sent `result` alone, so WHY was never
+            # recorded -- 0 of 1,048 voids in the table carried a reason.
+            # receipt_void is the single writer for the table and reports
+            # the void and the reason SEPARATELY. The ORDER above is
+            # untouched: the void is still the irreversible half and still
+            # goes after the replacement has been screened.
+            from receipt_void import void_receipt
+            vr = void_receipt(
+                rid, by='reconcile_stale_side_receipts', quiet=True,
+                reason=('the stored pick moved off the side this receipt '
+                        'states, so it is a receipt of a call we no longer '
+                        'hold; replaced by the current side in the same '
+                        'pass'),
+                extra={'pick_label': r.get('pick_label'),
+                       'market': r.get('market')})
+            if not vr['ok']:
                 failed += 1
-                print('  !! void failed for receipt %s (%s)' % (rid, st))
+                print('  !! void failed for receipt %s (HTTP %s) %s - no '
+                      'replacement written' % (rid, vr.get('http'),
+                                               vr['note']))
                 continue
-            _rb, _st2 = req('GET', 'public_receipts',
-                            {'id': 'eq.%s' % rid, 'select': 'id,result'})
-            _got = (_rb or [{}])[0].get('result') if isinstance(_rb, list)                 else None
-            if str(_got).upper() != 'VOID':
-                failed += 1
-                print('  !! void NOT confirmed on readback for receipt %s '
-                      '(reads back %r) - no replacement written'
-                      % (rid, _got))
-                continue
+            if not vr['reason_ok']:
+                # Not fatal: the void IS the remedy and it landed. But it
+                # must not print as a clean success, which is the misreport
+                # B307 is about.
+                print('  ~  receipt %s VOIDED BUT UNEXPLAINED: %s'
+                      % (rid, vr['note']))
             voided += 1
         body, st = req('POST', 'public_receipts', None, [row],
                        {'Prefer': 'return=minimal'})

@@ -247,16 +247,19 @@ def main() -> int:
             for x in rc:
                 if str(x.get('result') or '').upper() in VOIDS or x.get('result'):
                     continue
-                pv = requests.patch(SB + '/rest/v1/public_receipts',
-                                    headers=H_W, timeout=60,
-                                    params={'id': 'eq.%s' % x['id']},
-                                    json={'result': 'VOID',
-                                          'graded_at': now.isoformat()})
-                bk = pv.json() if pv.status_code in (200, 201) else []
-                vok = bool(bk) and str(bk[0].get('result')) == 'VOID'
-                print('      receipt %s [%s] %r -> VOID  HTTP %s %s'
-                      % (x['id'], x.get('surface'), lbl, pv.status_code,
-                         'CONFIRMED' if vok else 'NOT CONFIRMED'))
+                # 2026-12-06 (B307): the reason travels with the void now. This sent result+graded_at only, so WHY was never recorded -- 0 of 1,048 voids in the table carried one. receipt_void is the single writer for the table and reports the void and the reason SEPARATELY.
+                from receipt_void import void_receipt
+                vr = void_receipt(
+                    x['id'], by='apply_ml_juice_cap_to_card', quiet=True,
+                    reason=('moneyline juice is past the cap, so this play '
+                            'was dropped from the card after publishing'),
+                    extra={'pick_label': lbl, 'surface': x.get('surface')})
+                print('      receipt %s [%s] %r -> %s  (HTTP %s), reason %s'
+                      % (x['id'], x.get('surface'), lbl,
+                         'VOID' if vr['ok'] else 'NOT VOIDED', vr.get('http'),
+                         'recorded' if vr['reason_ok'] else 'REFUSED'))
+                if vr['note']:
+                    print('        %s' % vr['note'])
 
     if not hits:
         print('\n  nothing past the cap')

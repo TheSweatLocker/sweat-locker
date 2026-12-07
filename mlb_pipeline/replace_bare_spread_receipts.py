@@ -149,21 +149,23 @@ def main() -> int:
             continue
 
         # ── 1. void the frozen row, confirmed by readback ──────────────
-        requests.patch(f'{SB}/rest/v1/public_receipts', headers=H_W,
-                       timeout=30, params={'id': f'eq.{r["id"]}'},
-                       json={'result': 'VOID',
-                             'graded_at': dt.datetime.now(
-                                 dt.timezone.utc).isoformat()})
-        g = requests.get(f'{SB}/rest/v1/public_receipts', headers=H_R,
-                         timeout=30, params={'id': f'eq.{r["id"]}',
-                                             'select': 'result'})
-        gj = g.json() if g.status_code == 200 else []
-        if not (gj and str(gj[0].get('result')).upper() == 'VOID'):
-            print(f'    VOID NOT CONFIRMED (result={gj and gj[0].get("result")!r}) '
+        # 2026-12-06 (B307): the reason travels with the void now; receipt_void is the single writer for this table and reports the void and the reason SEPARATELY.
+        from receipt_void import void_receipt
+        _vr = void_receipt(
+            r['id'], by='replace_bare_spread_receipts', quiet=True,
+            reason=('the receipt states a bare spread with no number, which '
+                    'cannot be graded; replaced by the same side carrying '
+                    'its line'),
+            extra={'pick_label': r.get('pick_label')})
+        if _vr['ok'] and not _vr['reason_ok']:
+            print(f'    {_vr["note"]}')
+        if not _vr['ok']:
+            print(f'    VOID NOT CONFIRMED ({_vr["note"]}) '
                   f'- replacement NOT attempted, row left live and bare')
             failed += 1
             continue
-        print('    void CONFIRMED')
+        print('    void CONFIRMED'
+              + ('' if _vr['reason_ok'] else ' (reason REFUSED)'))
 
         # ── 2. publish the replacement, every other column verbatim ───
         body = {k: v for k, v in r.items() if k not in _SKIP}

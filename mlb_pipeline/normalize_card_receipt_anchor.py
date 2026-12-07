@@ -194,27 +194,32 @@ def main() -> int:
     ok_v = ok_r = 0
     # void first: it frees the canonical id under the partial unique index
     for d, k in voids:
-        aud = d.get('audit')
-        aud = aud if isinstance(aud, dict) else {}
-        aud['void'] = {
-            'at': '2026-10-31', 'by': 'normalize_card_receipt_anchor',
-            'reason': (f'duplicate identity for one bet: this row held '
-                       f'{d["source_id"]!r} while receipt {k["id"]} held '
-                       f'{k["source_id"]!r} for the same game, market, label '
-                       f'and line. Both were live and both counted. Keeping '
-                       f'{k["id"]} ({k.get("capture_mode")}, published '
-                       f'{str(k.get("published_at"))[:16]}).')}
-        r = requests.patch(f'{SB}/rest/v1/public_receipts', headers=H_W,
-                           timeout=60, params={'id': f'eq.{d["id"]}'},
-                           json={'result': 'VOID', 'audit': aud})
-        back = readback(d['id'])
-        if (r.status_code in (200, 204) and back
-                and str(back.get('result') or '').upper() in VOIDS):
+        # 2026-12-06 (B307): this was the ONLY committed writer that
+        # ever composed a void reason -- and it never landed one. `audit`
+        # is set-once and these rows carry a blob from insert, so the
+        # PATCH was refused with HTTP 200 while the readback checked only
+        # `result`. 0 of 1,048 voids in the table carry a reason.
+        # Delegated to receipt_void, which reports the two outcomes
+        # separately; `at` is now the real write time rather than the
+        # frozen literal '2026-10-31' this carried for five weeks.
+        from receipt_void import void_receipt
+        vr = void_receipt(
+            d['id'], by='normalize_card_receipt_anchor', quiet=True,
+            reason=(f'duplicate identity for one bet: this row held '
+                    f'{d["source_id"]!r} while receipt {k["id"]} held '
+                    f'{k["source_id"]!r} for the same game, market, label '
+                    f'and line. Both were live and both counted. Keeping '
+                    f'{k["id"]} ({k.get("capture_mode")}, published '
+                    f'{str(k.get("published_at"))[:16]}).'),
+            extra={'receipt_kept': k['id'], 'source_id': d.get('source_id')})
+        if vr['ok']:
             ok_v += 1
-            print(f'  voided {d["id"]} -> {back.get("result")}')
+            print(f'  voided {d["id"]} -> VOID, reason '
+                  + ('recorded' if vr['reason_ok'] else 'REFUSED'))
+            if vr['note']:
+                print(f'    {vr["note"]}')
         else:
-            print(f'  x void {d["id"]} HTTP {r.status_code} '
-                  f'readback result={back and back.get("result")!r}')
+            print(f'  x void {d["id"]} HTTP {vr.get("http")} {vr["note"]}')
 
     for x, norm, _ in renames:
         r = requests.patch(f'{SB}/rest/v1/public_receipts', headers=H_W,
