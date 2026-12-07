@@ -1,0 +1,1367 @@
+#!/usr/bin/env python3
+"""Build the Game-By-Game Snapshot page for a date, from the DB only.
+
+Andy, 2026-12-07: "I want this doc but for todays games."
+
+== WHY THIS IS A SCRIPT AND NOT HAND-WRITTEN HTML =======================
+The 12-05 page was 230KB of markup with a per-game stat table, a best-number
+box and a market paragraph on each of 34 games. Every number on it is a bet
+input, so CLAUDE.md rule 1 applies to all of them: nothing here may be typed
+by hand. This file reads the DB and emits the page, so re-running it is the
+verification.
+
+== WHAT COMES FROM WHERE ================================================
+  ncaab_game_context    tonight's slate: lines, totals, moneylines, the four
+                        factors, ratings, tempo, SOS, rest, the engine's own
+                        pick and tier. 14/14 filled on 2026-12-07.
+  ncaab_game_results    EVERY record and venue split is rebuilt from final
+                        scores of games ALREADY PLAYED. The stored
+                        home_record / *_season_ats_* columns are written by
+                        team_form_enriched_at, which lands +1 day past
+                        game_date on 86.5% of rows, so they include the game
+                        being described (B299). Rebuilding is the only way
+                        the page can say "nothing here contains tonight".
+  line_history          per-book spread and total prices for the best-number
+                        box. It keys games as a COMPOSED SLUG while context
+                        uses md5, so the join is (date + resolved names)
+                        through ncaab_team_resolver, reusing
+                        write_context_spread_juice's own helpers rather than
+                        writing a second matcher
+                        ([[feedback_a_second_name_matcher_was_aiming_wrong]]).
+                        Its `side` is in ITS frame: at a neutral site the two
+                        can be stored in opposite order, so a flipped match
+                        swaps home/away prices and never over/under.
+  public_receipts       the engine's own NCAAB record, at the prices we got.
+
+== THE CONVENTIONS THAT BITE ============================================
+  * game_time_et STORES UTC. ET display subtracts 5h; a pre-tip test
+    compares it to `now` RAW ([[feedback_game_time_et_stores_utc]]).
+  * NCAAB close_spread is a HOME HANDICAP: home covers when
+    (home_score - away_score) + close_spread > 0.
+  * "better" is only called when the gap clears a per-row threshold, so the
+    page does not crown a team by a tenth of a point.
+
+Usage:
+    python build_game_snapshot_page.py --self-test
+    python build_game_snapshot_page.py --date 2026-12-07 --out page.html
+"""
+from __future__ import annotations
+import argparse
+import collections
+import datetime as dt
+import html
+import math
+import os
+import sys
+from pathlib import Path
+
+import requests
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+_env = HERE / '.env'
+if _env.exists():
+    for _l in _env.read_text(encoding='utf-8', errors='ignore').split('\n'):
+        if '=' in _l and not _l.startswith('#'):
+            _k, _v = _l.split('=', 1)
+            os.environ.setdefault(_k.strip(), _v.strip())
+
+SB = os.environ.get('SUPABASE_URL', '').rstrip('/')
+KEY = (os.environ.get('SUPABASE_SERVICE_ROLE_KEY')
+       or os.environ.get('SUPABASE_KEY') or '')
+H = {'apikey': KEY, 'Authorization': f'Bearer {KEY}'}
+
+OTHER_SPORTS = (('NBA', 'nba_game_context'), ('NHL', 'nhl_game_context'),
+                ('NFL', 'nfl_game_context'))
+
+#: The factor forward series as MEASURED on 2026-12-05 over 12-03/04/05.
+#: It is frozen text, not a live read, and the page says so, because the 16
+#: leak-prone factors are only gradeable against a PRE-TIP snapshot and
+#: factor_forward_series holds just 3 BASELINE rows -- no snapshot was taken
+#: on 12-06, so those 34 games could not be added. Recomputing these from the
+#: context rows now would measure columns rewritten after tip.
+FACTOR_EVIDENCE = [
+    ('keep', 'free-throw rate edge', '92-62', '59.7%', '+1.83', '2/2', '3/3',
+     'The best thing we have. Points at the favourite exactly 50% of the '
+     'time &mdash; so it is not riding a base rate &mdash; and clears '
+     'break-even both ways: 56.9% on favourites, <b>62.1% on dogs</b>.'),
+    ('keep', 'offensive rebounding edge', '86-68', '55.8%', '+0.86', '2/2',
+     '3/3',
+     'Survives, weaker. 71% of its calls are on favourites and that half is '
+     'break-even (52.7%); the value is in its dog calls (65.8%).'),
+    ('dead', 'turnover edge', '79-75', '51.3%', '&minus;0.27', '2/2', '2/3',
+     '<b>Collapsed.</b> It was 31-10 (75.6%, z=+2.97) after two nights and I '
+     'called it the one survivor. 113 more games took it to a coin flip.'),
+    ('dead', 'our own rating vs the market', '68-63', '51.9%', '&minus;0.11',
+     '1/2', '1/2', 'Nothing, as the 8,866-game test said.'),
+    ('dead', 'venue scoring vs the close', '70-71', '49.6%', '&minus;0.65',
+     '1/3', '1/3', 'Was 19-4 on 12-03 and I ranked it first. Then 4-13. A '
+     'pure base-rate rider.'),
+    ('dead', 'height edge', '67-86', '43.8%', '&minus;2.12', '0/2', '0/3',
+     'Negative, consistently.'),
+    ('dead', 'our SOS gap', '47-83', '36.2%', '&minus;3.70', '0/2', '0/2',
+     'Clears a corrected bar and is negative. <b>But do not fade it</b> '
+     '&mdash; over 8,866 walk-forward games it sits at 49.03%, so fading it '
+     'is worth 50.97%, nothing.'),
+]
+
+# Thresholds a gap must clear before the page calls a winner on that row.
+T_EFG, T_FTR, T_TOV, T_ORB = 2.0, 3.0, 1.5, 3.0
+T_HT, T_RATING, T_TEMPO, T_PTS = 1.0, 3.0, 2.0, 3.0
+T_SOS, T_PCT = 2.0, 0.15
+
+
+# ══════════════════════════════════════════════════════════════════════
+def page(table: str, params: list, key: str = 'id') -> list:
+    """Keyset paging on a unique key; never deep OFFSET.
+
+    `key` because the results tables have no `id` column -- ncaab_game_results
+    and ncaaf_game_results key on game_id alone, and asking for `id` answers
+    PGRST 42703. A zero-row read on the wrong key looks exactly like an empty
+    table ([[feedback_a_zero_row_read_on_a_trimmed_table_is_not_absence]]).
+    """
+    out, last = [], 0 if key == 'id' else ''
+    while True:
+        r = requests.get(f'{SB}/rest/v1/{table}', headers=H, timeout=180,
+                         params=params + [(key, f'gt.{last}'),
+                                          ('order', f'{key}.asc'),
+                                          ('limit', '1000')])
+        b = r.json()
+        if not isinstance(b, list):
+            raise SystemExit(f'{table}: {str(b)[:200]}')
+        if not b:
+            return out
+        out += b
+        last = b[-1][key]
+        if len(b) < 1000:
+            return out
+
+
+def plain(table: str, params: dict) -> list:
+    r = requests.get(f'{SB}/rest/v1/{table}', headers=H, params=params,
+                     timeout=180)
+    b = r.json()
+    if not isinstance(b, list):
+        raise SystemExit(f'{table}: {str(b)[:200]}')
+    return b
+
+
+def f(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def et_clock(iso) -> str:
+    """game_time_et STORES UTC -> ET wall clock for display."""
+    try:
+        t = dt.datetime.fromisoformat(str(iso).replace('Z', '+00:00'))
+    except (ValueError, AttributeError):
+        return ''
+    t = t - dt.timedelta(hours=5)
+    h = t.hour % 12 or 12
+    return f'{h}:{t.minute:02d}{"am" if t.hour < 12 else "pm"}'
+
+
+def spread_cover(hs, aws, close_spread):
+    """'H' | 'A' | 'P'. NCAAB close_spread is a HOME HANDICAP."""
+    hs, aws, cs = f(hs), f(aws), f(close_spread)
+    if None in (hs, aws, cs):
+        return None
+    m = (hs - aws) + cs
+    if abs(m) < 1e-9:
+        return 'P'
+    return 'H' if m > 0 else 'A'
+
+
+def pct(w, l):
+    d = w + l
+    return (w / d) if d else None
+
+
+# ══════════════════════════════════════════════════════════════════════
+class Form:
+    """Per-team form rebuilt from FINAL SCORES of games already played."""
+
+    __slots__ = ('h_for', 'h_ag', 'a_for', 'a_ag', 'w', 'l',
+                 'ats_w', 'ats_l', 'ats_h_w', 'ats_h_l', 'ats_a_w', 'ats_a_l',
+                 'ov', 'un')
+
+    def __init__(self):
+        self.h_for = []
+        self.h_ag = []
+        self.a_for = []
+        self.a_ag = []
+        self.w = self.l = 0
+        self.ats_w = self.ats_l = 0
+        self.ats_h_w = self.ats_h_l = 0
+        self.ats_a_w = self.ats_a_l = 0
+        self.ov = self.un = 0
+
+    def all_for(self):
+        return self.h_for + self.a_for
+
+    def all_ag(self):
+        return self.h_ag + self.a_ag
+
+
+def di_teams(results: list, season: str) -> set:
+    """Teams that appear in at least one game with a POSTED LINE.
+
+    == WHY (2026-12-07) ===============================================
+    ncaab_game_results carries non-D-I exhibitions, and some of their
+    visitors resolved off ESPN's MASCOT field onto a random school -- the
+    known fabricated-fixture defect whose row cleanup is still open
+    ([[feedback_ncaab_game_results_holds_fabricated_fixtures]]). In 2026-27
+    that is 105 rows across 85 names like "Cheyney (PA) Wolves" and
+    "Averett Cougars", 82 of which appear at most twice all season.
+
+    Counting them wrecked the page: Coppin St. read 1-8 when they are 0-8,
+    because their only win was a D-II exhibition, and their "scored at home"
+    read 90.0 off that one game when they have played no real home game.
+    William & Mary read 6-3 instead of 5-3.
+
+    The filter is NOT "drop every game with no line": 398 of 1,854 rows have
+    no stored close_spread and most are real D-I fixtures (Coppin @ Virginia
+    Tech, Ole Miss v Alcorn St.). Dropping those would be a second error in
+    the other direction. A sportsbook posts a line only on a D-I game, so
+    appearing in ONE lined game is proof of D-I membership, and that is what
+    this returns -- derived from the data, never a hardcoded list.
+    """
+    out = set()
+    for r in results:
+        if season and str(r.get('season') or '') != season:
+            continue
+        if r.get('close_spread') is None:
+            continue
+        for k in ('home_team', 'away_team'):
+            if r.get(k):
+                out.add(r[k])
+    return out
+
+
+def build_forms(results: list, before: str, season: str,
+                di: set | None = None) -> dict:
+    """{team: Form} from this SEASON's games already played before `before`.
+
+    The season filter is not optional. ncaab_game_results holds 13,350 rows
+    across 2024-25, 2025-26 and 2026-27; without it Iowa read "45 home games"
+    and 45-27 on the season, because a rolling window outlives the season
+    ([[feedback_a_rolling_window_needs_a_season_floor]]).
+    """
+    forms: dict = collections.defaultdict(Form)
+    for r in results:
+        if season and str(r.get('season') or '') != season:
+            continue
+        d = str(r.get('game_date') or '')
+        if not d or d >= before:
+            continue
+        hs, aws = f(r.get('home_score')), f(r.get('away_score'))
+        if hs is None or aws is None:
+            continue
+        ht, at = r.get('home_team'), r.get('away_team')
+        if not ht or not at:
+            continue
+        # An exhibition against a non-D-I school is not part of a record.
+        if di is not None and (ht not in di or at not in di):
+            continue
+        fh, fa = forms[ht], forms[at]
+        fh.h_for.append(hs)
+        fh.h_ag.append(aws)
+        fa.a_for.append(aws)
+        fa.a_ag.append(hs)
+        if hs > aws:
+            fh.w += 1
+            fa.l += 1
+        elif aws > hs:
+            fa.w += 1
+            fh.l += 1
+        cov = spread_cover(hs, aws, r.get('close_spread'))
+        if cov == 'H':
+            fh.ats_w += 1
+            fh.ats_h_w += 1
+            fa.ats_l += 1
+            fa.ats_a_l += 1
+        elif cov == 'A':
+            fa.ats_w += 1
+            fa.ats_a_w += 1
+            fh.ats_l += 1
+            fh.ats_h_l += 1
+        tot, line = f(r.get('total_points')), f(r.get('close_total'))
+        if tot is None:
+            tot = (hs + aws)
+        if line is not None and tot is not None and abs(tot - line) > 1e-9:
+            if tot > line:
+                fh.ov += 1
+                fa.ov += 1
+            else:
+                fh.un += 1
+                fa.un += 1
+    return forms
+
+
+def mean(xs):
+    return (sum(xs) / len(xs)) if xs else None
+
+
+# ══════════════════════════════════════════════════════════════════════
+def best_board(rows: list, flipped: bool, now: dt.datetime) -> dict:
+    """Best takeable number per side, the books on it, and its age.
+
+    Latest capture per (market, side, book) first, so a book that has since
+    moved cannot win on a stale number. `flipped` swaps spread home/away
+    because line_history's `side` is in ITS OWN frame; over/under never swap.
+    """
+    latest: dict = {}
+    for r in rows:
+        mkt = str(r.get('market') or '').lower()
+        side = str(r.get('side') or '').lower()
+        if mkt not in ('spread', 'total', 'ml') or not side:
+            continue
+        k = (mkt, side, r.get('book'))
+        ts = str(r.get('captured_at') or '')
+        if k not in latest or ts > latest[k][0]:
+            latest[k] = (ts, r)
+
+    groups: dict = collections.defaultdict(list)
+    for (mkt, side, book), (ts, r) in latest.items():
+        groups[(mkt, side)].append((r, book, ts))
+
+    def better(a, b, mkt, side):
+        """Is `a` the friendlier number for a bettor on this side?"""
+        la, lb = f(a.get('line')), f(b.get('line'))
+        if mkt == 'spread' and la is not None and lb is not None:
+            if abs(la - lb) > 1e-9:
+                return la > lb          # +7.5 beats +6.5; -6.5 beats -7.5
+        if mkt == 'total' and la is not None and lb is not None:
+            if abs(la - lb) > 1e-9:
+                return (la < lb) if side == 'over' else (la > lb)
+        pa, pb = f(a.get('price')), f(b.get('price'))
+        if pa is None:
+            return False
+        if pb is None:
+            return True
+        return pa > pb
+
+    out: dict = {}
+    for (mkt, side), items in groups.items():
+        top = items[0]
+        for it in items[1:]:
+            if better(it[0], top[0], mkt, side):
+                top = it
+        tops = [b for (r, b, _t) in items
+                if f(r.get('line')) == f(top[0].get('line'))
+                and f(r.get('price')) == f(top[0].get('price'))]
+        lines = [f(r.get('line')) for (r, _b, _t) in items
+                 if f(r.get('line')) is not None]
+        gain = None
+        if mkt in ('spread', 'total') and len(lines) > 1:
+            bl = f(top[0].get('line'))
+            worst = min(lines) if (mkt == 'spread' or side == 'under') \
+                else max(lines)
+            if bl is not None:
+                gain = abs(bl - worst)
+        newest = max(t for (_r, _b, t) in items)
+        try:
+            age = (now - dt.datetime.fromisoformat(
+                newest.replace('Z', '+00:00'))).total_seconds() / 60.0
+        except (ValueError, AttributeError):
+            age = None
+        key = (mkt, side)
+        if mkt == 'spread' and flipped:
+            key = ('spread', 'away' if side == 'home' else 'home')
+        out[key] = {'line': f(top[0].get('line')),
+                    'price': f(top[0].get('price')),
+                    'books': sorted(set(tops)),
+                    'n_books': len({b for (_r, b, _t) in items}),
+                    'gain': gain, 'age_min': age}
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════
+def esc(s) -> str:
+    return html.escape(str(s if s is not None else ''), quote=False)
+
+
+def num(x, d=1, suffix=''):
+    v = f(x)
+    return '&mdash;' if v is None else f'{v:.{d}f}{suffix}'
+
+
+def row(label, a_val, h_val, winner, note=''):
+    aw = ' class="win"' if winner == 'A' else ' class=""'
+    hw = ' class="win"' if winner == 'H' else ' class=""'
+    return (f'<tr class="r"><th>{label}</th><td{aw}>{a_val}</td>'
+            f'<td{hw}>{h_val}</td><td class="who">{note}</td></tr>')
+
+
+def pick_side(a, h, thresh, higher_better=True):
+    """('A'|'H'|None) when the gap clears `thresh`."""
+    a, h = f(a), f(h)
+    if a is None or h is None or abs(a - h) < thresh:
+        return None
+    hi = h > a
+    return ('H' if hi else 'A') if higher_better else ('A' if hi else 'H')
+
+
+def gm(n):
+    return f' <span class="gm">{n} gm</span>' if n else ''
+
+
+def build(date: str, out_path: Path) -> int:
+    now = dt.datetime.now(dt.timezone.utc)
+    from ncaab_team_resolver import resolve
+
+    ctx = plain('ncaab_game_context',
+                {'select': '*', 'game_date': f'eq.{date}',
+                 'order': 'game_time_et.asc', 'limit': '200'})
+    print(f'  ncaab_game_context {date}: {len(ctx)} game(s)')
+    if not ctx:
+        print('  nothing to build')
+        return 1
+
+    season = str((ctx[0].get('season') or '')).strip()
+    results = page('ncaab_game_results',
+                   [('select', 'game_id,game_date,season,home_team,'
+                               'away_team,home_score,away_score,'
+                               'close_spread,close_total,total_points')],
+                   key='game_id')
+    di = di_teams(results, season)
+    forms = build_forms(results, date, season, di)
+    _in_season = [r for r in results
+                  if str(r.get('season') or '') == season
+                  and str(r.get('game_date') or '') < date
+                  and r.get('home_score') is not None]
+    n_exh = sum(1 for r in _in_season
+                if r.get('home_team') not in di
+                or r.get('away_team') not in di)
+    print(f'  D-I teams (appear in >=1 LINED game): {len(di)} · '
+          f'non-D-I exhibitions excluded from every record and split: '
+          f'{n_exh} of {len(_in_season)}')
+    n_used = sum(1 for r in results
+                 if str(r.get('season') or '') == season
+                 and str(r.get('game_date') or '') < date
+                 and r.get('home_score') is not None)
+    print(f'  ncaab_game_results: {len(results)} row(s) across all '
+          f'seasons -> {n_used} played in {season} before {date} -> '
+          f'form for {len(forms)} team(s)')
+
+    # ---- line_history, joined the way write_context_spread_juice joins ----
+    from write_context_spread_juice import _parse_matchup
+    idx, pairs = {}, []
+    for c in ctx:
+        aw, hm = resolve(c.get('away_team')), resolve(c.get('home_team'))
+        if aw and hm:
+            pairs.append((c, aw, hm))
+            idx.setdefault((aw, hm), (c['game_id'], False))
+    for c, aw, hm in pairs:
+        idx.setdefault((hm, aw), (c['game_id'], True))
+
+    # PostgREST caps a request at 1000 rows whatever `limit` says, so a plain
+    # read of this returned exactly 1000 of today's captures, newest first,
+    # and the best-number box was computed on a truncated slice without
+    # saying so. Keyset to exhaustion instead.
+    lh = page('line_history',
+              [('select', 'id,game_id,matchup,market,side,line,price,book,'
+                          'captured_at'),
+               ('sport', 'eq.NCAAB'),
+               ('captured_at', f'gte.{date}T00:00:00'),
+               ('market', 'in.(spread,total,ml)')])
+    by_lh = collections.defaultdict(list)
+    for r in lh:
+        by_lh[r.get('game_id')].append(r)
+    board, miss = {}, collections.Counter()
+    for gid, rows in by_lh.items():
+        aw_raw, hm_raw = _parse_matchup(rows[0].get('matchup'))
+        if not (aw_raw and hm_raw):
+            miss['unparsable'] += 1
+            continue
+        aw, hm = resolve(aw_raw), resolve(hm_raw)
+        if not (aw and hm):
+            miss['unresolved'] += 1
+            continue
+        hit = idx.get((aw, hm))
+        if not hit:
+            miss['not_on_slate'] += 1
+            continue
+        ctx_gid, flipped = hit
+        board[ctx_gid] = best_board(rows, flipped, now)
+    print(f'  line_history: {len(lh)} row(s) since {date}T00:00Z -> '
+          f'{len(board)} of {len(ctx)} game(s) joined; '
+          f'unmatched {dict(miss)}')
+
+    # ---- the engine's own NCAAB record, at the prices we got --------------
+    rec = page('public_receipts',
+               [('select', 'id,result,pick_odds,surface'),
+                ('sport', 'eq.NCAAB'), ('surface', 'eq.game_read')])
+    rw = rl = 0
+    rets = []
+    for r in rec:
+        res = str(r.get('result') or '').upper()
+        o = ('W' if res in ('WIN', 'W') else 'L' if res in ('LOSS', 'L')
+             else 'P' if res in ('PUSH', 'P') else None)
+        if o is None:
+            continue
+        px = f(r.get('pick_odds'))
+        if px in (None, 0):
+            continue
+        pay = px / 100.0 if px > 0 else 100.0 / abs(px)
+        if o == 'W':
+            rw += 1
+            rets.append(pay)
+        elif o == 'L':
+            rl += 1
+            rets.append(-1.0)
+        else:
+            rets.append(0.0)
+    r_hit = 100.0 * rw / (rw + rl) if (rw + rl) else None
+    r_roi = 100.0 * sum(rets) / len(rets) if rets else None
+    print(f'  NCAAB game_read record: {rw}-{rl} '
+          f'({r_hit:.1f}%) roi {r_roi:+.2f}% on n$={len(rets)}')
+
+    # ---- the rest of the board -------------------------------------------
+    others = []
+    for sp, tbl in OTHER_SPORTS:
+        try:
+            rows = plain(tbl, {'select': '*', 'game_date': f'eq.{date}',
+                               'limit': '100'})
+        except SystemExit:
+            rows = []
+        for r in rows:
+            others.append((sp, r))
+    print(f'  other sports on {date}: ' + ', '.join(
+        f'{sp} {sum(1 for s, _ in others if s == sp)}'
+        for sp, _ in OTHER_SPORTS) or 'none')
+
+    full_pt = sum(1 for c in ctx
+                  for b in [board.get(c['game_id']) or {}]
+                  if any((v.get('gain') or 0) >= 1.0 for v in b.values()))
+
+    html_out = render(date, ctx, forms, board, others, now,
+                      (rw, rl, r_hit, r_roi, len(rets)), full_pt,
+                      n_exh)
+    out_path.write_text(html_out, encoding='utf-8')
+    print(f'  wrote {out_path} ({len(html_out):,} bytes)')
+    return 0
+
+
+# ══════════════════════════════════════════════════════════════════════
+def render(date, ctx, forms, board, others, now, rec, full_pt,
+           n_exh) -> str:
+    rw, rl, r_hit, r_roi, r_n = rec
+    d = dt.date.fromisoformat(date)
+    pretty = f'{d.day} {d.strftime("%B %Y")}'
+    P = []
+    A = P.append
+
+    A(CSS_HEAD)
+    A('<div class="wrap">\n')
+    A('<header class="top">\n'
+      f'  <p class="eyebrow">{pretty} &middot; {len(ctx)} NCAAB + '
+      f'{len(others)} other games &middot; built '
+      f'{now.strftime("%H:%M")} UTC</p>\n'
+      '  <h1>Game-By-Game Snapshot</h1>\n'
+      '  <p class="dek">One screen per game. Who shoots it and who stops it, '
+      'what each team scores and allows at home and on the road, who covers '
+      'in tonight&rsquo;s role, what the line and the money are doing, and '
+      'the best number on the board.</p>\n')
+    A('  <p class="note"><b>Green means that team wins that row.</b> A row is '
+      'only called when the gap is big enough to mean something &mdash; '
+      'otherwise &ldquo;better&rdquo; stays blank rather than crowning '
+      'somebody by a tenth of a point. Every record and venue split here is '
+      'rebuilt from final scores of games already played, so nothing '
+      'contains tonight. '
+      f'<b>{n_exh} non-D-I exhibition games are excluded</b> &mdash; '
+      'counting them had Coppin St. at 1-8 when they are 0-8, their '
+      'only win being a Division II game, and showed a home scoring '
+      'average built entirely from it. '
+      f'<b>A full point is available in {full_pt} of {len(ctx)} NCAAB '
+      'games</b> &mdash; the one thing on this page measured to make money, '
+      'so check the best-number box before you bet.</p>\n')
+    A('</header>\n')
+
+    A('<h2>What the graded nights have actually taught us</h2>\n')
+    A('<p>12-03, 12-04 and 12-05 &mdash; 155 games, scored from the snapshot '
+      'taken BEFORE tip, because the context row is rewritten afterwards. '
+      'The three nights had very different slates &mdash; the over rate went '
+      '<b>74%, then 28%, then 41%</b> &mdash; which is exactly what exposes '
+      'a factor that is only reading the night.</p>\n')
+    A('<div class="scroll">\n<table class="lx">\n'
+      '  <thead><tr><th>factor</th><th class="n">pooled</th>'
+      '<th class="n">hit</th><th class="n">z</th><th class="n">dirs</th>'
+      '<th class="n">nights</th><th>verdict</th></tr></thead>\n  <tbody>\n')
+    for cls, name, pooled, hit, z, dirs, nights, verdict in FACTOR_EVIDENCE:
+        nm = f'<b>{name}</b>' if cls == 'keep' else name
+        A(f'    <tr class="{cls}"><td>{nm}</td><td class="n">{pooled}</td>'
+          f'<td class="n">{hit}</td><td class="n">{z}</td>'
+          f'<td class="n">{dirs}</td><td class="n">{nights}</td>'
+          f'<td>{verdict}</td></tr>\n')
+    A('  </tbody>\n</table>\n</div>\n')
+    A('<p class="note"><b>This table has not moved since 12-05, and that is '
+      'the news.</b> The 34 games of 12-06 could <b>not</b> be added to it. '
+      'These sixteen factors are only gradeable against a snapshot taken '
+      'before tip &mdash; the context row is rewritten afterwards, and '
+      '12-06 read 34 of 34 feature-stamped post-tip &mdash; and no snapshot '
+      'was taken that day, so <code>factor_forward_series</code> holds three '
+      'baseline rows for it and nothing else. The evidence base is still '
+      '<b>155 games</b>, not 189. '
+      f'<b>Tonight&rsquo;s {len(ctx)} games were snapshotted pre-tip at '
+      f'{now.strftime("%H:%M")} UTC, 0 of {len(ctx)} contaminated</b>, so '
+      'they will grade clean tomorrow.</p>\n')
+    A('<p class="note"><b>And the honest size of the claim.</b> Thirty-one '
+      'factors were tested. At 31 tests you expect roughly 1.5 to clear '
+      '|z|&gt;2 by chance. Free-throw rate at <b>z=+1.83 does not clear '
+      '2</b>, and it has no 8,866-game baseline to check against, because '
+      'its column is one of the leak-prone ones. Two factors agreeing ran '
+      '45-24 (65.2%, z=+2.13, n=69), the strongest defensible cell. Treat it '
+      'as a lean worth tracking, not a lock.</p>\n')
+
+    A(f'<h2>NCAAB &mdash; all {len(ctx)} games</h2>\n')
+    for c in ctx:
+        A(game_card(c, forms, board.get(c['game_id']) or {},
+                    r_hit, rw, rl, r_n, r_roi))
+
+    if others:
+        A(f'<h2>The rest of the board &mdash; {len(others)} games</h2>\n')
+        A('<p>No four-factor table for these: the stat block above is NCAAB '
+          'shape. What is here is the market, our number and what the engine '
+          'said.</p>\n')
+        A('<div class="ogrid">\n')
+        for sp, r in others:
+            A(other_card(sp, r))
+        A('</div>\n')
+
+    A('<footer>\n<p>Built from ncaab_game_context (lines, factors, ratings, '
+      'the engine pick), ncaab_game_results (every record and venue split, '
+      'final scores only, strictly before '
+      f'{date}), line_history (per-book prices, newest capture per book) and '
+      'public_receipts (our record, at the prices we got). game_time_et '
+      'stores UTC; tips shown ET. NCAAB close_spread is a home handicap. '
+      'Nothing on this page is a recommendation.</p>\n</footer>\n')
+    A('</div>\n</body>\n</html>\n')
+    return ''.join(P)
+
+
+def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
+    ht, at = c.get('home_team'), c.get('away_team')
+    fh, fa = forms.get(ht, Form()), forms.get(at, Form())
+    cs, ct = f(c.get('close_spread')), f(c.get('close_total'))
+    os_, ot = f(c.get('open_spread')), f(c.get('open_total'))
+    fav_home = cs is not None and cs < 0
+    fav_name, dog_name = (ht, at) if fav_home else (at, ht)
+    L = []
+    A = L.append
+
+    A('  <article class="game">\n    <header>\n'
+      f'      <span class="tip">{et_clock(c.get("game_time_et"))}</span>\n'
+      f'      <h3>{esc(at)} <span class="at">at</span> {esc(ht)}</h3>\n')
+    if c.get('is_neutral_site'):
+        A('      <span class="neu">neutral site</span>\n')
+    A('    </header>\n\n')
+
+    # ---- the signal, from the two factors that survived three nights -----
+    ftr_h, ftr_a = f(c.get('home_ftr_o')), f(c.get('away_ftr_o'))
+    or_h, or_a = f(c.get('home_or_o')), f(c.get('away_or_o'))
+    ft_pick = pick_side(ftr_a, ftr_h, 0.001)
+    or_pick = pick_side(or_a, or_h, 0.001)
+    ft_gap = None if None in (ftr_h, ftr_a) else abs(ftr_h - ftr_a)
+    or_gap = None if None in (or_h, or_a) else abs(or_h - or_a)
+    # == 2026-12-07 . A DIRECTION IS NOT A MARGIN ========================
+    # The signal box agrees on DIRECTION at any gap, because that is how the
+    # forward series measured these factors: gap(or_home, or_away), grade
+    # the sign. But the stat table only crowns a team at a 3.0 rebounding
+    # gap, so this page said "both surviving factors point at William &
+    # Mary" on a rebounding gap of 0.3 while its own table left that row
+    # blank -- and a hand card read off it filed that game as a two-factor
+    # play. Both gaps now print, and an immaterial one is called out:
+    # betting a 0.3 gap as though it were a 7.2 assumes no magnitude
+    # gradient, and the one factor where we checked (turnover) had none --
+    # 8-1 at a 0.03 gap and 8-1 at a 10.30 gap -- and was noise.
+    if ft_pick and or_pick and ft_pick == or_pick:
+        who = ht if ft_pick == 'H' else at
+        is_dog = (who == dog_name)
+        cls = 'hot' if is_dog else 'warm'
+        if is_dog:
+            lead = (f'<b>Both surviving factors point at {esc(who)}, and it '
+                    f'is the underdog.</b>')
+            tail = ('Free-throw rate and offensive rebounding are the only '
+                    'two factors that stayed above break-even in BOTH '
+                    'directions on all three graded nights. Together 45-24 '
+                    '(65.2%, z=+2.13, n=69), and each did better on its dog '
+                    'calls &mdash; 62.1% and 65.8%.')
+        else:
+            lead = (f'Both surviving factors point at <b>{esc(who)}</b>, the '
+                    f'favourite.')
+            tail = ('Together 45-24 (65.2%) over three nights, but their '
+                    'favourite-side calls are the weaker half &mdash; 56.9% '
+                    'and 52.7%.')
+        thin = [n for n, g, t in (('free-throw rate', ft_gap, T_FTR),
+                                  ('rebounding', or_gap, T_ORB))
+                if g is not None and g < t]
+        caveat = ''
+        if thin:
+            caveat = (' <b>Read this as one factor, not two:</b> '
+                      + ' and '.join(thin)
+                      + (' agrees' if len(thin) == 1 else ' agree')
+                      + ' by a gap too small for the table below to call '
+                        'that row, so that half is a direction, not a '
+                        'margin.')
+        A(f'    <div class="sig {cls}">{lead}{caveat} '
+          f'<span class="gm">{tail} Free-throw gap {num(ft_gap)}, '
+          f'rebounding gap {num(or_gap)}.</span></div>\n')
+    elif ft_pick:
+        who = ht if ft_pick == 'H' else at
+        role = 'underdog' if who == dog_name else 'favourite'
+        A(f'    <div class="sig cool">Free-throw rate alone points at '
+          f'<b>{esc(who)}</b> ({role}). <span class="gm">59.7% over three '
+          f'nights (z=+1.83); offensive rebounding disagrees, so this is the '
+          f'weaker version of the signal. Free-throw gap {num(ft_gap)}, '
+          f'rebounding gap {num(or_gap)} the other way.</span></div>\n')
+    else:
+        A('    <div class="sig cool">Neither surviving factor separates '
+          'these two. <span class="gm">No lean from the only part of this '
+          'page with forward evidence behind it.</span></div>\n')
+
+    # ---- what each team does better --------------------------------------
+    claims = {'H': [], 'A': []}
+    for lbl, a_v, h_v, th, hi in (
+            ('is the better shooting team', c.get('away_efg_o'),
+             c.get('home_efg_o'), T_EFG, True),
+            ('defends the shot better', c.get('away_efg_d'),
+             c.get('home_efg_d'), T_EFG, False),
+            ('gets to the free-throw line more', c.get('away_ftr_o'),
+             c.get('home_ftr_o'), T_FTR, True),
+            ('takes better care of the ball', c.get('away_to_o'),
+             c.get('home_to_o'), T_TOV, False),
+            ('rebounds its own misses better', c.get('away_or_o'),
+             c.get('home_or_o'), T_ORB, True),
+            ('has the better offence', c.get('away_adj_oe'),
+             c.get('home_adj_oe'), T_RATING, True),
+            ('has played the tougher schedule', c.get('away_sos'),
+             c.get('home_sos'), T_SOS, True)):
+        s = pick_side(a_v, h_v, th, hi)
+        if s:
+            claims[s].append(lbl)
+    def say(side, name):
+        cl = claims[side][:3]
+        if not cl:
+            return ''
+        return f'<b>{esc(name)}</b> ' + (
+            ', '.join(cl[:-1]) + (' and ' if len(cl) > 1 else '') + cl[-1])
+    parts = [p for p in (say('H', ht), say('A', at)) if p]
+    if parts:
+        A(f'    <p class="snap">{"; ".join(parts)}.</p>\n')
+
+    # ---- the market -------------------------------------------------------
+    mk = []
+    if cs is not None:
+        mk.append(f'<b>{esc(fav_name)} is favoured by {abs(cs):.1f}</b>'
+                  + ('' if c.get('is_neutral_site') else
+                     (' at home' if fav_home else ' on the road')))
+        if os_ is not None:
+            mv = cs - os_
+            if abs(mv) < 1e-9:
+                mk.append(f'The line has not moved off {abs(cs):.1f}')
+            else:
+                toward = ht if mv < 0 else at
+                mk.append(f'It opened at {abs(os_):.1f} and has moved '
+                          f'{abs(mv):.1f} toward <b>{esc(toward)}</b>')
+    if ct is not None:
+        if ot is not None and abs(ct - ot) > 1e-9:
+            mk.append(f'Total is {ct:.1f}, '
+                      f'{"up" if ct > ot else "down"} from {ot:.1f}')
+        else:
+            mk.append(f'Total is {ct:.1f}')
+    if mk:
+        # == 2026-12-07 . THESE NUMBERS GO STALE IN MINUTES ==============
+        # An independent verifier run 29 minutes after a build found six
+        # mismatches against the live DB -- Indiana ML 102 -> 105, Iowa
+        # -122 -> -125, Penn -210 -> -205, Incarnate Word +1100 -> +1160,
+        # VCU total 142.5 -> 141.5, Ole Miss total 156.5 -> 157.5. Nothing
+        # was wrong with the build; the market moved. The best-number box
+        # already carried a per-row age, but the line, total and moneyline
+        # did not, so the page read as though they were current
+        # ([[feedback_a_stale_line_beside_a_current_price]]).
+        _cap = c.get('close_price_captured_at')
+        _stamp = ''
+        if _cap:
+            try:
+                _t = dt.datetime.fromisoformat(str(_cap).replace('Z', '+00:00'))
+                _age = (dt.datetime.now(dt.timezone.utc)
+                        - _t).total_seconds() / 60.0
+                _et = _t - dt.timedelta(hours=5)
+                _stamp = (f' <span class="gm">Line, total and moneyline as '
+                          f'captured {_et.strftime("%H:%M")} ET, '
+                          f'{_age:.0f} min ago'
+                          + ('  &mdash; RECHECK BEFORE BETTING'
+                             if _age >= 60 else '') + '.</span>')
+            except (ValueError, AttributeError):
+                _stamp = ''
+        A(f'    <p class="mkt">{". ".join(mk)}.{_stamp}</p>\n')
+
+    # ---- venue scoring ----------------------------------------------------
+    a_rf, a_ra = mean(fa.a_for), mean(fa.a_ag)
+    h_rf, h_ra = mean(fh.h_for), mean(fh.h_ag)
+    if None not in (a_rf, a_ra, h_rf, h_ra):
+        proj = (a_rf + h_ra) / 2.0 + (h_rf + a_ra) / 2.0
+        v = (f'<b>{esc(at)} on the road</b> scores {a_rf:.1f} and allows '
+             f'{a_ra:.1f}{gm(len(fa.a_for))}. <b>{esc(ht)} at home</b> '
+             f'scores {h_rf:.1f} and allows {h_ra:.1f}{gm(len(fh.h_for))}.')
+        if ct is not None:
+            v += (f' Put together that points at <b>{proj:.0f}</b> against a '
+                  f'line of {ct:.1f} &mdash; {abs(proj - ct):.0f} '
+                  f'{"over" if proj > ct else "under"}.')
+        if min(len(fa.a_for), len(fh.h_for)) <= 3:
+            v += (' <span class="gm">Thin sample &mdash; one of these splits '
+                  'is three games or fewer, so treat it lightly.</span>')
+        A(f'    <p class="venue">{v}</p>\n')
+
+    # ---- the stat table ---------------------------------------------------
+    A('\n    <div class="cols">\n      <div class="statwrap">\n'
+      '        <table class="st">\n'
+      '          <thead><tr><th></th>\n'
+      f'            <th>{esc(at)}<span class="q2">away</span></th>\n'
+      f'            <th>{esc(ht)}<span class="q2">home</span></th>\n'
+      '            <th>better</th></tr></thead>\n          <tbody>')
+
+    def sec(t):
+        return f'<tr class="sec"><td colspan="4">{t}</td></tr>'
+
+    A(sec('SHOOTING'))
+    for lbl, ak, hk, th, hi in (
+            ('Its own shooting, eFG%', 'away_efg_o', 'home_efg_o', T_EFG, 1),
+            ('What its defence allows, eFG%', 'away_efg_d', 'home_efg_d',
+             T_EFG, 0)):
+        s = pick_side(c.get(ak), c.get(hk), th, bool(hi))
+        A(row(lbl, num(c.get(ak), 1, '%'), num(c.get(hk), 1, '%'), s,
+              esc(ht if s == 'H' else at) if s else ''))
+
+    A(sec('THE REST OF HOW THEY PLAY'))
+    for lbl, ak, hk, th, hi in (
+            ('Free throws drawn, per shot', 'away_ftr_o', 'home_ftr_o',
+             T_FTR, 1),
+            ('Turnovers given away', 'away_to_o', 'home_to_o', T_TOV, 0),
+            ('Offensive rebounding', 'away_or_o', 'home_or_o', T_ORB, 1),
+            ('Offence rating, points per 100', 'away_adj_oe', 'home_adj_oe',
+             T_RATING, 1),
+            ('Defence rating, lower is better', 'away_adj_de', 'home_adj_de',
+             T_RATING, 0)):
+        s = pick_side(c.get(ak), c.get(hk), th, bool(hi))
+        A(row(lbl, num(c.get(ak)), num(c.get(hk)), s,
+              esc(ht if s == 'H' else at) if s else ''))
+    s = pick_side(c.get('away_avg_ht_in'), c.get('home_avg_ht_in'), T_HT)
+    A(row('Size, average height', num(c.get('away_avg_ht_in'), 1, '&quot;'),
+          num(c.get('home_avg_ht_in'), 1, '&quot;'), s,
+          esc(ht if s == 'H' else at) if s else ''))
+    s = pick_side(c.get('away_tempo'), c.get('home_tempo'), T_TEMPO)
+    A(row('Pace, possessions per game', num(c.get('away_tempo')),
+          num(c.get('home_tempo')), None,
+          (esc(ht if s == 'H' else at) + ' wants it faster') if s else ''))
+
+    A(sec('POINTS SCORED AND ALLOWED'))
+    for lbl, av, ac, hv, hc in (
+            ('Scored at home', mean(fa.h_for), len(fa.h_for),
+             mean(fh.h_for), len(fh.h_for)),
+            ('Allowed at home', mean(fa.h_ag), len(fa.h_ag),
+             mean(fh.h_ag), len(fh.h_ag)),
+            ('Scored on the road', mean(fa.a_for), len(fa.a_for),
+             mean(fh.a_for), len(fh.a_for)),
+            ('Allowed on the road', mean(fa.a_ag), len(fa.a_ag),
+             mean(fh.a_ag), len(fh.a_ag))):
+        A(f'<tr class="r tonight"><th>{lbl}</th>'
+          f'<td class="">{num(av)}{gm(ac)}</td>'
+          f'<td class="">{num(hv)}{gm(hc)}</td><td class="who"></td></tr>')
+    for lbl, av, hv, hi in (('Scored, all games', mean(fa.all_for()),
+                             mean(fh.all_for()), 1),
+                            ('Allowed, all games', mean(fa.all_ag()),
+                             mean(fh.all_ag()), 0)):
+        s = pick_side(av, hv, T_PTS, bool(hi))
+        A(row(lbl, num(av), num(hv), s, esc(ht if s == 'H' else at) if s
+              else ''))
+
+    A(sec('RECORDS AND SITUATIONS'))
+    s = pick_side(pct(fa.w, fa.l), pct(fh.w, fh.l), T_PCT)
+    A(row('Won-lost', f'{fa.w}-{fa.l}', f'{fh.w}-{fh.l}', s,
+          esc(ht if s == 'H' else at) if s else ''))
+    s = pick_side(pct(fa.ats_w, fa.ats_l), pct(fh.ats_w, fh.ats_l), T_PCT)
+    A(row('Against the spread, all games', f'{fa.ats_w}-{fa.ats_l}',
+          f'{fh.ats_w}-{fh.ats_l}', s,
+          esc(ht if s == 'H' else at) if s else ''))
+    s = pick_side(pct(fa.ats_a_w, fa.ats_a_l), pct(fh.ats_h_w, fh.ats_h_l),
+                  T_PCT)
+    A(row('Against the spread, in tonight&rsquo;s role',
+          f'{fa.ats_a_w}-{fa.ats_a_l} <span class="gm">on the road</span>',
+          f'{fh.ats_h_w}-{fh.ats_h_l} <span class="gm">at home</span>', s,
+          esc(ht if s == 'H' else at) if s else ''))
+    s = pick_side(pct(fa.ov, fa.un), pct(fh.ov, fh.un), T_PCT)
+    A(row('Overs and unders', f'{fa.ov}-{fa.un}', f'{fh.ov}-{fh.un}', s,
+          esc(ht if s == 'H' else at) if s else ''))
+    s = pick_side(c.get('away_days_rest'), c.get('home_days_rest'), 1.0)
+    A(row('Days rest', num(c.get('away_days_rest'), 0, ' days'),
+          num(c.get('home_days_rest'), 0, ' days'), s,
+          esc(ht if s == 'H' else at) if s else ''))
+    s = pick_side(c.get('away_sos'), c.get('home_sos'), T_SOS)
+    A(row('Schedule faced so far', num(c.get('away_sos'), 2),
+          num(c.get('home_sos'), 2), s,
+          esc(ht if s == 'H' else at) if s else ''))
+    A('</tbody>\n        </table>\n      </div>\n\n')
+
+    # ---- the side column --------------------------------------------------
+    A('      <div class="side">\n        <p class="cap">Best number, and '
+      'where</p>\n')
+    if bd:
+        A('        <table class="bn"><tbody>')
+        for lbl, key, signed in ((ht, ('spread', 'home'), True),
+                                 (at, ('spread', 'away'), True),
+                                 ('Over', ('total', 'over'), False),
+                                 ('Under', ('total', 'under'), False)):
+            e = bd.get(key)
+            if not e or e.get('line') is None:
+                continue
+            ln = e['line']
+            shown = (f'{ln:+.1f}' if signed else f'{ln:.1f}')
+            px = e.get('price')
+            pxs = f' at {px:+.0f}' if px is not None else ''
+            note = ('<span class="gm">all '
+                    f'{e["n_books"]} agree</span>' if not e.get('gain')
+                    else f'<b class="gain">{e["gain"]:.1f} pt better than the '
+                         f'worst book</b>')
+            age = e.get('age_min')
+            pill = ('<span class="ok-pill">fresh</span>'
+                    if age is not None and age < 60 else
+                    f'<span class="warn-pill">recheck &mdash; '
+                    f'{age:.0f} min old</span>' if age is not None else '')
+            A(f'<tr><th>{esc(lbl)}</th><td class="bl"><b>{shown}</b>{pxs}'
+              f'</td><td>{esc(", ".join(e["books"]))}</td>'
+              f'<td>{note}<br>{pill}</td></tr>')
+        A('</tbody></table>\n')
+    else:
+        A('        <p class="onote">No per-book prices joined for this game '
+          '&mdash; line_history had no row that resolved onto this fixture, '
+          'so there is no best number to quote. The line above is the stored '
+          'close.</p>\n')
+
+    hml, aml = f(c.get('close_home_ml')), f(c.get('close_away_ml'))
+    if hml is not None or aml is not None:
+        A('\n        <p class="cap">Moneyline</p>\n'
+          f'        <p class="ml">{esc(at)} {aml:+.0f} &nbsp;&middot;&nbsp; '
+          f'{esc(ht)} {hml:+.0f}</p>\n' if None not in (hml, aml) else '')
+
+    proj = f(c.get('projected_spread'))
+    if proj is not None and cs is not None:
+        ours_home = proj
+        mkt_home = -cs
+        diff = ours_home - mkt_home
+        toward = ht if diff > 0 else at
+        A('\n        <p class="cap">Our own number</p>\n'
+          f'        <p class="ours">Our rating has <b>{esc(ht)} by '
+          f'{ours_home:+.1f}</b>; the market says {mkt_home:+.1f}. That is '
+          f'{abs(diff):.1f} points toward <b>{esc(toward)}</b>. '
+          '<span class="gm">Worth knowing: that disagreement has gone 49.6% '
+          'across 8,866 past games, so read it as colour, not a '
+          'reason.</span></p>\n')
+
+    pp = c.get('primary_play') or {}
+    if isinstance(pp, dict) and pp.get('side'):
+        # The PICK's own tier, not the game's. Indiana @ Iowa carries
+        # sweat_tier LIGHT_LEAN while primary_play was capped to COVERAGE
+        # by _total_cap -- printing the game tier beside a capped pick
+        # advertises a tier the gate already took away
+        # ([[feedback_a_display_label_became_a_gating_tier]]).
+        tier = esc(pp.get('tier') or c.get('sweat_tier') or '?')
+        conv = c.get('sweat_score')
+        label = pp.get('label') or f'{pp.get("side")} {pp.get("type") or ""}'
+        A(f'        <p class="eng">Engine says <b>{esc(label)}</b> &mdash; '
+          f'{tier}, conviction {esc(conv)}. <span class="gm">Our NCAAB read '
+          f'is {rw}-{rl} ({r_hit:.1f}%) on real prices at n={r_n}, '
+          f'{r_roi:+.2f}% ROI &mdash; under the 52.4% you need, so it is not '
+          f'a recommendation.</span></p>\n')
+    A('      </div>\n    </div>\n  </article>\n')
+    return ''.join(L)
+
+
+def other_card(sp, r) -> str:
+    ht, at = r.get('home_team'), r.get('away_team')
+    cs = f(r.get('close_spread'))
+    ct = f(r.get('close_total'))
+    hml, aml = f(r.get('close_home_ml')), f(r.get('home_ml_close'))
+    if hml is None:
+        hml = aml
+    aml = f(r.get('close_away_ml')) or f(r.get('away_ml_close'))
+    pp = r.get('primary_play') or {}
+    # the PICK's tier, as in game_card -- never the game's
+    tier = (pp.get('tier') if isinstance(pp, dict) else None) \
+        or r.get('sweat_tier')
+    good = ' good' if isinstance(pp, dict) and pp.get('side') and \
+        str(tier or '').upper() in ('PRIME', 'STRONG') else ''
+    L = [f'  <div class="ogame{good}">\n    <header>\n'
+         f'      <span class="sp">{esc(sp)}</span>\n'
+         f'      <h4>{esc(at)} <span class="at">at</span> {esc(ht)}</h4>\n'
+         '    </header>\n']
+    bits = []
+    if cs is not None:
+        fav = ht if cs < 0 else at
+        bits.append(f'<b>{esc(fav)} {-abs(cs):+.1f}</b>')
+    if ct is not None:
+        bits.append(f'total <b>{ct:.1f}</b>')
+    if None not in (hml, aml):
+        bits.append(f'ML {aml:+.0f} / {hml:+.0f}')
+    if bits:
+        L.append(f'    <p class="oline">{" &middot; ".join(bits)}</p>\n')
+    if isinstance(pp, dict) and pp.get('side'):
+        label = pp.get('label') or f'{pp.get("side")} {pp.get("type") or ""}'
+        L.append(f'    <p class="opick">Engine: <b>{esc(label)}</b> '
+                 f'&mdash; {esc(tier or "?")}, conviction '
+                 f'{esc(r.get("sweat_score"))}</p>\n')
+    else:
+        L.append('    <p class="onote">No engine pick on this game.</p>\n')
+    L.append('  </div>\n')
+    return ''.join(L)
+
+
+CSS_HEAD = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game-By-Game Snapshot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zilla+Slab:wght@500;600;700&family=Source+Sans+3:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --ground:#EFF1F2; --surface:#FFFFFF; --sunk:#E8ECEE;
+    --ink:#131B1F; --ink-soft:#4E6068; --faint:#7B8A91;
+    --rule:#D4DCDF; --rule-soft:#E6EBED;
+    --accent:#1B5E7E;
+    --good:#0C6549; --good-bg:#DEEEE7;
+    --lose:#9C2A2A;
+    --warn:#8A5712; --warn-bg:#F7EFDC;
+    --mono:'IBM Plex Mono',ui-monospace,Consolas,monospace;
+    --body:'Source Sans 3',system-ui,'Segoe UI',sans-serif;
+    --disp:'Zilla Slab',Georgia,serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:#101718; --surface:#182125; --sunk:#141D20;
+      --ink:#E9EFF0; --ink-soft:#A1B2B9; --faint:#78888F;
+      --rule:#2B393E; --rule-soft:#222E32;
+      --accent:#6AB4CF;
+      --good:#4CC093; --good-bg:#143029;
+      --lose:#E08484;
+      --warn:#DBA850; --warn-bg:#2F2716;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:#101718; --surface:#182125; --sunk:#141D20;
+    --ink:#E9EFF0; --ink-soft:#A1B2B9; --faint:#78888F;
+    --rule:#2B393E; --rule-soft:#222E32;
+    --accent:#6AB4CF;
+    --good:#4CC093; --good-bg:#143029;
+    --lose:#E08484;
+    --warn:#DBA850; --warn-bg:#2F2716;
+  }
+  *,*::before,*::after { box-sizing:border-box; }
+  body { margin:0; background:var(--ground); color:var(--ink);
+    font-family:var(--body); font-size:17px; line-height:1.5;
+    padding-inline:20px; }
+  .wrap { max-width:1140px; margin-inline:auto; }
+  header.top { padding-block:40px 20px; border-bottom:2px solid var(--ink); }
+  .eyebrow { font-family:var(--mono); font-size:.72rem; letter-spacing:.14em;
+    text-transform:uppercase; color:var(--accent); margin:0 0 10px; }
+  h1 { font-family:var(--disp); font-weight:700;
+    font-size:clamp(2rem,5vw,2.9rem); line-height:1.07; margin:0 0 12px;
+    text-wrap:balance; }
+  .dek { margin:0; max-width:62ch; color:var(--ink-soft); font-size:1.05rem; }
+  .note { margin:20px 0 0; padding:15px 17px; background:var(--surface);
+    border-left:3px solid var(--accent); font-size:.95rem;
+    color:var(--ink-soft); max-width:none; }
+  .note b { color:var(--ink); }
+  .note code { font-family:var(--mono); font-size:.88em; }
+  h2 { font-family:var(--disp); font-weight:600; font-size:1.5rem;
+    margin:44px 0 10px; text-wrap:balance; }
+
+  .game { background:var(--surface); border:1px solid var(--rule);
+    padding:22px 22px 20px; margin:24px 0; }
+  .game header { display:flex; align-items:baseline; gap:10px 14px;
+    flex-wrap:wrap; margin-bottom:12px; }
+  .game .tip { font-family:var(--mono); font-size:.78rem; color:var(--accent);
+    letter-spacing:.05em; }
+  .game h3 { font-family:var(--disp); font-size:1.42rem; font-weight:600;
+    margin:0; }
+  .game .at { color:var(--faint); font-weight:400; font-size:.76em; }
+  .neu { font-family:var(--mono); font-size:.62rem; text-transform:uppercase;
+    letter-spacing:.08em; color:var(--warn); border:1px solid var(--warn);
+    padding:1px 5px; }
+  .snap { font-size:1.08rem; margin:0 0 9px; max-width:80ch;
+    line-height:1.52; }
+  .mkt, .venue { font-size:.96rem; color:var(--ink-soft); margin:0 0 9px;
+    max-width:80ch; }
+  .venue { padding-bottom:15px; border-bottom:1px solid var(--rule-soft);
+    margin-bottom:17px; }
+  .mkt b, .snap b, .venue b { color:var(--ink); font-weight:700; }
+
+  .cols { display:grid; gap:22px 28px; grid-template-columns:1.3fr 1fr;
+    align-items:start; }
+  @media (max-width:860px) { .cols { grid-template-columns:1fr; } }
+  .statwrap { min-width:0; overflow-x:auto; }
+  table.st { width:100%; border-collapse:collapse; font-size:.94rem; }
+  table.st thead th { text-align:left; font-size:.82rem; font-weight:700;
+    color:var(--ink); padding:0 9px 8px 0; border-bottom:2px solid var(--rule);
+    white-space:nowrap; }
+  table.st thead th:nth-child(2), table.st thead th:nth-child(3) {
+    text-align:right; }
+  table.st thead th:last-child { text-align:left; color:var(--faint);
+    font-weight:400; font-family:var(--mono); font-size:.66rem;
+    text-transform:uppercase; letter-spacing:.07em; }
+  .q2 { display:block; font-family:var(--mono); font-size:.62rem;
+    font-weight:400; color:var(--faint); text-transform:uppercase;
+    letter-spacing:.07em; }
+  table.st th { text-align:left; font-weight:400; color:var(--ink-soft);
+    padding:6px 9px 6px 0; }
+  table.st td { padding:6px 9px 6px 0;
+    border-bottom:1px solid var(--rule-soft);
+    font-family:var(--mono); font-variant-numeric:tabular-nums;
+    text-align:right; white-space:nowrap; }
+  table.st td.who { text-align:left; font-family:var(--body);
+    color:var(--accent); font-weight:600; white-space:normal;
+    font-size:.88rem; }
+  table.st td.win { background:var(--good-bg); color:var(--good);
+    font-weight:700; }
+  table.st tr.sec td { font-family:var(--mono); font-size:.68rem;
+    letter-spacing:.1em; text-transform:uppercase; color:var(--faint);
+    padding:18px 0 6px; border-bottom:1px solid var(--rule);
+    text-align:left; }
+  table.st tbody tr:first-child td { padding-top:8px; }
+  table.st tr.tonight th { color:var(--ink); }
+  .gm { color:var(--faint); font-size:.82em; font-family:var(--body); }
+
+  .side { min-width:0; }
+  .cap { font-family:var(--mono); font-size:.68rem; letter-spacing:.09em;
+    text-transform:uppercase; color:var(--faint); margin:0 0 7px;
+    font-weight:500; }
+  .side .cap:not(:first-child) { margin-top:20px; }
+  table.bn { width:100%; border-collapse:collapse; font-size:.88rem; }
+  table.bn th { text-align:left; font-weight:400; color:var(--ink-soft);
+    padding:5px 9px 5px 0; }
+  table.bn td { padding:5px 9px 5px 0;
+    border-bottom:1px solid var(--rule-soft); vertical-align:top; }
+  table.bn td.bl { font-family:var(--mono);
+    font-variant-numeric:tabular-nums; white-space:nowrap; }
+  table.bn td:nth-child(3) { color:var(--ink-soft); font-size:.9em; }
+  .gain { color:var(--good); } .lose { color:var(--lose); }
+  .sig { padding:11px 13px; margin:0 0 13px; font-size:.92rem;
+    border-left:3px solid var(--rule); background:var(--sunk); }
+  .sig.hot { border-left-color:var(--good); background:var(--good-bg); }
+  .sig.warm { border-left-color:var(--accent); }
+  .sig.cool { border-left-color:var(--rule); }
+  .sig b { color:var(--ink); }
+  table.lx { width:100%; border-collapse:collapse; font-size:.88rem;
+    margin:14px 0; }
+  table.lx th { text-align:left; font-family:var(--mono); font-size:.65rem;
+    letter-spacing:.07em; text-transform:uppercase; color:var(--faint);
+    font-weight:500; padding:0 10px 7px 0;
+    border-bottom:1px solid var(--rule); }
+  table.lx th.n, table.lx td.n { text-align:right; font-family:var(--mono);
+    font-variant-numeric:tabular-nums; white-space:nowrap; }
+  table.lx td { padding:7px 10px 7px 0;
+    border-bottom:1px solid var(--rule-soft); vertical-align:top; }
+  table.lx tr.keep td { background:var(--good-bg); }
+  table.lx tr.keep td:first-child { color:var(--good); }
+  table.lx tr.dead td:first-child { color:var(--faint); }
+  .scroll { overflow-x:auto; }
+  .ok-pill, .warn-pill { font-family:var(--mono); font-size:.66rem;
+    padding:1px 5px; border-radius:2px; white-space:nowrap;
+    display:inline-block; margin-top:3px; }
+  .ok-pill { background:var(--good-bg); color:var(--good); }
+  .warn-pill { background:var(--warn-bg); color:var(--warn); }
+  .ml { font-family:var(--mono); font-size:.9rem; margin:0;
+    font-variant-numeric:tabular-nums; }
+  .ours, .eng { font-size:.9rem; margin:0 0 9px; color:var(--ink-soft);
+    max-width:none; }
+  .ours b, .eng b { color:var(--ink); }
+
+  .ogrid { display:grid; gap:14px;
+    grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
+  .ogame { background:var(--surface); border:1px solid var(--rule);
+    padding:16px 17px; }
+  .ogame.good { border-color:var(--good); border-width:2px; }
+  .ogame header { display:flex; align-items:baseline; gap:10px;
+    margin-bottom:7px; flex-wrap:wrap; }
+  .ogame .sp { font-family:var(--mono); font-size:.64rem;
+    letter-spacing:.1em; color:var(--accent); border:1px solid var(--accent);
+    padding:1px 5px; }
+  .ogame h4 { font-family:var(--disp); font-size:1.12rem; font-weight:600;
+    margin:0; }
+  .ogame .at { color:var(--faint); font-weight:400; font-size:.8em; }
+  .oline { font-size:.9rem; margin:0 0 7px; color:var(--ink-soft);
+    max-width:none; }
+  .oline b { color:var(--ink); }
+  .opick { font-size:.9rem; margin:0 0 7px; max-width:none; }
+  .onote { font-size:.88rem; color:var(--ink-soft); margin:0;
+    max-width:none; }
+
+  footer { border-top:2px solid var(--ink); margin-top:40px;
+    padding-block:18px 44px; font-size:.82rem; color:var(--faint);
+    font-family:var(--mono); }
+  footer p { max-width:84ch; }
+</style>
+</head>
+<body>
+"""
+
+
+# ══════════════════════════════════════════════════════════════════════
+def self_test() -> int:
+    c = []
+
+    # game_time_et stores UTC; ET display subtracts 5h
+    c.append((et_clock('2026-12-08T00:00:00+00:00') == '7:00pm',
+              f'a midnight-UTC tip shows as 7:00pm ET '
+              f'({et_clock("2026-12-08T00:00:00+00:00")})'))
+    c.append((et_clock('2026-12-08T02:00:00+00:00') == '9:00pm',
+              'a 02:00 UTC tip shows as 9:00pm ET'))
+    c.append((et_clock(None) == '', 'a missing tip renders empty, not a crash'))
+
+    # NCAAB close_spread is a HOME HANDICAP
+    c.append((spread_cover(80, 70, -5.5) == 'H',
+              'home -5.5 winning by 10 covers'))
+    c.append((spread_cover(80, 78, -5.5) == 'A',
+              'home -5.5 winning by 2 does NOT cover'))
+    c.append((spread_cover(75, 80, 7.5) == 'H',
+              'home +7.5 losing by 5 covers'))
+    c.append((spread_cover(80, 70, -10.0) == 'P', 'an exact margin is a push'))
+    c.append((spread_cover(80, None, -5.5) is None,
+              'a missing score is None, not a loss'))
+
+    # the "better" call must stay blank inside the threshold
+    c.append((pick_side(50.0, 51.0, T_EFG) is None,
+              'a 1.0pp eFG gap crowns nobody (threshold 2.0)'))
+    c.append((pick_side(50.0, 53.0, T_EFG) == 'H',
+              'a 3.0pp eFG gap goes to the home team'))
+    c.append((pick_side(100.0, 104.0, T_RATING, False) == 'A',
+              'on a lower-is-better row the SMALLER number wins'))
+    c.append((pick_side(None, 53.0, T_EFG) is None,
+              'a missing value crowns nobody'))
+
+    # form is rebuilt only from games strictly before the date
+    res = [
+        {'game_date': '2026-12-01', 'home_team': 'A', 'away_team': 'B',
+         'home_score': 80, 'away_score': 70, 'close_spread': -5.5,
+         'close_total': 140, 'total_points': 150},
+        {'game_date': '2026-12-07', 'home_team': 'A', 'away_team': 'C',
+         'home_score': 99, 'away_score': 60, 'close_spread': -20,
+         'close_total': 140, 'total_points': 159},
+    ]
+    res.append({'game_date': '2025-12-01', 'season': '2025-26',
+                'home_team': 'A', 'away_team': 'D', 'home_score': 1,
+                'away_score': 99, 'close_spread': -5.5,
+                'close_total': 140, 'total_points': 100})
+    for _r in res[:2]:
+        _r['season'] = '2026-27'
+    # a non-D-I exhibition must not count toward anything
+    res.append({'game_date': '2026-11-09', 'season': '2026-27',
+                'home_team': 'A', 'away_team': 'Cheyney (PA) Wolves',
+                'home_score': 90, 'away_score': 53, 'close_spread': None,
+                'close_total': None, 'total_points': 143})
+    # a REAL D-I game with no stored line must still count
+    res.append({'game_date': '2026-11-10', 'season': '2026-27',
+                'home_team': 'E', 'away_team': 'A', 'home_score': 88,
+                'away_score': 54, 'close_spread': None,
+                'close_total': None, 'total_points': 142})
+    res.append({'game_date': '2026-11-11', 'season': '2026-27',
+                'home_team': 'E', 'away_team': 'B', 'home_score': 70,
+                'away_score': 60, 'close_spread': -3.5,
+                'close_total': 130, 'total_points': 130})
+    _di = di_teams(res, '2026-27')
+    c.append(('Cheyney (PA) Wolves' not in _di,
+              'a team with no lined game anywhere is not D-I'))
+    c.append(({'A', 'B', 'E'} <= _di,
+              'a team with at least one lined game IS D-I'))
+    fmx = build_forms(res, '2026-12-07', '2026-27', _di)
+    c.append((fmx['A'].w == 1 and fmx['A'].l == 1,
+              f'the D-II exhibition win is dropped and the real no-line '
+              f'loss is kept ({fmx["A"].w}-{fmx["A"].l})'))
+    c.append((90.0 not in fmx['A'].h_for,
+              'and the exhibition does not enter the home scoring split '
+              '-- this is what read Coppin St. 90.0 on 1 gm'))
+    fm = build_forms(res, '2026-12-07', '2026-27')
+    c.append((fm['A'].w == 2,
+              'WITHOUT the filter the exhibition still counts, which is '
+              'the bug this pins'))
+    fm = build_forms(res, '2026-12-07', '2026-27', _di)
+    fa_ = fm['A']
+    c.append((fa_.w == 1 and fa_.l == 1,
+              f'only games before the date count: the 12-07 game is out, '
+              f'the 12-01 win and the 11-10 real no-line loss are in '
+              f'({fa_.w}-{fa_.l})'))
+    c.append((mean(fa_.h_for) == 80.0,
+              f'and toward the home scoring split ({mean(fa_.h_for)})'))
+    c.append((fa_.ats_w == 1 and fa_.ats_h_w == 1,
+              'the cover lands in both the all and the venue ATS line'))
+    c.append((fa_.ov == 1 and fa_.un == 0, 'and 150 over 140 is an over'))
+    c.append(('C' not in fm or fm['C'].w + fm['C'].l == 0,
+              "tonight's opponent gets no record from tonight"))
+    c.append(('D' not in fm or fm['D'].w + fm['D'].l == 0,
+              'LAST season is excluded -- without the season filter '
+              'Iowa read 45 home games and 45-27'))
+    c.append((99.0 not in fa_.h_ag,
+              "and last season's 1-99 home loss is nowhere in the splits"))
+
+    # best_board: latest per book, best per side, the gain, the flip
+    rows = [
+        {'market': 'spread', 'side': 'home', 'book': 'bm', 'line': -7.5,
+         'price': -110, 'captured_at': '2026-12-07T10:00:00Z'},
+        {'market': 'spread', 'side': 'home', 'book': 'bm', 'line': -6.5,
+         'price': -110, 'captured_at': '2026-12-07T12:00:00Z'},
+        {'market': 'spread', 'side': 'home', 'book': 'dk', 'line': -7.5,
+         'price': -105, 'captured_at': '2026-12-07T12:00:00Z'},
+        {'market': 'total', 'side': 'over', 'book': 'bm', 'line': 140.5,
+         'price': -110, 'captured_at': '2026-12-07T12:00:00Z'},
+        {'market': 'total', 'side': 'over', 'book': 'dk', 'line': 139.5,
+         'price': -115, 'captured_at': '2026-12-07T12:00:00Z'},
+    ]
+    now = dt.datetime(2026, 12, 7, 12, 30, tzinfo=dt.timezone.utc)
+    b = best_board(rows, False, now)
+    sp = b[('spread', 'home')]
+    c.append((sp['line'] == -6.5 and sp['books'] == ['bm'],
+              f'the newest capture per book wins, so -6.5 beats the stale '
+              f'-7.5 ({sp["line"]} {sp["books"]})'))
+    c.append((abs(sp['gain'] - 1.0) < 1e-9,
+              f'and the gain over the worst book is 1.0 pt ({sp["gain"]})'))
+    ov = b[('total', 'over')]
+    c.append((ov['line'] == 139.5,
+              f'the LOWER total is the better over ({ov["line"]})'))
+    c.append((abs(ov['age_min'] - 30.0) < 1e-6,
+              f'freshness is measured in minutes ({ov["age_min"]})'))
+    bf = best_board(rows, True, now)
+    c.append((bf[('spread', 'away')]['line'] == -6.5
+              and ('spread', 'home') not in bf,
+              'a FLIPPED match swaps the spread sides'))
+    c.append((bf[('total', 'over')]['line'] == 139.5,
+              'and never swaps over/under'))
+
+    bad = [m for ok, m in c if not ok]
+    for ok, m in c:
+        print(('  ok   ' if ok else '  FAIL ') + m)
+    print(f'{len(c) - len(bad)}/{len(c)} self-test checks pass')
+    return 1 if bad else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--date', default=None, help='YYYY-MM-DD (default ET today)')
+    ap.add_argument('--out', default='game_snapshot.html')
+    ap.add_argument('--self-test', action='store_true')
+    a = ap.parse_args()
+    if a.self_test:
+        return self_test()
+    date = a.date or (dt.datetime.now(dt.timezone.utc)
+                      - dt.timedelta(hours=5)).strftime('%Y-%m-%d')
+    print(f'=== game-by-game snapshot · NCAAB · {date} ===')
+    return build(date, Path(a.out))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -1951,7 +1951,32 @@ def fetch_game_context():
 # UFC was already absent by accident (no entry in _CTX_TABLE). Naming it
 # here makes that a decision rather than a side effect — otherwise the
 # day someone adds a ufc context table, UFC silently appears on the card.
-_SWEAT_CARD_EXCLUDED = ('MLB', 'UFC')
+#
+# ══ 2026-12-07 · NBA SUSPENDED FROM THE CARD, ON MEASUREMENT ══════════════
+# Andy: "NBA has been terrible on sweat card lately." Measured on
+# public_receipts, surface=sweat_card, at the prices we got:
+#
+#     sport   W-L         n$    hit     ROI       2SE      units
+#     MLB     291-216     507   57.4%   +1.64%    7.91%    +8.32
+#     NHL     16-12        28   57.1%   +4.36%   35.89%    +1.22
+#     NFL     19-18-1      38   51.4%   -5.00%   30.12%    -1.90
+#     NCAAF   50-47        97   51.5%   -9.52%   18.27%    -9.23
+#     NBA     32-37        69   46.4%  -13.91%   22.55%    -9.60
+#     NCAAB   13-23        36   36.1%  -30.82%   31.44%   -11.10
+#
+# All-time -13.91% does NOT clear its own 2SE, so that alone would be a
+# losing cell and not a proven one. What decides it is the recent window:
+# the last 14 dated slates (2026-11-22..12-06) ran 12-25, 32.4%, -39.35%
+# on n$=37, and at that n the 2SE is ~±32% -- so the recent run DOES clear
+# and is not variance. Inside NBA: dotd 0-5 (-100%), prop 6-10 (-30.3%),
+# potd 8-9 (-12.3%), ml 8-8 (-11.1%); only rl (6-4) and total (4-1) are
+# positive, on n=10 and n=5, which is nothing.
+#
+# This is a SUSPENSION, not a verdict. Restore it by removing 'NBA' here
+# once the surface clears a measured bar -- and note NCAAB is worse still
+# (-30.82%) and is NOT suspended, because Andy curates it by hand; leaving
+# that asymmetry undocumented is how a gate becomes folklore.
+_SWEAT_CARD_EXCLUDED = ('MLB', 'UFC', 'NBA')
 
 
 def _in_season_sports(exclude=_SWEAT_CARD_EXCLUDED) -> list:
