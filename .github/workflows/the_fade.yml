@@ -120,6 +120,25 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
             --label "generate_the_fade.py" python generate_the_fade.py
 
+      # ══ 2026-12-07 · THE PRE-REGISTERED FORWARD TEST ══════════════════
+      # Andy: "set up the forward test on the football fade." The spec is
+      # frozen in forward_test_fade.py with a hash; this step prints the
+      # running record from receipts dated after registration, and REFUSES
+      # to print one if generate_the_fade's live constants have drifted away
+      # from the registered rule -- a forward test measures whatever the
+      # generator happens to do, so a moved FADE_MIN_PUBLIC would silently
+      # turn the series into a test of something else while n kept climbing.
+      # --detector: exit 1 is a FINDING (drift), not a broken step.
+      - name: Fade forward test — running record + drift guard
+        working-directory: mlb_pipeline
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --detector             --label "forward_test_fade.py --report"             python forward_test_fade.py --report
+
       - name: Heartbeat — end
         if: always()
         continue-on-error: true

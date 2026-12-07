@@ -284,6 +284,14 @@ SUITES = [
      [sys.executable, 'anchor_cells.py', '--self-test']),
     ('anchor gate withdraws, never flips, in both passes',
      [sys.executable, 'test_measured_anchor_gate.py']),
+    # 2026-12-07. The football fade is the only candidate edge here that has
+    # survived a split-half, and every dead edge in this repo died because
+    # nothing was written down in advance. This pins the frozen spec: a
+    # powered verdict threshold (150 could never pass), prose that quotes
+    # the real number, disjoint controls, and a drift guard that notices if
+    # generate_the_fade's rule moves out from under the series.
+    ('fade forward test: frozen spec, power, drift guard',
+     [sys.executable, 'forward_test_fade.py', '--self-test']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower
