@@ -111,6 +111,38 @@ FADE_MAX_LAG_H = float(os.environ.get('FADE_MAX_LAG_H', '6'))
 #: Markets allowed. Spreads and totals only - see the moneyline note above.
 FADE_MARKETS = ('rl', 'spread', 'total')
 
+#: The PRE-REGISTERED forward test this surface's claim now rests on.
+#: forward_test_fade.py, spec hash below, registered 2026-12-07.
+#:
+#: == WHY THE LABEL MOVED OFF A RECEIPT COUNT (2026-12-07) ============
+#: TRACKING_MIN_N gated `established` on a POOLED count of every fade
+#: receipt in every sport and market. On 2026-12-07 that pool held 218
+#: graded legs, so the tab had already dropped its `tracking` suffix and
+#: was presenting 116-102-3 / 53.2% as a settled surface. Inside that one
+#: number: NCAAF rl 44-29 +15.14% (the actual hypothesis), NBA rl 40-35
+#: +1.97%, NBA total 12-16 -18.05%, NHL total 16-14-3 +4.42%. One weight
+#: cannot carry two markets, and a COUNT is not a result at all -- n=218
+#: of anything says nothing about whether the football fade works.
+#:
+#: Andy, 2026-12-07, chose options (a)+(b) of the three the spec printed:
+#: run the test across two football seasons, and read the checkpoints as
+#: PROGRESS while the surface stays `tracking`. So `established` is now a
+#: function of that test PASSING -- a measurement -- and nothing else.
+#: Flip `status` to 'passed' only when forward_test_fade.py --report says
+#: PASS on a hypothesis cell, and record which cell.
+FADE_FORWARD_TEST = {
+    'spec_hash': '8698ea7321d5cc6c',
+    'test_hash': '1de35e1bc9bbab27',
+    'status': 'running',          # running | passed | failed | incomplete
+    'window_start': '2026-12-08',
+    'first_read': '2027-11-01',
+    'hard_stop': '2028-02-13',
+    'verdict_min_n': 200,
+    'passed_cells': [],
+}
+
+#: Kept because the cache payload publishes it and the app reads it, but it
+#: NO LONGER decides the label -- see FADE_FORWARD_TEST.
 #: Below this many graded plays the surface labels itself 'tracking'.
 TRACKING_MIN_N = 150
 
@@ -955,27 +987,88 @@ def build_plays(date: str) -> list[dict]:
 
 
 def graded_record() -> dict:
-    """The running record of this surface, from its own receipts."""
-    rows = page('public_receipts', {'select': 'result,pick_odds,game_date',
-                                    'surface': 'eq.fade'})
-    w = l = p = 0
-    for r in rows:
-        res = str(r.get('result') or '').upper()
-        if res in ('WIN', 'W'):
-            w += 1
-        elif res in ('LOSS', 'L'):
-            l += 1
-        elif res in ('PUSH', 'P'):
-            p += 1
-    n = w + l
-    units = (w * (100 / 110.0)) - l
-    return {'wins': w, 'losses': l, 'pushes': p, 'graded': n,
-            'units': round(units, 2),
-            'hit_rate': (round(100 * w / n, 1) if n else None),
-            'roi_pct': (round(100 * units / n, 1) if n else None),
-            'confidence': ('tracking' if n < TRACKING_MIN_N else 'established'),
-            'tracking_min_n': TRACKING_MIN_N}
+    """The running record of this surface, from its own receipts.
 
+    == 2026-12-07: PRICED AT THE STORED ODDS, AND BROKEN OUT ==========
+    This read already SELECTED pick_odds and then computed units at a flat
+    -110, which is the assumption that has inverted a record in this repo
+    before. Measured on the 221 graded fade receipts it happens not to
+    matter much here -- flat +1.58% vs +1.68% at stored odds, because the
+    fade publishes near -110 -- but an assumption that is only harmless
+    while prices stay still is not a method, so it is gone.
+
+    The pooled number is kept (the app reads it) and is now joined by
+    by_cell, because the pool is the real defect: +1.68% over everything
+    is NCAAF rl +15.14% averaged with NBA total -18.05%.
+
+    hit_rate and roi_pct share ONE denominator -- the priced legs. An
+    unpriced leg is counted in `unpriced` and excluded from both, never
+    defaulted to a price.
+    """
+    rows = page('public_receipts', {'select': 'result,pick_odds,game_date,'
+                                              'sport,market',
+                                    'surface': 'eq.fade',
+                                    # offset paging is only deterministic
+                                    # under an order; this table grows for
+                                    # two seasons from here.
+                                    'order': 'id.asc'})
+
+    def _agg(rs: list) -> dict:
+        w = l = p = unpriced = 0
+        rets: list[float] = []
+        for r in rs:
+            res = str(r.get('result') or '').upper()
+            if res in ('WIN', 'W'):
+                o = 'W'
+            elif res in ('LOSS', 'L'):
+                o = 'L'
+            elif res in ('PUSH', 'P'):
+                o = 'P'
+            else:
+                continue
+            try:
+                _o = float(r.get('pick_odds'))
+                pay = None if _o == 0 else (
+                    _o / 100.0 if _o > 0 else 100.0 / abs(_o))
+            except (TypeError, ValueError):
+                pay = None
+            if pay is None:
+                unpriced += 1
+                continue
+            if o == 'W':
+                w += 1; rets.append(pay)
+            elif o == 'L':
+                l += 1; rets.append(-1.0)
+            else:
+                p += 1; rets.append(0.0)
+        n = len(rets)
+        d = w + l
+        return {'wins': w, 'losses': l, 'pushes': p, 'graded': d,
+                'n_priced': n, 'unpriced': unpriced,
+                'units': round(sum(rets), 2),
+                'hit_rate': (round(100 * w / d, 1) if d else None),
+                'roi_pct': (round(100 * sum(rets) / n, 1) if n else None)}
+
+    out = _agg(rows)
+    # Per (sport, market), because the pooled figure averages a +15% cell
+    # with a -18% one and reports the mean as the surface.
+    by_cell = {}
+    for key in sorted({(str(r.get('sport') or '?'),
+                        str(r.get('market') or '?')) for r in rows}):
+        sub = _agg([r for r in rows
+                    if (str(r.get('sport') or '?'),
+                        str(r.get('market') or '?')) == key])
+        if sub['graded'] or sub['pushes'] or sub['unpriced']:
+            by_cell[f'{key[0]}/{key[1]}'] = sub
+    out['by_cell'] = by_cell
+    out['roi_basis'] = 'stored pick_odds, priced legs only'
+    # The label is a MEASUREMENT now, not a count. See FADE_FORWARD_TEST.
+    out['confidence'] = ('established'
+                         if FADE_FORWARD_TEST['status'] == 'passed'
+                         else 'tracking')
+    out['forward_test'] = dict(FADE_FORWARD_TEST)
+    out['tracking_min_n'] = TRACKING_MIN_N   # published, no longer gating
+    return out
 
 def play_key(z) -> tuple:
     """A play's identity. Matches the receipt source_id, deliberately."""

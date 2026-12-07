@@ -172,6 +172,117 @@ SPEC_HASH = hashlib.sha256(
     json.dumps(SPEC, sort_keys=True, separators=(',', ':')).encode()
 ).hexdigest()[:16]
 
+# ========================================================================
+# AMENDMENTS. Append-only, and deliberately NOT part of SPEC.
+#
+# == WHY A SEPARATE RECORD AND NOT AN EDIT ==============================
+# SPEC is frozen and its hash is pinned to a literal by this file's own
+# self-test. The hash exists to stop the RULE and the CRITERION being tuned
+# after the evidence arrives -- which is how every dead edge in this repo
+# died. But SPEC itself enumerated three scheduling options for the case
+# where the season cannot supply n=200, and choosing among options the spec
+# printed in advance is not tuning: it is the spec working.
+#
+# So a decision is recorded here, with its date and what it selects, and
+# `effective()` refuses to let an amendment touch anything SPEC already
+# says. An amendment can set a SCHEDULE and a LABEL. It cannot move the
+# rule, the cells, the grading, the window start or verdict_min_n -- try it
+# and effective() raises, and a self-test proves it raises.
+# ========================================================================
+
+#: The only keys an amendment may introduce. Everything else, and anything
+#: already present in SPEC, is refused.
+AMENDMENT_ALLOWED = ('horizon', 'read_on', 'hard_stop', 'surface_label',
+                     'season_split', 'rationale', 'selected_options')
+
+AMENDMENTS = [
+    {
+        'decided_at': '2026-12-07',
+        'decided_by': 'Andy',
+        # The options as SPEC's projection printed them, verbatim:
+        #   (a) run it across two seasons and read it in Sept 2027
+        #   (b) read the checkpoints as PROGRESS only and keep the surface
+        #       labelled tracking
+        #   (c) widen the hypothesis to a sport with volume
+        'selects': ['a', 'b'],
+        'sets': {
+            'horizon': 'two_football_seasons',
+
+            # == THE SEPT 2027 DATE I QUOTED WAS WRONG ==================
+            # I told Andy "read it in Sept 2027". Two football seasons does
+            # not put 200 legs on the board by September: at the MEASURED
+            # 11.5 graded legs/week, season 1 (2026-12-08..2027-02-14, ~10
+            # football weeks) supplies ~111, and the remaining ~89 need
+            # ~8 more football weeks. The 2027 CFB season opens late Aug,
+            # so n=200 lands late Oct 2027 at the earliest. Reading in
+            # September would be reading at ~n=130 -- below the power
+            # threshold this spec exists to respect.
+            'read_on': '2027-11-01',
+
+            # If n=200 has still not arrived by the end of season 2, the
+            # test reports INCOMPLETE and stops. It does not extend a third
+            # time: an open-ended test is one that can never be wrong.
+            'hard_stop': '2028-02-13',
+
+            # Option (b). `established` is no longer a function of a receipt
+            # COUNT -- it is a function of this test passing. See
+            # generate_the_fade.FADE_FORWARD_TEST.
+            'surface_label': 'tracking_until_pass',
+
+            # Two seasons hands the test a split-half for free. Declaring it
+            # NOW matters: a consistency reading invented in Oct 2027, after
+            # the pooled number is visible, is a second degree of freedom.
+            # It is a READING ONLY and carries no verdict -- the criterion
+            # stays exactly as registered, per cell, on the pooled forward
+            # window.
+            'season_split': {'season_1': ['2026-12-08', '2027-07-31'],
+                             'season_2': ['2027-08-01', '2028-02-13'],
+                             'verdict_power': 'none - reported for '
+                                              'consistency, never a gate'},
+            'rationale': (
+                'Andy, 2026-12-07, choosing (a) and (b) together after the '
+                'projection showed the season reaching ~111 of 200. The '
+                'alternative to a slow test is not a fast test, it is a '
+                'claim with no test behind it.'
+            ),
+            'selected_options': 'a+b',
+        },
+    },
+]
+
+
+def effective() -> dict:
+    """SPEC plus every amendment, with the protection enforced.
+
+    Raises if an amendment sets a key SPEC already defines, or a key outside
+    AMENDMENT_ALLOWED. Callers read THIS, never a hand-merged dict.
+    """
+    out = dict(SPEC)
+    for i, a in enumerate(AMENDMENTS):
+        sets = a.get('sets') or {}
+        bad_known = sorted(k for k in sets if k in SPEC)
+        if bad_known:
+            raise ValueError(
+                f'amendment {i} ({a.get("decided_at")}) tries to overwrite '
+                f'registered spec key(s) {bad_known} -- an amendment may '
+                f'choose a schedule, never restate the test')
+        bad_new = sorted(k for k in sets if k not in AMENDMENT_ALLOWED)
+        if bad_new:
+            raise ValueError(
+                f'amendment {i} sets key(s) {bad_new} outside '
+                f'AMENDMENT_ALLOWED {list(AMENDMENT_ALLOWED)}')
+        out.update(sets)
+    return out
+
+
+#: The schedule in force. SPEC_HASH identifies the TEST; TEST_HASH
+#: identifies the test plus the schedule decisions, so a report can never be
+#: mistaken for one run under a different plan.
+TEST_HASH = hashlib.sha256(
+    (SPEC_HASH + json.dumps(AMENDMENTS, sort_keys=True,
+                            separators=(',', ':'))).encode()
+).hexdigest()[:16]
+
 #: The prior, frozen with the spec. Shipped fade receipts 10-19..12-06.
 PRIOR = {
     ('NCAAF', 'rl'): (73, 60.3, +15.14, 22.04),
@@ -227,6 +338,16 @@ class Cell:
         var = sum((x - m) ** 2 for x in self.rets) / (self.n - 1)
         return 200.0 * ((var / self.n) ** 0.5)
 
+    def window(self, lo: str, hi: str) -> tuple:
+        """(n, roi) for priced legs with lo <= date <= hi.
+
+        rets[i] pairs with dates[i] by construction: add() appends to
+        both, and only after the unpriced early return.
+        """
+        sub = [r for r, d in zip(self.rets, self.dates) if lo <= d <= hi]
+        if not sub:
+            return (0, None)
+        return (len(sub), 100.0 * sum(sub) / len(sub))
     def verdict(self):
         """The PRE-REGISTERED criterion. No other reading is permitted."""
         if self.n < SPEC['verdict_min_n']:
@@ -282,7 +403,9 @@ def register() -> int:
     print('=' * 74)
     print(f'PRE-REGISTERED FORWARD TEST — football public fade')
     print(f'spec hash {SPEC_HASH} · registered {SPEC["registered_at"]}')
+    print(f'test hash {TEST_HASH} (spec + schedule amendments)')
     print('=' * 74)
+    print_schedule()
     for k in ('rule', 'grading', 'success_criterion', 'stopping_rule',
               'what_would_falsify_it'):
         print(f'\n{k.upper().replace("_", " ")}:\n  ' +
@@ -309,19 +432,44 @@ def register() -> int:
     return 1 if drift else 0
 
 
+#: The weeks of the horizon in which FOOTBALL actually plays. A forward test
+#: on football cannot accrue through the offseason, so counting calendar
+#: weeks would promise a verdict in July that nothing can deliver. Season 2
+#: opens with CFB week 1 (late Aug 2027) and closes at the Super Bowl.
+FOOTBALL_WINDOWS = (('2026-12-08', '2027-02-14'),
+                    ('2027-08-26', '2028-02-13'))
+
+
+def football_weeks(d0: str, d1: str) -> float:
+    """Football weeks between two ISO dates, offseason excluded."""
+    import datetime as _dt
+    a = _dt.date.fromisoformat(d0)
+    b = _dt.date.fromisoformat(d1)
+    if b <= a:
+        return 0.0
+    days = 0
+    for s0, s1 in FOOTBALL_WINDOWS:
+        w0 = max(a, _dt.date.fromisoformat(s0))
+        w1 = min(b, _dt.date.fromisoformat(s1))
+        if w1 > w0:
+            days += (w1 - w0).days
+    return days / 7.0
+
+
 def projection() -> None:
-    """How long n=200 takes at the OBSERVED rate, and whether the season allows it.
+    """How long n=200 takes at the OBSERVED rate, against the DECIDED horizon.
 
     Stated up front because a forward test nobody can finish is worse than
     no test: it looks like progress for months and then quietly expires.
-    The rate is MEASURED from shipped fade receipts, never assumed.
+    The rate is MEASURED from shipped fade receipts, never assumed, and the
+    horizon is the one the amendment selected -- not the calendar.
     """
-    import datetime as _dt
     try:
         rows = fetch()
     except SystemExit:
         print('PROJECTION: could not read receipts')
         return
+    eff = effective()
     hyp = {tuple(c) for c in SPEC['hypothesis_cells']}
     hist = [x for x in rows
             if (str(x.get('sport') or '').upper(),
@@ -331,36 +479,76 @@ def projection() -> None:
         print('PROJECTION: no historical legs in the hypothesis cells')
         return
     ds = sorted(str(x.get('game_date')) for x in hist)
+    import datetime as _dt
     d0 = _dt.date.fromisoformat(ds[0]); d1 = _dt.date.fromisoformat(ds[-1])
     weeks = max(1.0, (d1 - d0).days / 7.0)
     rate = len(hist) / weeks
     need = SPEC['verdict_min_n']
-    start = _dt.date.fromisoformat(SPEC['window_start'])
-    wks = (need / rate) if rate else 1e9
-    eta = start + _dt.timedelta(weeks=min(wks, 520))
-    season_end = _dt.date(2027, 2, 14)   # football ends at the Super Bowl
-    left = max(0.0, (season_end - start).days / 7.0)
-    reachable = int(rate * left)
+    w_start, read_on, hard = eff['window_start'], eff['read_on'], eff['hard_stop']
+
     print('')
     print('PROJECTION (football spread cells, measured not assumed):')
     print('  observed rate      %.1f graded legs/week (%d legs over %.1f '
           'weeks, %s..%s)' % (rate, len(hist), weeks, ds[0], ds[-1]))
-    print('  need for a verdict %d -> ~%.0f weeks -> ~%s' % (need, wks, eta))
-    print('  football weeks left from %s: %.0f -> about %d legs'
-          % (start, left, reachable))
-    if reachable < need:
-        print('  ** THIS SEASON CANNOT FINISH THE TEST ** at this rate the '
-              'football cells reach ~%d of %d by the Super Bowl.'
-              % (reachable, need))
-        print('     Honest options: (a) run it across two seasons and read '
-              'it in Sept 2027; (b) read the checkpoints as PROGRESS only '
-              'and keep the surface labelled tracking; (c) widen the '
-              'hypothesis to a sport with volume -- which asks a DIFFERENT '
-              'question and needs its own spec and hash, not an edit to '
-              'this one.')
-    else:
-        print('  the season does allow %d legs -> verdict by ~%s' % (need, eta))
+    print('  horizon            %s (amendment %s, options %s)'
+          % (eff['horizon'], AMENDMENTS[-1]['decided_at'],
+             eff['selected_options']))
+    for label, cut in (('season 1 ends 2027-02-14', '2027-02-14'),
+                       (f'read_on {read_on}', read_on),
+                       (f'hard stop {hard}', hard)):
+        fw = football_weeks(w_start, cut)
+        print('  %-26s %5.1f football weeks -> about %3d of %d legs'
+              % (label, fw, int(rate * fw), need))
 
+    by_read = int(rate * football_weeks(w_start, read_on))
+    by_stop = int(rate * football_weeks(w_start, hard))
+    if by_stop < need:
+        print('  ** TWO SEASONS STILL CANNOT FINISH IT ** ~%d of %d by the '
+              'hard stop. The only remaining lever is option (c), a '
+              'DIFFERENT hypothesis with its own spec and hash -- not an '
+              'edit to this one.' % (by_stop, need))
+    elif by_read < need:
+        wks_more = (need - by_read) / rate if rate else 0
+        print('  NOTE: n=%d is reached AFTER read_on (%d by then, ~%.0f more '
+              'football weeks). read_on is the first LOOK; the verdict '
+              'still waits for n=%d or reports INCOMPLETE at the hard stop.'
+              % (need, by_read, wks_more, need))
+    else:
+        print('  the horizon does allow %d legs by read_on %s'
+              % (need, read_on))
+    print('  season 1 alone would have reached ~%d of %d -- which is why '
+          'this runs to %s and not to the Super Bowl.'
+          % (int(rate * football_weeks(w_start, '2027-02-14')), need, hard))
+
+
+def print_schedule() -> None:
+    """The schedule in force, and which pre-declared options chose it."""
+    eff = effective()
+    for a in AMENDMENTS:
+        print()
+        print(f'AMENDMENT {a["decided_at"]} ({a["decided_by"]}) selects '
+              f'option(s) {"+".join(a["selects"])} of the three that '
+              f'SPEC printed in advance')
+        for _ln in _wrap(a['sets']['rationale']):
+            print(f'  {_ln}')
+    print()
+    print(f'HORIZON   {eff["horizon"]}')
+    print(f'  window opens  {eff["window_start"]}')
+    print(f'  season 1 ends 2027-02-14  (~111 of '
+          f'{SPEC["verdict_min_n"]} legs -- NOT a read)')
+    print(f'  FIRST READ    {eff["read_on"]}')
+    print(f'  HARD STOP     {eff["hard_stop"]} -- if n < '
+          f'{SPEC["verdict_min_n"]} by then the test reports INCOMPLETE '
+          f'and ends. No third extension.')
+    print(f'  SURFACE LABEL {eff["surface_label"]} -- the fade tab reads '
+          f'`tracking` until this test PASSES, not until a receipt count '
+          f'clears a floor (option b).')
+    _sp = eff['season_split']
+    print(f'  SEASON SPLIT  s1 {_sp["season_1"][0]}..{_sp["season_1"][1]} '
+          f'· s2 {_sp["season_2"][0]}..{_sp["season_2"][1]} -- '
+          f'{_sp["verdict_power"]}')
+    print('  CHECKPOINTS   ' + str(SPEC['checkpoints']) +
+          ' -- progress only, no verdict at any of them (option b)')
 
 def _wrap(text, width=68):
     words, line, out = str(text).split(), '', []
@@ -389,8 +577,24 @@ def report() -> int:
     rows = fetch()
     start = SPEC['window_start']
     fwd = [x for x in rows if str(x.get('game_date') or '') >= start]
-    print(f'spec {SPEC_HASH} · window >= {start} · fade receipts total '
-          f'{len(rows)}, in window {len(fwd)}')
+    eff = effective()
+    print(f'spec {SPEC_HASH} · test {TEST_HASH} · window >= {start} · '
+          f'fade receipts total {len(rows)}, in window {len(fwd)}')
+    print(f'horizon {eff["horizon"]} · first read {eff["read_on"]} · hard '
+          f'stop {eff["hard_stop"]} · surface label {eff["surface_label"]}')
+    import datetime as _dt
+    _today = _dt.date.today().isoformat()
+    if _today < eff['read_on']:
+        print(f'STATUS: RUNNING — {_today} is before the first read '
+              f'{eff["read_on"]}. Every number below is PROGRESS, not a '
+              f'result (option b).')
+    elif _today < eff['hard_stop']:
+        print(f'STATUS: READABLE — past {eff["read_on"]}. A cell at '
+              f'n >= {SPEC["verdict_min_n"]} may be read; the rest still '
+              f'may not.')
+    else:
+        print(f'STATUS: PAST HARD STOP {eff["hard_stop"]} — any cell still '
+              f'under n={SPEC["verdict_min_n"]} is INCOMPLETE, not pending.')
 
     cells: dict = collections.defaultdict(Cell)
     ungraded = 0
@@ -425,6 +629,37 @@ def report() -> int:
 
     block('HYPOTHESIS — football spreads',
           [tuple(k) for k in SPEC['hypothesis_cells']])
+    # Option (b): the checkpoints are PROGRESS. Printed as a fraction of
+    # the verdict threshold so nobody can read a checkpoint as a result.
+    print('== PROGRESS toward the verdict threshold (no verdict here) ==')
+    _need = SPEC['verdict_min_n']
+    for sp, mk in (tuple(k) for k in SPEC['hypothesis_cells']):
+        c = cells.get((sp, mk))
+        _n = c.n if c else 0
+        _nxt = next((x for x in SPEC['checkpoints'] if x > _n), None)
+        print(f'  {sp:6} {mk:8} n$={_n:<4} of {_need} '
+              f'({100.0 * _n / _need:5.1f}%)  next checkpoint '
+              f'{_nxt if _nxt else "none - at threshold"}')
+    print()
+
+    # Declared in the 2026-12-07 amendment, BEFORE the pooled number is
+    # visible, and carrying no verdict power. A consistency reading
+    # invented in Oct 2027 would be a second degree of freedom.
+    _sp2 = eff['season_split']
+    print('== SEASON SPLIT (declared in advance, '
+          f'{_sp2["verdict_power"]}) ==')
+    for sp, mk in (tuple(k) for k in SPEC['hypothesis_cells']):
+        c = cells.get((sp, mk))
+        if not c or c.n == 0:
+            continue
+        parts = []
+        for _lbl in ('season_1', 'season_2'):
+            _n, _roi = c.window(_sp2[_lbl][0], _sp2[_lbl][1])
+            parts.append(f'{_lbl[-1]}: n$={_n:<4} '
+                         + (f'roi={_roi:+7.2f}%' if _roi is not None
+                            else 'roi=      -'))
+        print(f'  {sp:6} {mk:8} ' + '  ·  '.join(parts))
+    print()
     block('CONTROLS — same rule where no edge is claimed',
           [tuple(k) for k in SPEC['control_cells']])
 
@@ -564,6 +799,110 @@ def self_test() -> int:
     except Exception as e:                                 # noqa: BLE001
         checks.append((False, f'drift guard self-test failed: {e!r}'))
 
+    # == THE AMENDMENT MECHANISM ====================================
+    # The spec hash is pinned to a LITERAL here. If anyone edits SPEC,
+    # this fails -- which is the whole point of registering it. An
+    # amendment is the only legal way to change the PLAN, and it may not
+    # touch the test.
+    checks.append((SPEC_HASH == '8698ea7321d5cc6c',
+                   f'SPEC is unedited since registration '
+                   f'(hash {SPEC_HASH} == pinned 8698ea7321d5cc6c)'))
+    checks.append((TEST_HASH != SPEC_HASH,
+                   'TEST_HASH (spec + schedule) is distinct from SPEC_HASH'))
+
+    import copy as _copy
+    _save = AMENDMENTS[:]
+    try:
+        for _bad, _why in (
+                ({'verdict_min_n': 10}, 'a registered key'),
+                ({'rule': 'fade everything'}, 'the rule'),
+                ({'window_start': '2026-01-01'}, 'the window start'),
+                ({'hypothesis_cells': [['MLB', 'total']]}, 'the cells'),
+                ({'something_new': 1}, 'an unlisted key')):
+            AMENDMENTS.append({'decided_at': 'x', 'decided_by': 'x',
+                               'selects': ['a'], 'sets': _copy.deepcopy(_bad)})
+            try:
+                effective()
+                _ok = False
+            except ValueError:
+                _ok = True
+            AMENDMENTS.pop()
+            checks.append((_ok, f'an amendment cannot change {_why}'))
+    finally:
+        AMENDMENTS[:] = _save
+    checks.append((effective()['read_on'] == '2027-11-01',
+                   'the amendment still parses after the tamper tests'))
+
+    _eff = effective()
+    checks.append((all(x in ('a', 'b', 'c') for a in AMENDMENTS
+                       for x in a['selects']),
+                   'every amendment selects only options SPEC enumerated'))
+    checks.append((_eff['window_start'] < _eff['read_on'] < _eff['hard_stop'],
+                   'window_start < read_on < hard_stop'))
+
+    # The Sept 2027 date I first quoted could not reach n=200. The read
+    # date must leave enough FOOTBALL weeks for the threshold at the
+    # measured rate (11.5/wk); 200/11.5 = 17.4 weeks.
+    _fw = football_weeks(_eff['window_start'], _eff['read_on'])
+    checks.append((_fw >= SPEC['verdict_min_n'] / 11.5,
+                   f'read_on leaves {_fw:.1f} football weeks, enough for '
+                   f'n={SPEC["verdict_min_n"]} at the measured 11.5/wk '
+                   f'({SPEC["verdict_min_n"] / 11.5:.1f} needed)'))
+    checks.append((football_weeks('2027-03-01', '2027-08-01') == 0.0,
+                   'football_weeks counts no offseason weeks'))
+    checks.append((football_weeks(_eff['window_start'], '2027-02-14')
+                   < SPEC['verdict_min_n'] / 11.5,
+                   'season 1 alone is NOT enough -- which is why the '
+                   'horizon is two seasons'))
+
+    _ss = _eff['season_split']
+    checks.append((_ss['season_1'][0] == _eff['window_start']
+                   and _ss['season_2'][1] == _eff['hard_stop']
+                   and _ss['season_1'][1] < _ss['season_2'][0],
+                   'the season split covers the window with no gap or '
+                   'overlap'))
+    checks.append(('none' in _ss['verdict_power'],
+                   'the season split is declared to carry NO verdict'))
+
+    # Cell.window() must respect its bounds, or the split would report
+    # legs from the wrong season.
+    _wc = Cell()
+    _wc.add('W', -110, '2027-01-05')
+    _wc.add('L', -110, '2027-10-05')
+    _w1 = _wc.window('2026-12-08', '2027-07-31')
+    checks.append((_w1[0] == 1 and abs(_w1[1] - 90.909) < 0.01,
+                   'Cell.window keeps only legs inside the range, priced at their own odds'))
+    checks.append((_wc.window('2027-08-01', '2028-02-13')[0] == 1
+                   and _wc.window('2027-08-01', '2028-02-13')[1] == -100.0,
+                   'Cell.window prices the other season separately'))
+    checks.append((_wc.window('2030-01-01', '2030-02-01') == (0, None),
+                   'Cell.window returns (0, None) outside the data'))
+
+    # == THE REVERSE DRIFT GUARD ====================================
+    # check_drift() catches the GENERATOR moving under the test. This
+    # catches the opposite: the generator claiming a label under a spec
+    # or schedule that is not this one. Without it, `established` could
+    # outlive the test that justified it.
+    try:
+        import generate_the_fade as _g
+        _ft = getattr(_g, 'FADE_FORWARD_TEST', None)
+        checks.append((isinstance(_ft, dict),
+                       'generate_the_fade declares FADE_FORWARD_TEST'))
+        checks.append((_ft and _ft.get('spec_hash') == SPEC_HASH,
+                       'the generator cites THIS spec hash'))
+        checks.append((_ft and _ft.get('test_hash') == TEST_HASH,
+                       'the generator cites THIS schedule hash'))
+        checks.append((_ft and _ft.get('verdict_min_n')
+                       == SPEC['verdict_min_n'],
+                       'the generator cites the registered verdict n'))
+        checks.append((_ft and _ft.get('first_read') == _eff['read_on']
+                       and _ft.get('hard_stop') == _eff['hard_stop'],
+                       'the generator cites the amended read dates'))
+        checks.append((_ft and (_ft.get('status') != 'passed'
+                                or _ft.get('passed_cells')),
+                       'the generator cannot claim passed with no cell'))
+    except Exception as e:                                 # noqa: BLE001
+        checks.append((False, f'reverse drift guard failed: {e!r}'))
     bad = [m for ok, m in checks if not ok]
     for ok, m in checks:
         print(('  ok   ' if ok else '  FAIL ') + m)

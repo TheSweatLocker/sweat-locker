@@ -292,6 +292,18 @@ SUITES = [
     # generate_the_fade's rule moves out from under the series.
     ('fade forward test: frozen spec, power, drift guard',
      [sys.executable, 'forward_test_fade.py', '--self-test']),
+    # 2026-12-07. Andy chose options (a)+(b) of the three that spec
+    # printed: run the forward test across two football seasons, and keep
+    # the surface labelled `tracking` until it passes. The label was the
+    # live defect -- graded_record gated `established` on a POOLED count
+    # of 218 fade receipts across every sport, so the tab had already
+    # dropped `tracking` on a number that averaged NCAAF rl +15.1% with
+    # NBA total -18.0%. This pins that the label is now a MEASUREMENT (it
+    # reads FADE_FORWARD_TEST['status'], acts in both directions, and
+    # compares TRACKING_MIN_N nowhere), that the flat -110 is gone from
+    # the record, and that hit% and ROI share one denominator.
+    ('fade label is gated on the forward test, not a receipt count',
+     [sys.executable, 'test_fade_label_is_gated_on_the_test.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower

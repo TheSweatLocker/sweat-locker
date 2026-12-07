@@ -2466,7 +2466,22 @@ const [altLinesLoading, setAltLinesLoading] = useState({});
     plays: any[],
     record: {wins:number, losses:number, pushes:number, graded:number,
              units:number, hit_rate:number|null, roi_pct:number|null,
-             confidence:string, tracking_min_n:number} | null,
+             confidence:string, tracking_min_n:number,
+             // 2026-12-07: the pooled figure above averages a +15% cell with
+             // a -18% one, so the payload now carries the cells too, and the
+             // label is gated on a pre-registered forward test rather than on
+             // a receipt count. hit_rate/roi_pct share one denominator
+             // (n_priced); unpriced legs are counted, never priced at -110.
+             n_priced?:number, unpriced?:number, roi_basis?:string,
+             by_cell?:Record<string, {wins:number, losses:number, pushes:number,
+                                      graded:number, n_priced:number,
+                                      unpriced:number, units:number,
+                                      hit_rate:number|null,
+                                      roi_pct:number|null}>,
+             forward_test?:{spec_hash:string, status:string,
+                            window_start:string, first_read:string,
+                            hard_stop:string, verdict_min_n:number,
+                            passed_cells:string[]}} | null,
     backtest: any | null,
     filter: any | null,
   }>({plays:[], record:null, backtest:null, filter:null});
@@ -19135,6 +19150,67 @@ if(ncaabGames.length === 0 && modelEdgeSport === 'NCAAB' && gamesSport !== 'NCAA
                             {r!.units >= 0 ? '+' : ''}{Number(r!.units).toFixed(2)}u
                           </Text>
                         </View>
+                      </View>
+                    );
+                  })()}
+                  {/* ══ 2026-12-07 · THE POOLED NUMBER WAS THE WHOLE CARD ══
+                      The 28px figure above pools every sport and market this
+                      surface has ever shipped. On 2026-12-07 that was 115-102-3
+                      / 53.0% / +1.68%, and inside it: NCAAF rl +15.1% (the
+                      actual hypothesis, 73 legs), NBA rl +2.0%, NHL total
+                      +4.4%, NBA total -18.0%. One weight cannot carry two
+                      markets, so the cells are shown.
+
+                      The server also stopped calling this surface
+                      `established` at a receipt count. Andy, 2026-12-07, chose
+                      to run a pre-registered forward test across two football
+                      seasons and keep the label `tracking` until it passes. */}
+                  {(() => {
+                    const r = fadeData.record;
+                    const cells = r?.by_cell ? Object.entries(r.by_cell)
+                      .filter(([, v]) => (v.n_priced || 0) > 0)
+                      .sort((a, b) => (b[1].n_priced || 0) - (a[1].n_priced || 0)) : [];
+                    if (!cells.length) return null;
+                    return (
+                      <View style={{marginTop:10, paddingTop:8, borderTopWidth:1, borderTopColor:THEME.border}}>
+                        <Text style={{color:THEME.textMuted, fontSize:9, fontWeight:'800', letterSpacing:0.8, marginBottom:5}}>
+                          BY MARKET — THE POOL ABOVE IS AN AVERAGE OF THESE
+                        </Text>
+                        {cells.map(([k, v]) => (
+                          <View key={k} style={{flexDirection:'row', alignItems:'baseline', justifyContent:'space-between', paddingVertical:2}}>
+                            <Text style={{color:THEME.textDim, fontSize:11, flex:1}}>{k}</Text>
+                            <Text style={{color:THEME.textMuted, fontSize:10, width:74, textAlign:'right'}}>
+                              {v.wins}-{v.losses}{v.pushes ? `-${v.pushes}` : ''}
+                            </Text>
+                            <Text style={{color:THEME.textMuted, fontSize:10, width:58, textAlign:'right'}}>
+                              n={v.n_priced}
+                            </Text>
+                            <Text style={{color:(v.roi_pct == null ? THEME.textMuted : v.roi_pct > 0 ? THEME.win : THEME.loss), fontSize:11, fontWeight:'700', width:64, textAlign:'right'}}>
+                              {v.roi_pct == null ? '—' : `${v.roi_pct > 0 ? '+' : ''}${v.roi_pct}%`}
+                            </Text>
+                          </View>
+                        ))}
+                        {r?.unpriced ? (
+                          <Text style={{color:THEME.textMuted, fontSize:9, marginTop:4}}>
+                            {r.unpriced} graded leg{r.unpriced === 1 ? '' : 's'} had no stored price — counted, excluded from hit% and ROI, never assumed at -110.
+                          </Text>
+                        ) : null}
+                      </View>
+                    );
+                  })()}
+                  {(() => {
+                    const ft = fadeData.record?.forward_test;
+                    if (!ft) return null;
+                    return (
+                      <View style={{marginTop:10, paddingTop:8, borderTopWidth:1, borderTopColor:THEME.border}}>
+                        <Text style={{color:THEME.textMuted, fontSize:9, fontWeight:'800', letterSpacing:0.8, marginBottom:4}}>
+                          WHY THIS SAYS TRACKING
+                        </Text>
+                        <Text style={{color:THEME.textDim, fontSize:11, lineHeight:16}}>
+                          {ft.status === 'passed'
+                            ? `A pre-registered forward test on the football spread fade passed (${ft.passed_cells.join(', ')}). Record above is still shown by market.`
+                            : `Nothing here is called proven on a count of plays. A forward test of the football spread fade was registered 2026-12-07 — the rule, the target and the pass mark written down before the evidence — and it needs ${ft.verdict_min_n} graded plays per market. It runs from ${ft.window_start} across two football seasons; first read ${ft.first_read}. Until it passes, this surface says tracking.`}
+                        </Text>
                       </View>
                     );
                   })()}
