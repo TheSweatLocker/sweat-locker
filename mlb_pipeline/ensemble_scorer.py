@@ -410,7 +410,48 @@ MAX_TIER_BY_SPORT = {'NBA': 'STRONG', 'NHL': 'STRONG', 'NCAAB': 'STRONG'}
 # the same day because price_picks could finally join NCAAB to line_history
 # (see ncaab_key), which is exactly when an unenforced cap starts costing
 # money rather than sitting latent.
-MAX_TIER_BY_SPORT_MARKET = {('NCAAB', 'ml'): 'COVERAGE'}
+#
+# ══ 2026-12-07 · NHL PROMOTIONS WITHHELD, AND WHY NOT INVERTED ═══════════
+# Andy, on the NHL tier inversion: "if the inversion is that bad we need to
+# just flip the plays when presented, 41-27 is a decent record."
+#
+# 41-27 was arithmetic on the full 68 legs that assumed every loss becomes a
+# takeable win. Measured against the REAL price on the other side, from
+# nhl_game_results close_home_ml / close_away_ml / close_puckline_*_price /
+# close_total_*_price:
+#
+#     as we played it     27-41  n$=68  39.7%  -25.90%  2SE 23.34%  CLEARS
+#     flipped, real price 29-21  n$=50  58.0%  +10.14%  2SE 28.06%  inside
+#
+# 17 of the 68 have no stored price on the other side, and our picks were
+# median -115 with 37 favourites to 31 dogs -- so fading a -115 favourite
+# returns about -105, not +115. The vig is paid in BOTH directions: 26% out,
+# 10% back, and the 10% does not clear its own noise band. A losing cell is
+# not an invertible cell ([[feedback_a_fade_needs_a_negative_correlation]]).
+#
+# What the measurement DOES support is withholding the promotion, so these
+# are ceilings, not inversions:
+#
+#     NHL STRONG            27-41  n$=68   39.7%  -25.90%  CLEARS 2SE
+#       of which HOME       14-24  n$=38   36.8%  -35.97%  CLEARS 2SE
+#       of which AWAY        7-7   n$=14   50.0%   +2.73%
+#     NHL all tiers HOME   156-123 n$=279  55.9%   -1.77%  <- not a home bias
+#     split-half of STRONG  -32.31% then -19.49%  <- both halves negative
+#     NHL rl (all tiers)    50-60  n$=110  45.5%  -12.66%
+#     NHL total (all tiers) 54-78-5 n$=137 40.9%  -20.56%  CLEARS 2SE
+#
+# So STRONG is not a cold run and not a side bias: home picks at every other
+# tier run 55.9% while STRONG's run 36.8%. The tier is selecting badly, and
+# a ceiling of COVERAGE keeps the play publishable while refusing to call it
+# strong. NBA is deliberately NOT capped here -- its STRONG split-half goes
+# +14.55% then -16.98%, which is noise, and NBA loses uniformly (HOME
+# -9.96%, AWAY -8.78%), so a tier ceiling would not be aimed at its problem.
+MAX_TIER_BY_SPORT_MARKET = {
+    ('NCAAB', 'ml'): 'COVERAGE',
+    ('NHL', 'ml'): 'COVERAGE',
+    ('NHL', 'rl'): 'COVERAGE',
+    ('NHL', 'total'): 'COVERAGE',
+}
 
 #: sports whose bars are percentile-derived rather than absolute
 RELATIVE_BAR_SPORTS = frozenset(TIER_THRESHOLDS_BY_SPORT)
