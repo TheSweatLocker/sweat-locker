@@ -311,6 +311,52 @@ def get_ladder_eligible_sports() -> list:
     return [row['sport'] for row in r.json()]
 
 
+# == 2026-12-07 . THE PARK REASON WAS INFERRED, NEVER REPORTED ==========
+# Andy: "I have no interest in parking the ladder." Tonight the scan printed
+#
+#   relaxed: scanned 20 pick(s), none qualified
+#            refused by {price_floor: 1, tier<LEAN/PRIME/STRONG: 19}
+#
+# and that tally is a GUESS. _relaxed_scan computes it itself from pp[tier],
+# with the comment "check_qualifier has many bare return None exits, so tally
+# what we can see from here rather than rewrite its signature". But the tier
+# gate is `_by_tier OR _by_rank` - a COVERAGE pick is admitted on its own
+# sport rank (LADDER_RANK_MIN, added 11-08 precisely so NHL/NBA/NCAAB could
+# reach the ladder). So "tier<..." was printed for 19 picks the tier gate may
+# never have refused, and the real cause - one of fifteen later exits - was
+# invisible. Measured the same night: 0 of 20 in-season picks carried a tier
+# above COVERAGE, so EVERY park was being blamed on the one gate that is not
+# decisive on its own.
+#
+# A parked ladder must say why, and the why has to come FROM THE GATE. Every
+# refusal now routes through _refuse(), which records the reason the gate
+# actually gave. Same decisions, same thresholds, nothing loosened: this is
+# the instrument, not the policy.
+_LAST_REFUSAL: Optional[str] = None
+
+
+def _refuse(reason: str) -> None:
+    """Record why this candidate was refused and return None.
+
+    Returns None deliberately so every exit stays `return _refuse(...)` and
+    the control flow is untouched. Single-threaded script, so a module-level
+    slot is enough; both qualifiers reset it on entry, so a stale reason can
+    never be attributed to the next pick.
+    """
+    global _LAST_REFUSAL
+    _LAST_REFUSAL = reason
+    return None
+
+
+def last_refusal() -> str:
+    """Why the most recent qualifier call refused, or an explicit unknown.
+
+    `unknown` is itself a finding: it means an exit was added without a
+    label, so the tally is incomplete and must not be read as complete.
+    """
+    return _LAST_REFUSAL or 'unknown(unlabelled exit)'
+
+
 def check_qualifier(row: dict, sport: str) -> Optional[dict]:
     """Return a candidate step dict if the play qualifies, else None.
 
@@ -324,6 +370,8 @@ def check_qualifier(row: dict, sport: str) -> Optional[dict]:
     highest-scoring one. Must clear at least 3 of 5 gates (matches UI copy)
     AND must not trigger a hard blocker (deep juice, sharp-fade, trap flag).
     """
+    global _LAST_REFUSAL
+    _LAST_REFUSAL = None
     pp = row.get('primary_play') or {}
     tier = pp.get('tier')
     # Admit on the raw tier OR on this sport's own rank. See LADDER_RANK_MIN.
@@ -343,10 +391,27 @@ def check_qualifier(row: dict, sport: str) -> Optional[dict]:
     _by_tier = tier in LADDER_TIER_MIN
     _by_rank = _rank is not None and _rank >= LADDER_RANK_MIN
     if not (_by_tier or _by_rank):
-        return None
+        # ══ 2026-12-07 · RANK_FLOOR IS NOT A MEASUREMENT ═════════════════
+        # conviction_scale.rank_from_signals swallows a missing `score` into
+        # 0.0 and returns RANK_FLOOR (40.0), so "rank=40.0 < 65" reads like
+        # a separation we measured and found poor. On the 12-06 slate 32 of
+        # 59 refusals sat at exactly 40.0, and on NCAAB 20 of 29 primary_play
+        # blobs carry NO `score` and no `_engine` at all - a second writer
+        # produces them, and for those rows the rank path has no input rather
+        # than a low one. Same refusal either way (None and 40.0 both fail
+        # >= 65), so this changes no decision - it stops the log asserting a
+        # measurement that was never taken
+        # ([[feedback_a_null_never_reaches_a_gate]],
+        #  [[feedback_verdicts_issued_without_a_sample_size]]).
+        _scored = pp.get('score') is not None or pp.get('_conviction_rank') is not None
+        _rank_txt = (f'rank={_rank} < {LADDER_RANK_MIN}' if _scored else
+                     f'rank UNAVAILABLE (no score and no _conviction_rank on '
+                     f'this pick; floor {_rank} is a default, not a reading)')
+        return _refuse(f'tier={tier} not in {sorted(LADDER_TIER_MIN)} '
+                       f'AND {_rank_txt}')
     # A declared no-play is never a rung, whatever it ranks.
     if str(tier or '').upper() in ('PASS', 'SKIP'):
-        return None
+        return _refuse(f'tier={tier} is a declared no-play')
 
     # Gate 1: sides only (or totals/yrfi with signal confluence)
     # 2026-08-20: added 'rl' to is_side alongside 'spread' — ensemble emits
@@ -356,7 +421,8 @@ def check_qualifier(row: dict, sport: str) -> Optional[dict]:
     is_side = market in ('ml', 'spread', 'rl')
     is_total = market in ('over', 'under', 'total')
     is_nrfi = market in ('yrfi', 'nrfi')   # 2026-08-14: added YRFI/NRFI as ladder-eligible
-    if not (is_side or is_total or is_nrfi): return None
+    if not (is_side or is_total or is_nrfi):
+        return _refuse(f'market={market!r} is not ladder-eligible')
 
     # Gate 1b: our own projection must cover the number we are laying.
     # Proven by its REFUSAL, not by a clean run (2026-11-08: a gate reading a
@@ -370,16 +436,19 @@ def check_qualifier(row: dict, sport: str) -> Optional[dict]:
                                   f'rather than compounding an unchecked leg')
         if not _cok:
             print(f'    ⛔ ladder refused {pp.get("label")!r} ({sport}): {_cwhy}')
-            return None
+            return _refuse(f'coherence: {_cwhy}')
 
     # For totals, require 5+ sharp-signal confluence from sharp_scenario_matches
     if is_total:
         gid = row.get('game_id')
-        if not gid: return None
+        if not gid:
+            return _refuse('total with no game_id')
         sm = requests.get(f'{SB}/rest/v1/sharp_scenario_game_matches', headers=H_READ,
             params={'game_id': f'eq.{gid}', 'market': 'eq.total',
                     'select': 'jerry_hint,hit_rate,n'}, timeout=10).json()
-        if not isinstance(sm, list) or len(sm) < 5: return None
+        if not isinstance(sm, list) or len(sm) < 5:
+            return _refuse('total needs 5+ sharp scenario matches, has '
+                           f'{len(sm) if isinstance(sm, list) else 0}')
 
     # Model win probability
     # 2026-08-14 BUG FIX: previously read mc_p_home / mc_p_away — but actual
@@ -577,10 +646,14 @@ def check_qualifier(row: dict, sport: str) -> Optional[dict]:
         _v = row.get(f'close_total_{_dir}_price')
         if _v is not None:
             odds = _v
-    if odds is None: return None  # hard: can't size without odds
+    if odds is None:
+        return _refuse('no price stored - cannot size the leg')
     try: odds_int = int(odds)
-    except (TypeError, ValueError): return None
-    if odds_int < LADDER_ABS_JUICE_CAP: return None  # hard: too deep juice
+    except (TypeError, ValueError):
+        return _refuse(f'price {odds!r} is not an integer')
+    if odds_int < LADDER_ABS_JUICE_CAP:
+        return _refuse(f'price {odds_int} is past the {LADDER_ABS_JUICE_CAP} '
+                       'compounding juice cap')
     # == 2026-11-10 . A RANK-ADMITTED PICK MUST NOT ALSO CARRY HEAVY JUICE ==
     #
     # Tonight the ladder's only qualifier was `Orlando Magic ML` at -229,
@@ -613,10 +686,12 @@ def check_qualifier(row: dict, sport: str) -> Optional[dict]:
         print(f'    ⛔ ladder refused {label!r} ({sport}): rank-admitted '
               f'(tier={tier}) moneyline at {odds_int} is past the '
               f'{LADDER_RANK_ML_JUICE_CAP} heavy-favourite line')
-        return None
+        return _refuse(f'rank-admitted ML at {odds_int} is past the '
+                       f'{LADDER_RANK_ML_JUICE_CAP} heavy-favourite line')
 
     implied = _implied_prob(odds_int)
-    if implied is None: return None
+    if implied is None:
+        return _refuse(f'no implied probability from price {odds_int}')
     edge_pp = (win_prob - implied) if win_prob is not None else -999
     # == 2026-11-10 . A NEGATIVE-EDGE LEG COULD STILL QUALIFY ==
     #
@@ -649,7 +724,8 @@ def check_qualifier(row: dict, sport: str) -> Optional[dict]:
         print(f'    ⛔ ladder refused {label!r} ({sport}): our model has '
               f'{win_prob:.1f}% but {odds_int} implies {implied:.1f}% '
               f'- edge {edge_pp:+.1f}pp, we would be taking the worse of it')
-        return None
+        return _refuse(f'negative edge {edge_pp:+.1f}pp '
+                       f'(model {win_prob:.1f}% vs implied {implied:.1f}%)')
     if edge_pp >= LADDER_EDGE_MIN_PP:
         gates_passed += 1
         gate_notes.append(f'edge={edge_pp:+.1f}pp✓')
@@ -681,11 +757,14 @@ def check_qualifier(row: dict, sport: str) -> Optional[dict]:
 
     # Must clear at least 3 of 5 gates (matches UI copy)
     if gates_passed < LADDER_MIN_GATES:
-        return None
+        return _refuse(f'{gates_passed} of 5 gates, needs {LADDER_MIN_GATES} '
+                       f'[{"; ".join(gate_notes)}]')
 
     # Hard blockers: sharp-fade / refit-trap always kill the pick
-    if row.get('consensus_fade_flag') is True: return None
-    if 'refit_trap' in audit.lower() or 'trap_cap' in audit.lower(): return None
+    if row.get('consensus_fade_flag') is True:
+        return _refuse('consensus_fade_flag set - we would be fading sharp money')
+    if 'refit_trap' in audit.lower() or 'trap_cap' in audit.lower():
+        return _refuse('refit_trap / trap_cap in the audit string')
 
     return {
         'game_date': row.get('game_date'),
@@ -733,6 +812,8 @@ def check_prop_qualifier(prop: dict, sport: str = 'MLB') -> Optional[dict]:
 
     Same soft-scoring rule as games — need >= 3/5 to qualify.
     """
+    global _LAST_REFUSAL
+    _LAST_REFUSAL = None
     # 2026-09-06 tier consolidation: shared publishability gate first.
     # Blocks props flagged by apply_refit_verdict_override (coverage kill,
     # playbook NO_VALIDATED_SIGNALS, or LR tier drift) even if the legacy
@@ -741,7 +822,7 @@ def check_prop_qualifier(prop: dict, sport: str = 'MLB') -> Optional[dict]:
     # LEAN/50 with _playbook_prop_gate=NO_VALIDATED_SIGNALS.
     ok, reason = _is_prop_publishable(prop)
     if not ok:
-        return None
+        return _refuse(f'not publishable: {reason}')
 
     playbook_tier = (prop.get('playbook_tier') or '').upper()
     legacy_tier = (prop.get('legacy_tier') or '').upper()
@@ -754,7 +835,7 @@ def check_prop_qualifier(prop: dict, sport: str = 'MLB') -> Optional[dict]:
             playbook_tier = lr_capped
     effective_tier = playbook_tier if playbook_tier in ('PRIME','STRONG') else legacy_tier
     if effective_tier not in ('PRIME','STRONG'):
-        return None
+        return _refuse(f'effective_tier={effective_tier} not PRIME/STRONG')
 
     prop_type = prop.get('prop_type') or ''
     direction = (prop.get('direction') or '').lower()
@@ -807,12 +888,13 @@ def check_prop_qualifier(prop: dict, sport: str = 'MLB') -> Optional[dict]:
         gate_notes.append(f'odds={odds:+d}✓')
     elif odds is not None:
         gate_notes.append(f'odds={odds:+d} OUT-OF-RANGE')
-        return None  # hard block per feedback_prop_jerry_odds
+        # hard block per feedback_prop_jerry_odds
+        return _refuse(f'odds {odds:+d} outside the -300..+150 band')
     else:
         gate_notes.append('odds=?')
         # Hits over 0.5 with null odds is documented trap
         if prop_type == 'hits_over' and (line or 0) <= 0.5:
-            return None
+            return _refuse('hits_over 0.5 with no stored odds - documented trap')
 
     # Gate 3: refit conviction
     refit = prop.get('legacy_refit_conviction') or prop.get('refit_conviction')
@@ -854,12 +936,14 @@ def check_prop_qualifier(prop: dict, sport: str = 'MLB') -> Optional[dict]:
         ps = (prop.get('playbook_side') or 'BACK').upper()
         if ps == 'FADE':
             gate_notes.append(f'playbook FADES this direction — DISQUALIFIED')
-            return None  # hard block — ladder never points at faded side
+            # hard block — ladder never points at a faded side
+            return _refuse('playbook FADES this direction')
         gates_passed += 1
         gate_notes.append(f'playbook✓ ({ps})')
 
     if gates_passed < LADDER_MIN_GATES:
-        return None
+        return _refuse(f'{gates_passed} gates, needs {LADDER_MIN_GATES} '
+                       f'[{"; ".join(gate_notes)}]')
 
     # Compose display label
     dir_word = 'Over' if direction == 'over' else 'Under'
@@ -896,6 +980,15 @@ def scan_and_maybe_qualify(game_date: str, dry_run: bool = False) -> Optional[di
     sports = get_ladder_eligible_sports()
     print(f'  ladder-eligible sports: {sports or "NONE (all off-season/preseason)"}')
     candidates = []
+    # ══ 2026-12-07 · THE STANDARD SCAN SAID NOTHING AT ALL ═══════════════
+    # The 11-04 "a parked ladder must say why" work only instrumented
+    # _relaxed_scan, which runs after 2+ dry days. On every OTHER day the
+    # standard scan below refused every pick with a bare `continue`, so the
+    # log carried no reason at all - and the relaxed scan's tally was the
+    # only diagnostic, which is why a park looked like it had one cause.
+    _rej_main: dict = {}
+    _seen_main: dict = {}
+    _prop_supply: dict = {}
 
     # ══ 2026-10-22 · THE PROP PATH WAS MLB-ONLY AND THAT KILLED THE LADDER ══
     # Andy: "how do we open up Daily Degne and Ladder to all sports and plays
@@ -932,6 +1025,17 @@ def scan_and_maybe_qualify(game_date: str, dry_run: bool = False) -> Optional[di
                     'playbook_tier': 'in.(PRIME,STRONG)',
                     'select': '*'}, timeout=15).json()
         if not isinstance(pb, list) or not pb:
+            # ══ 2026-12-07 · ZERO PROP SUPPLY WAS A SILENT `continue` ════
+            # This skipped the sport without printing anything, so a day on
+            # which the prop path contributed nothing looked identical to a
+            # day it was never asked. Measured 12-03..12-07: 0 of 5,616
+            # non-MLB playbook rows carry PRIME/STRONG, so this branch was
+            # taken for every sport on every one of those days and said so
+            # nowhere. Record it as supply, not as a refusal - no pick was
+            # judged here, there was nothing to judge.
+            _prop_supply[_sp] = 0 if isinstance(pb, list) else 'read failed'
+            print(f'  {_sp} props evaluated: 0 playbook PRIME/STRONG rows '
+                  f'for {game_date} — prop path contributed nothing')
             continue
         # select=* rather than a column list: nhl/nba_pipeline_props do NOT
         # carry every column mlb_pipeline_props has (player_team is absent on
@@ -963,6 +1067,7 @@ def scan_and_maybe_qualify(game_date: str, dry_run: bool = False) -> Optional[di
             rung = check_prop_qualifier(merged, _sp)
             if rung:
                 candidates.append(rung); prop_qualifiers += 1
+        _prop_supply[_sp] = len(pb)
         print(f'  {_sp} props evaluated: {len(pb)} playbook PRIME/STRONG · '
               f'{prop_qualifiers} qualified for ladder')
 
@@ -1021,8 +1126,11 @@ def scan_and_maybe_qualify(game_date: str, dry_run: bool = False) -> Optional[di
                 if isinstance(row, dict) and 'signal_confluence_net' in row:
                     row['signal_confluence_support'] = row.get('signal_confluence_net')
         for row in r:
+            _seen_main[sport] = _seen_main.get(sport, 0) + 1
             rung = check_qualifier(row, sport)
             if not rung:
+                _w = last_refusal()
+                _rej_main[_w] = _rej_main.get(_w, 0) + 1
                 continue
             if not _price_ok(rung):
                 print(f'    - price floor: {rung.get("matchup")} · '
@@ -1031,6 +1139,11 @@ def scan_and_maybe_qualify(game_date: str, dry_run: bool = False) -> Optional[di
                 continue
             candidates.append(rung)
     if not candidates:
+        if _seen_main or _rej_main:
+            print(f'    - standard scan: {sum(_seen_main.values())} pick(s) '
+                  f'{_seen_main}, none qualified')
+            for _w, _n in sorted(_rej_main.items(), key=lambda kv: -kv[1]):
+                print(f'        {_n:>3}x {_w}')
         # 2026-08-20: skip-day loosening. User: "ladder can skip one day but
         # shouldn't skip more than two." If no qualifier fires AND the last
         # 2 game_dates already had no rung, drop back to relaxed thresholds
@@ -1205,18 +1318,22 @@ def _relaxed_scan(game_date: str, sports: list) -> Optional[dict]:
                     # I had to instrument this by hand to learn that 25
                     # rows reached check_qualifier and 0 passed.
                     #
-                    # check_qualifier has many bare `return None` exits, so
-                    # tally what we can see from here rather than rewrite
-                    # its signature: tier and market are both on the row.
-                    _t = str(pp.get('tier') or '?').upper()
-                    _m = str(pp.get('type') or '?').lower()
-                    if _t not in LADDER_TIER_MIN:
-                        _rej[f'tier<{"/".join(sorted(LADDER_TIER_MIN))}'] =                             _rej.get(f'tier<{"/".join(sorted(LADDER_TIER_MIN))}', 0) + 1
-                    elif _m not in ('ml', 'spread', 'rl', 'over', 'under',
-                                    'total', 'yrfi', 'nrfi'):
-                        _rej[f'market:{_m}'] = _rej.get(f'market:{_m}', 0) + 1
-                    else:
-                        _rej['gates/confluence'] =                             _rej.get('gates/confluence', 0) + 1
+                    # ══ 2026-12-07 · THE TALLY WAS A GUESS ══════════
+                    # The block that stood here re-derived the reason from
+                    # pp[tier] and pp[type]. It could only ever name three
+                    # causes out of fifteen exits, and its first branch
+                    # ("tier not in LADDER_TIER_MIN") is NOT a refusal on
+                    # its own - the gate admits on tier OR on rank. So on a
+                    # slate where every pick is COVERAGE, which is every
+                    # in-season slate measured on 12-07, it printed
+                    # "tier<..." for all of them and hid the real cause.
+                    #
+                    # check_qualifier now records its own reason, so read it
+                    # instead of guessing at it. Keep the full reason string:
+                    # the numbers in it (rank, gate count, price) are what
+                    # make the park actionable rather than merely explained.
+                    _why = last_refusal()
+                    _rej[_why] = _rej.get(_why, 0) + 1
                     continue
                 # ══ HARD WIN-PROBABILITY FLOOR ON A COMPOUNDING PRODUCT ══
                 # Admitting LEAN made the relaxed scan fire — on 'Fairleigh

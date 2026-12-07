@@ -256,6 +256,16 @@ SUITES = [
      [sys.executable, 'test_void_records_a_reason.py']),
     ('cross-sport ROI math (payout, push, unpriced, 2SE)',
      [sys.executable, 'audit_cross_sport_performance.py', '--self-test']),
+    # 2026-12-07. The ladder parked and the log blamed the tier, which was a
+    # guess the scan computed itself; the real split was 26 of 59 picks with
+    # NO rank input at all. These two pin the instrument: every gate exit
+    # reports its own reason, and the ML-vs-spread counterfactual is PAIRED
+    # (a 134-leg ML ROI differenced against a 43-leg spread ROI compares two
+    # populations, not two strategies).
+    ("ladder reports the refusal reason the gate gave",
+     [sys.executable, 'test_ladder_reports_its_refusal.py']),
+    ('NCAAB reroute audit: spread sign, push, paired n',
+     [sys.executable, 'audit_ncaab_heavy_ml_reroute.py', '--self-test']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower
