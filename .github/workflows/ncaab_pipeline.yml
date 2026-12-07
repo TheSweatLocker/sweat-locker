@@ -1752,8 +1752,20 @@ jobs:
       # evidence; it must never take the slate down. The script refuses
       # outright if the table is absent, so an unapplied migration shows up
       # as a clean refusal rather than a silent no-op.
+      # 2026-12-07: this was gated on `full` ALONE, and `full` fires only on
+      # the 8:20am and 10am ET crons -- before the slate exists. Tonight's
+      # context rows were enriched 12:20pm ET and priced 10:27am-12:19pm ET,
+      # so the scheduled snapshot found nothing and wrote nothing. Measured
+      # on factor_forward_slates: the snapshot had landed ONCE ever, on
+      # 12-07, typed by hand; 12-05 and 12-06 are MISSING. The only forward
+      # evidence this product has was never actually being collected.
+      #
+      # `card_only` is the 4pm ET pre-tip refresh -- slate built, nothing
+      # tipped -- which is exactly the right moment. `catchup` covers a
+      # missed slot. The script now refuses to replace a fuller or cleaner
+      # stored snapshot, so running at several hours cannot degrade it.
       - name: Freeze tonight's factor directions (pre-tip)
-        if: steps.effective_mode.outputs.mode == 'full'
+        if: contains(fromJSON('["full","card_only","catchup"]'), steps.effective_mode.outputs.mode)
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

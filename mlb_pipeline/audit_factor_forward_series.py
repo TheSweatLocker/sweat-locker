@@ -396,6 +396,33 @@ def snapshot(date, sport, dry=False):
         print('  WARNING: a non-zero count here means the enrichment had '
               'already\n  re-run before tip, so even this capture is not '
               'clean for those rows.')
+    # ══ 2026-12-07 · A LATER RUN MUST NOT CLOBBER A CLEAN SNAPSHOT ═══════
+    # This upserted on (game_date, sport) unconditionally, so whichever run
+    # went last won -- including a contaminated one. Measured today: the
+    # snapshot had landed exactly ONCE in the table's whole life (12-07,
+    # typed by hand); 12-05 and 12-06 are both MISSING, because the step is
+    # gated on mode=='full', `full` only fires at 8:20am and 10am ET, and
+    # the slate is not built until ~10:27am-12:20pm ET. So the scheduled
+    # run found no context rows, returned 1, and showed amber under
+    # --detector every day without anyone reading it
+    # (feedback_green_step_that_writes_nothing, in the other direction).
+    #
+    # With the step now also running on the 4pm ET pre-tip slot, two runs a
+    # day can write, and the LATER one is the more likely to be dirty. So
+    # the rule is explicit: more games wins, and at equal games a cleaner
+    # read wins. Never silently replace evidence with worse evidence.
+    prev = _get(SLATE_TABLE, 'games_on_slate,late_stamped,snapshot_at,'
+                             'pretip_snapshot',
+                game_date=f'eq.{date}', sport=f'eq.{sport}')
+    if prev and (prev[0].get('pretip_snapshot') or None):
+        p_games = int(prev[0].get('games_on_slate') or 0)
+        p_late = int(prev[0].get('late_stamped') or 0)
+        if (len(ctx) < p_games) or (len(ctx) == p_games and late > p_late):
+            print(f'  REFUSING to overwrite the stored snapshot: it holds '
+                  f'{p_games} game(s) at {p_late} late-stamped, taken '
+                  f'{str(prev[0].get("snapshot_at"))[:19]}; this run has '
+                  f'{len(ctx)} at {late}. The stored one is better evidence.')
+            return 0
     if dry:
         print('  [DRY RUN] nothing written')
         return 0
