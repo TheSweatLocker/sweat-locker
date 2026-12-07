@@ -272,6 +272,18 @@ SUITES = [
     # both writers and must ACT, not merely log.
     ('NCAAB refuses a dog moneyline, in both writers',
      [sys.executable, 'test_ncaab_dog_ml_bar.py']),
+    # 2026-12-07. Subtraction first: a cell losing a third of its stake
+    # absorbs every good week, so no hot run is possible while one is live.
+    # The detector finds them, anchor_cells declares them with the numbers
+    # that earned them, and the gate has to fire in BOTH passes of the
+    # defensive stack because apply_ml_lr_override rebuilds the pick after
+    # the first one.
+    ('anchor detector: bands, halves, denominators',
+     [sys.executable, 'audit_anchor_cells.py', '--self-test']),
+    ('declared anchor cuts meet their own standard',
+     [sys.executable, 'anchor_cells.py', '--self-test']),
+    ('anchor gate withdraws, never flips, in both passes',
+     [sys.executable, 'test_measured_anchor_gate.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower

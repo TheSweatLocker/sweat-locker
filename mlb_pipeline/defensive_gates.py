@@ -4065,6 +4065,73 @@ def apply_stored_edge_cap(pp: dict | None) -> dict | None:
     return out
 
 
+def apply_measured_anchor_gate(pp: dict | None, ctx: dict,
+                               sport: str = 'MLB') -> dict | None:
+    """Withdraw a pick whose CELL is a measured anchor. See anchor_cells.py.
+
+    == WHY (2026-12-07) ====================================================
+    Andy: "We need to get rid of the anchors then if that whats wieghing us
+    down." A cell losing a third of its stake absorbs every good week, so a
+    hot run is arithmetically impossible while one is live.
+
+    THE LIST IS NOT HERE. It is declared in anchor_cells.CUTS with the n,
+    ROI, 2SE and both half-ROIs that earned each entry, produced by
+    audit_anchor_cells.py. One place to declare a cut and one standard for
+    it: n>=30 at the odds we actually got, |ROI| > 2SE, BOTH date-halves
+    negative, the narrowest form of itself, and still holding on
+    post-repair data.
+
+    WHY HERE. Every sport's context builder calls apply_all_defensive_gates
+    and apply_pick_gates_post_pass re-applies the same stack, so one gate in
+    this order reaches both writers. A check inside each sport's resolver is
+    how the heavy-ML juice cap came to be enforced in one writer and not the
+    other, and this file already carries that scar in as many words.
+
+    IT WITHDRAWS, IT NEVER FLIPS. tier -> COVERAGE, which is ledger-only and
+    off every user surface; side, label, line and price are untouched. A
+    negative cell means stop betting it, NOT take the other side
+    (feedback_a_fade_needs_a_negative_correlation). It never promotes, so it
+    can never be the reason a pick reaches a card.
+    """
+    if not isinstance(pp, dict):
+        return pp
+    try:
+        from anchor_cells import is_anchor
+    except Exception:                                      # noqa: BLE001
+        # A missing module must not take down a context build, but a dark
+        # gate must be visible on the row rather than inferred from its
+        # absence (feedback_a_lens_can_be_dark_behind_a_404).
+        pp['_anchor_gate_unavailable'] = True
+        return pp
+    try:
+        market = str(pp.get('type') or '').lower().strip()
+        # A total's direction lives in `type` for some writers ('over' /
+        # 'under') and only in the LABEL for others, where type is the bare
+        # word 'total'. Read both: a gate that resolves the direction on one
+        # writer and not the other is a gate that half-fires.
+        label = str(pp.get('label') or '').lower()
+        direction = None
+        if market in ('over', 'under'):
+            direction, market = market, 'total'
+        elif market == 'total':
+            if 'over' in label:
+                direction = 'over'
+            elif 'under' in label:
+                direction = 'under'
+        hit, why = is_anchor(sport, market, direction)
+        if not hit:
+            return pp
+        if str(pp.get('tier') or '').upper() == 'COVERAGE':
+            return pp                 # already withdrawn, do not restamp
+        pp['_anchor_cut'] = {'was': pp.get('tier'), 'reason': why,
+                             'sport': str(sport).upper(), 'market': market,
+                             'direction': direction}
+        pp['tier'] = 'COVERAGE'
+    except Exception as ex:                                # noqa: BLE001
+        pp['_anchor_gate_error'] = f'{type(ex).__name__}: {str(ex)[:160]}'
+    return pp
+
+
 def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') -> dict | None:
     """Apply all defensive gates in the canonical order:
     OC flip → MC dissent → juice-trap → NCAAF large-spread → publish gate.
@@ -4096,6 +4163,14 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     # ordering holds in every favourite band. Runs here so a lone-signal
     # dog cannot reach a published tier. Favourites are untouched.
     pp = apply_ml_dog_corroboration_gate(pp, ctx, sport=sport)
+    # 2026-12-07: withdraws a pick whose CELL is a measured anchor --
+    # currently NHL totals on the OVER (-27.93% on n$=69 post-repair,
+    # both halves negative) while the UNDER is left alone as noise.
+    # Runs beside the other withdrawal gates and BEFORE the publish
+    # gate, so an anchor cell cannot reach a published tier. Placed in
+    # BOTH passes of this stack for the same reason the dog gates are:
+    # apply_ml_lr_override builds a FRESH pick after the first pass.
+    pp = apply_measured_anchor_gate(pp, ctx, sport=sport)
     # 2026-12-06: every opposite-side collision between the Fade and
     # a curated surface is on the SPREAD (11 of 11), and on spreads
     # the Fade is 12-22 points of ROI ahead while BOTH curated
@@ -4165,6 +4240,14 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     # ordering holds in every favourite band. Runs here so a lone-signal
     # dog cannot reach a published tier. Favourites are untouched.
     pp = apply_ml_dog_corroboration_gate(pp, ctx, sport=sport)
+    # 2026-12-07: withdraws a pick whose CELL is a measured anchor --
+    # currently NHL totals on the OVER (-27.93% on n$=69 post-repair,
+    # both halves negative) while the UNDER is left alone as noise.
+    # Runs beside the other withdrawal gates and BEFORE the publish
+    # gate, so an anchor cell cannot reach a published tier. Placed in
+    # BOTH passes of this stack for the same reason the dog gates are:
+    # apply_ml_lr_override builds a FRESH pick after the first pass.
+    pp = apply_measured_anchor_gate(pp, ctx, sport=sport)
     # 2026-12-06: every opposite-side collision between the Fade and
     # a curated surface is on the SPREAD (11 of 11), and on spreads
     # the Fade is 12-22 points of ROI ahead while BOTH curated
