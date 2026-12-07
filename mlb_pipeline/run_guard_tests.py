@@ -222,6 +222,19 @@ SUITES = [
     # adds the schema checks and needs the migration applied.
     ('one pick-lock enforcement point, all six sports',
      [sys.executable, 'test_pick_lock_every_sport.py']),
+    # 2026-12-06. Two writers wrote a corrected pick in three statements --
+    # clear pick_locked_at, write, re-stamp -- and called it the sanctioned
+    # unlock. It had been a NO-OP since 2026-10-31, because 20261007a put
+    # back the one line 20260929d removed to make the stamp clearable. Cost:
+    # 140 heavy-ML reroutes refused across 11 games, the gate for the
+    # documented heavy-favourite trap, with a BLOCKED counter as the only
+    # witness. 20261206b replaces the dance with a rule -- ml -> rl/spread,
+    # same side, same team, nothing published yet -- and this pins the rule's
+    # conjuncts, that publication closes the window, that the two start-time
+    # maps (SQL and Python) still agree, and that the dance has not come
+    # back. Static only; `--live` adds the schema checks.
+    ('the pick lock admits one correction and no dance',
+     [sys.executable, 'test_pick_lock_derisk.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower

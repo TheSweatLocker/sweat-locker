@@ -162,10 +162,26 @@ check('rb = requests.get(' in tail and 'got.get(k) is not None' in tail,
 check('--shadow-only' in SRC,
       '--shadow-only exists, so the evidence half can run on a live slate '
       'without the demotion half')
-check('if args.apply and changed and not args.shadow_only:' in SRC,
-      'the PICK writes are gated on `not args.shadow_only` — the pass had '
+# 2026-12-06: this used to pin the literal
+#   'if args.apply and changed and not args.shadow_only:'
+# and it correctly went red when that line became
+#   'if changed and not args.shadow_only:'
+# so the block could CLASSIFY in dry-run and report the picks a published
+# receipt blocks. The guarantee it protects is unchanged -- a --shadow-only
+# run must write no pick change, and a dry run must write nothing -- so the
+# test now asserts the guarantee in its two halves instead of one spelling.
+# Pinning a spelling makes a test that fails on a safe refactor and passes
+# on an unsafe one with the same words.
+check('if changed and not args.shadow_only:' in SRC
+      or 'if args.apply and changed and not args.shadow_only:' in SRC,
+      'the PICK block is gated on `not args.shadow_only` — the pass had '
       'never run for NHL, so an unrestricted first --apply would have '
       'demoted 8 picks mid-slate as a side effect of a plumbing fix')
+_pickblk = SRC[SRC.index('and not args.shadow_only:'):]     if 'and not args.shadow_only:' in SRC else ''
+_pickblk = _pickblk[:_pickblk.index("grand['needs_void']")]     if "grand['needs_void']" in _pickblk else _pickblk
+check('if not args.apply:' in _pickblk and 'continue' in _pickblk,
+      'and inside it the WRITE itself still requires --apply, so a dry run '
+      'classifies without touching a row')
 check('if args.apply and changed and args.shadow_only:' in SRC,
       'and it SAYS how many pick changes it withheld, rather than '
       'silently skipping them')

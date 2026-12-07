@@ -69,13 +69,32 @@ and a refused PATCH returns **204 with zero rows affected** -- identical to a
 success. The first run of this script reported "promoted 4" and wrote
 NOTHING; all four sat in pick_lock_drift as refusals. So:
 
-  * every write is confirmed by READING THE ROW BACK, never by status code;
-  * --unlock uses the sanctioned path (pick_locked_at = NULL, per
-    20260929d), writes, then restores the original stamp, so the lock is
-    re-armed and the audit trail in pick_lock_drift stays intact.
+  * every write is confirmed by READING THE ROW BACK, never by status code.
 
-The real fix is ORDER: this step must run BEFORE the lock stamps, which is
-how it is wired in the workflow. --unlock exists for a slate already frozen.
+== 2026-12-06 . --unlock WAS A NO-OP, AND ORDER IS NOT THE WHOLE FIX ======
+--unlock used to clear `pick_locked_at`, write, then restore the stamp, and
+called that "the sanctioned path (per 20260929d)". 20260929d did make the
+stamp clearable, by deliberately NOT restoring it in the identical-label
+branch. 20261007a reintroduced that line, 20261031a re-applied it, and
+20261206a carried it forward -- so since 2026-10-31 a PATCH of
+{"pick_locked_at": null} changes no label, lands in that branch, and has
+its stamp written straight back. Proven on a live row: the post-pass
+attempted the same clear on DET@ATL 57 times on 12-06 and the stamp still
+read its pre-attempt value.
+
+It also mis-diagnosed the result: on failure it reported "still refused
+after unlock - not a lock problem", when it was a lock problem the whole
+time and the unlock simply had no effect.
+
+The stamp is now clearable ONLY from a SQL session that sets
+`sweat.allow_unlock`, which PostgREST cannot send -- so this flag reports
+what to do instead of performing a ritual (20261206b).
+
+ORDER HELPS BUT CANNOT FINISH IT. This step does run before the stamper in
+the workflow. That is not enough on its own, because the stamp is
+LONG-LIVED and this pass is DAILY: an NFL game is stamped up to eleven days
+out, so every later run meets an old stamp. A dog-floor promotion changes
+the SIDE, which the lock refuses by design and should keep refusing.
 """
 from __future__ import annotations
 import argparse, collections, datetime as dt, json, os
@@ -191,21 +210,20 @@ def write_play(tbl, game_id, new_pp, unlock=False):
 
     # Refused. The lock is the only thing that does this silently.
     stamp = _read().get('pick_locked_at')
+    hint = ('run this step BEFORE lock_football_slate.py, or clear the '
+            'stamp from a SQL session: BEGIN; '
+            "SET LOCAL sweat.allow_unlock = 'on'; "
+            'UPDATE ... SET pick_locked_at = NULL; COMMIT;')
     if not unlock:
-        return False, (f'REFUSED by the pick lock (locked {str(stamp)[:19]}) - '
-                       f'204 but zero rows changed; re-run with --unlock')
-    u = _put({'pick_locked_at': None})
-    if u.status_code not in (200, 204):
-        return False, f'unlock failed {u.status_code}: {u.text[:120]}'
-    resp = _put({'primary_play': new_pp})
-    ok = resp.status_code in (200, 204) and _landed()
-    # Re-arm the lock on the new pick whatever happened, so a failed write
-    # never leaves the slate unlocked.
-    if stamp:
-        _put({'pick_locked_at': stamp})
-    if not ok:
-        return False, 'still refused after unlock - not a lock problem'
-    return True, f'written via --unlock (lock re-armed at {str(stamp)[:19]})'
+        return False, (f'REFUSED by the pick lock (locked {str(stamp)[:19]}) '
+                       f'- 204 but zero rows changed. {hint}')
+    # == 2026-12-06 . THE UNLOCK IS NOT REACHABLE FROM HERE ==============
+    # This used to PATCH pick_locked_at = NULL and retry. That has been a
+    # no-op since 2026-10-31 (see the header), so the retry only produced a
+    # second refusal and a wrong diagnosis. Say the true thing instead.
+    return False, (f'REFUSED by the pick lock (locked {str(stamp)[:19]}). '
+                   f'--unlock cannot clear a stamp over the REST API; the '
+                   f'clear is refused and logged to pick_lock_drift. {hint}')
 
 
 def fetch_qb_outs(sport, season, week):
@@ -480,8 +498,7 @@ def main() -> int:
     ap.add_argument('--ignore-injuries', action='store_true',
                     help='skip the QB-out veto (diagnostic only)')
     ap.add_argument('--unlock', action='store_true',
-                    help='clear pick_locked_at to write, then re-arm the lock; '
-                         'needed only on a slate already frozen')
+                    help='DEPRECATED: a stamp cannot be cleared over the REST API. Reports the SQL-session remedy instead of retrying.')
     ap.add_argument('--apply', action='store_true')
     a = ap.parse_args()
 

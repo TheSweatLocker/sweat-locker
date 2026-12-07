@@ -36,6 +36,25 @@ counted and refused. With that guard the pass is safe to run every cycle.
 
 NEVER TOUCHES A STARTED GAME. A pick on a game already under way is the
 historical record of what was published; only future games are re-gated.
+That rule was broken for three sports of six until 2026-12-06 -- see
+START_COL below.
+
+== 2026-12-06 . HOW A CORRECTION LANDS, AND WHEN IT MUST NOT ==============
+This pass used to clear `pick_locked_at`, write, and re-stamp. That dance
+had been a no-op since 2026-10-31 and it is gone; the write is one
+statement. The rule now lives in enforce_pick_lock(), which cannot be
+forgotten by a writer:
+
+  * a TIER DEMOTION or cap keeps the label, so it has always landed;
+  * a HEAVY-ML DE-RISK (ml -> rl/spread, same side, same team) is admitted
+    while no side pick on the game has been published (20261206b);
+  * once a side pick HAS shipped, the stored row must keep agreeing with an
+    immutable receipt, so the change is refused. This pass does not attempt
+    it -- it reports it under "GATE CORRECTION(S) BLOCKED BY A PUBLISHED
+    RECEIPT", because the remedy is a void decision and that is Andy's.
+
+Exit 1 only if a write was discarded on an UNPUBLISHED pick, which under
+20261206b means the migration is not applied.
 
 Dry run unless --apply.
 """
@@ -47,7 +66,13 @@ import os
 import sys
 import urllib.parse
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+try:
+    from zoneinfo import ZoneInfo
+    _ET = ZoneInfo('America/New_York')
+except Exception:                                    # pragma: no cover
+    _ET = timezone(timedelta(hours=-5))
 
 import requests
 from dotenv import load_dotenv
@@ -73,8 +98,45 @@ TABLES = {
     # cannot re-score the NCAAB board.
     'NCAAB': 'ncaab_game_context',
 }
-# Field on each table that carries kickoff/first-pitch, for the started check.
-START_COLS = ('kickoff_utc', 'game_time_utc', 'start_time_utc', 'commence_time')
+# == 2026-12-06 . THE STARTED FILTER WAS DEAD ON THREE SPORTS OF SIX =====
+# This was a tuple of candidate names tried in order:
+#     ('kickoff_utc', 'game_time_utc', 'start_time_utc', 'commence_time')
+# `game_time_utc` and `start_time_utc` exist on NO context table. Checked
+# against the live schema 2026-12-06:
+#
+#     NFL    kickoff_utc        matched
+#     NCAAF  kickoff_utc        matched
+#     NHL    commence_time      matched
+#     NCAAB  game_time_et       NO MATCH -> _started() always False
+#     NBA    commence_time_utc  NO MATCH -> _started() always False
+#     MLB    (none)             NO MATCH -> _started() always False
+#
+# So this pass re-gated games that had ALREADY TIPPED on three sports, which
+# its own docstring says it must never do ("NEVER TOUCHES A STARTED GAME").
+# enforce_pick_lock() caught the writes -- 657 'game already started'
+# refusals in pick_lock_drift -- but the pass believed it was allowed, and a
+# refusal it does not expect is a refusal it does not report.
+#
+# A tuple of guesses hides a miss; a per-sport map cannot. This is the SAME
+# map enforce_pick_lock() resolves in SQL, so there is one convention with
+# two readers rather than two conventions
+# ([[feedback_a_stub_can_outlive_its_blocker]]).
+#
+# ncaab's `game_time_et` really does store UTC -- verified on 1,369 of 1,369
+# rows -- so it is compared RAW and never shifted
+# ([[feedback_game_time_et_stores_utc]]).
+START_COL = {
+    'NFL':   'kickoff_utc',
+    'NCAAF': 'kickoff_utc',
+    'NCAAB': 'game_time_et',
+    'NBA':   'commence_time_utc',
+    'NHL':   'commence_time',
+    'MLB':   None,      # no start timestamp exists -- date fallback below
+}
+
+# Markets that ARE the game's side. A published prop does not freeze a side
+# pick, and a published side pick does.
+SIDE_MARKETS = ('ml', 'rl', 'spread', 'puckline', 'pl')
 
 # Tier ordering, best first. Used to tell a demotion from a promotion so this
 # pass can refuse the latter.
@@ -104,19 +166,82 @@ def paged(tbl: str, params: dict) -> list:
         off += 1000
 
 
-def _started(row: dict, now: datetime) -> bool:
-    for c in START_COLS:
-        v = row.get(c)
-        if not v:
-            continue
+def _started(row: dict, now: datetime, sport: str) -> bool:
+    """Has this game begun? Reads the column THIS sport actually has.
+
+    Falls back to the ET date only where no start timestamp exists (MLB) or
+    the stored one will not parse -- the same fallback enforce_pick_lock()
+    uses, and one day coarser than a real timestamp. Returning False on an
+    unknown start time matches the trigger, which treats an unparseable
+    value as not-started rather than throwing.
+    """
+    col = START_COL.get(sport)
+    if col:
+        v = row.get(col)
+        if v:
+            try:
+                dt = datetime.fromisoformat(str(v).replace('Z', '+00:00'))
+            except ValueError:
+                dt = None
+            if dt is not None:
+                if not dt.tzinfo:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt <= now
+    gd = str(row.get('game_date') or '')[:10]
+    if len(gd) == 10:
         try:
-            dt = datetime.fromisoformat(str(v).replace('Z', '+00:00'))
+            return (datetime.strptime(gd, '%Y-%m-%d').date()
+                    < now.astimezone(_ET).date())
         except ValueError:
-            continue
-        if not dt.tzinfo:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt <= now
+            return False
     return False
+
+
+def _identity(pp: dict) -> tuple:
+    """(side, market, team) -- what enforce_pick_lock() compares.
+
+    The team is the label with its LAST space-separated token removed, which
+    is how the trigger does it: college names contain spaces, so taking the
+    first token would read "Penn State" and "Penn Quakers" as one team. A
+    single-token label keeps itself, matching regexp_replace's no-match.
+    """
+    lbl = str(pp.get('label') or '')
+    team = ' '.join(lbl.split()[:-1]) or lbl
+    return (str(pp.get('side') or ''), str(pp.get('type') or ''), team)
+
+
+def _shipped_sides(sport: str, since: str) -> dict:
+    """{game_id: [receipt, ...]} for SIDE picks already PUBLISHED.
+
+    == 2026-12-06 . PUBLICATION IS THE BOUNDARY, NOT THE STAMP ==========
+    A published receipt's line is immutable: PATCHing public_receipts
+    returns 200 and silently keeps the old value, so a pick that has
+    shipped can only be VOIDED, never restated
+    ([[feedback_a_published_receipts_line_is_immutable]]). Once a side pick
+    on a game has shipped, rewriting the stored row's side, market or team
+    makes the row disagree with a receipt nobody can correct -- which is
+    exactly the defect that broke 17 NCAAB rows on the morning of 12-06.
+
+    So this pass does not ATTEMPT such a change. It reports it as needing a
+    void decision, which is a human call. Where nothing has shipped the
+    write goes through untouched -- enforce_pick_lock() admits the heavy-ML
+    de-risk on an unpublished pick as of 20261206b.
+
+    game_id here is the md5 key shared with the context tables, NOT
+    source_id (the jerry_reads row id) -- keying on the wrong one is how a
+    freeze printed "17 game(s) frozen" and skipped zero
+    ([[feedback_two_tables_two_key_spaces]]).
+    """
+    out: dict = {}
+    for r in paged('public_receipts',
+                   {'select': 'game_id,surface,market,pick_label,pick_odds,'
+                              'tier,published_at,result',
+                    'sport': f'eq.{sport}',
+                    'market': f'in.({",".join(SIDE_MARKETS)})',
+                    'game_date': f'gte.{since}'}):
+        if r.get('published_at'):
+            out.setdefault(str(r.get('game_id')), []).append(r)
+    return out
 
 
 def main() -> int:
@@ -140,7 +265,15 @@ def main() -> int:
     from defensive_gates import apply_all_defensive_gates
 
     now = datetime.now(timezone.utc)
-    today = str(now.date())
+    # == 2026-12-06 . THE SLATE IS AN ET DAY, NOT A UTC ONE ==============
+    # This was str(now.date()) -- the UTC date -- and `game_date` is an ET
+    # date. Between 00:00 and 04:59 UTC the two disagree, so for five hours
+    # every night the `game_date >= today` filter excluded the slate that
+    # was actually in play. Measured at 2026-12-07T00:11Z / 2026-12-06
+    # 19:11 ET: 'today' read 2026-12-07 and both live NFL games vanished
+    # from an 80-row read, which is 7pm-midnight ET -- prime time
+    # ([[feedback_resolve_the_slate_not_the_clock]]).
+    today = str(now.astimezone(_ET).date())
     sports = ([args.sport.upper()] if args.sport else list(TABLES))
     grand = Counter()
 
@@ -160,7 +293,7 @@ def main() -> int:
             if not isinstance(pp, dict) or not pp.get('type'):
                 nopick += 1
                 continue
-            if _started(ctx, now):
+            if _started(ctx, now, sport):
                 skipped_started += 1
                 continue
             # 2026-11-28 . SNAPSHOT BEFORE THE MUTATION. The gate chain
@@ -379,45 +512,65 @@ def main() -> int:
         if args.apply and changed and args.shadow_only:
             print(f'   [shadow-only] {len(changed)} pick change(s) '
                   f'NOT written — drop --shadow-only to apply them')
-        if args.apply and changed and not args.shadow_only:
+        if changed and not args.shadow_only:
+            # == 2026-12-06 . THE BYPASS NEVER BYPASSED ANYTHING =========
+            # This block used to write every pick in THREE statements:
+            # clear `pick_locked_at`, write `primary_play`, re-stamp. The
+            # comment called it "the escape hatch 20260926b documented and
+            # 20260929d actually made work".
+            #
+            # It has been a no-op since 2026-10-31. 20260929d made the
+            # stamp clearable by deliberately NOT restoring it in the
+            # identical-label branch; 20261007a reintroduced that exact
+            # line, 20261031a re-applied it, 20261206a carried it forward.
+            # A PATCH of {"pick_locked_at": null} changes no label, so it
+            # lands in that branch and has its stamp written straight back.
+            #
+            # PROVEN ON A LIVE ROW rather than inferred: this pass
+            # attempted the clear on DET@ATL 57 times on 12-06.
+            # `pick_locked_at` still reads 2026-11-25T21:57:19, the value
+            # it held before the first attempt.
+            #
+            # So the dance is gone and the write is one statement. What
+            # replaces the unlock is a RULE, in the one place a writer
+            # cannot forget it: enforce_pick_lock() admits the heavy-ML
+            # de-risk (ml -> rl/spread, same side, same team) while no side
+            # pick on the game has been published, and refuses it after
+            # ([[feedback_enforcement_without_a_stamper_is_half_a_guard]]).
+            #
+            # Measured over all 667 locked-pick refusals before the rule
+            # was written: it admits 125 across 8 games and keeps refusing
+            # 542, including every side-or-team change. The blast radius
+            # was measured BEFORE shipping because a gate reading a
+            # plausible-but-wrong column reads green while withdrawing
+            # nothing ([[feedback_zero_audit_rows_prove_a_guard_never_fired]]).
+            shipped = _shipped_sides(sport, today)
             ok = blocked = 0
+            needs_void = []
             for ctx, pp, new, b, a in changed:
                 gid = str(ctx['game_id'])
                 q = urllib.parse.quote(gid, safe='')
-                # ══ TWO-STEP, AND VERIFIED BY READ-BACK ══
-                # enforce_pick_lock() is a DB trigger: it refuses a
-                # primary_play LABEL change on a stamped game and RETURNS 204
-                # anyway. Clearing the stamp in the SAME statement is also
-                # refused, because the trigger compares labels first and that
-                # branch writes OLD.pick_locked_at straight back.
-                #
-                # So the stamp must be cleared in its own statement, then the
-                # pick written. This is the escape hatch 20260926b documented
-                # and 20260929d actually made work; the clear is logged to
-                # pick_lock_drift, so "who unlocked this and when" stays a
-                # query rather than a guess.
-                #
-                # Every write is then READ BACK. A 204 from PostgREST means
-                # "statement ran", not "value changed" — trusting it is how an
-                # earlier pass in this session reported patched=103 while the
-                # database discarded all 103.
-                requests.patch(f'{SB}/rest/v1/{tbl}?game_id=eq.{q}',
-                               headers=WH, json={'pick_locked_at': None},
-                               timeout=40)
+                # A pick that has SHIPPED cannot be restated, only voided.
+                # Do not attempt the write: a refusal we predicted is a
+                # finding, and an attempt would bury it among real ones.
+                ident_moved = _identity(pp) != _identity(new)
+                ship = shipped.get(gid) or []
+                if ident_moved and ship:
+                    needs_void.append((ctx, pp, new, ship))
+                    continue
+                if not args.apply:
+                    continue
+                # ══ ONE STATEMENT, VERIFIED BY READ-BACK ══
+                # A 204 from PostgREST means "statement ran", not "value
+                # changed" -- trusting it is how an earlier pass reported
+                # patched=103 while the database discarded all 103.
                 requests.patch(f'{SB}/rest/v1/{tbl}?game_id=eq.{q}',
                                headers=WH, json={'primary_play': new},
                                timeout=40)
-                # Re-stamp: the corrected pick is now the published one and
-                # deserves the same protection the old one had.
-                requests.patch(
-                    f'{SB}/rest/v1/{tbl}?game_id=eq.{q}', headers=WH,
-                    json={'pick_locked_at':
-                          datetime.now(timezone.utc).isoformat()}, timeout=40)
                 rb = requests.get(f'{SB}/rest/v1/{tbl}', headers=RH, params={
                     'select': 'primary_play', 'game_id': f'eq.{gid}'},
                     timeout=40)
-                got = (rb.json() or [{}])[0].get('primary_play') or {} \
-                    if rb.status_code == 200 else {}
+                got = (rb.json() or [{}])[0].get('primary_play') or {}                     if rb.status_code == 200 else {}
                 if (got.get('type'), got.get('label')) == (a[0], a[2]):
                     ok += 1
                 else:
@@ -425,10 +578,40 @@ def main() -> int:
                     if blocked <= 3:
                         print(f'  ! {gid}: write did NOT stick — still '
                               f'{got.get("type")}/{got.get("label")}')
-            print(f'   patched {ok}/{len(changed)}'
-                  + (f'  ✖ BLOCKED {blocked}' if blocked else ''))
-            grand['patched'] += ok
-            grand['blocked'] += blocked
+            if args.apply:
+                print(f'   patched {ok}/'
+                      f'{len(changed) - len(needs_void)} attempted'
+                      + (f'  ✖ BLOCKED {blocked}'
+                         if blocked else ''))
+                grand['patched'] += ok
+                grand['blocked'] += blocked
+            grand['needs_void'] += len(needs_void)
+
+            # ── the finding, stated where someone will read it ──────────
+            # 140 of these were refused over five weeks and the only
+            # witness was a BLOCKED counter in a log nobody opened. A
+            # correction that CANNOT land must say so in words, name the
+            # receipt standing in its way, and name the remedy
+            # ([[feedback_refusing_an_action_must_not_discard_the_evidence]]).
+            if needs_void:
+                print(f'\n   *** {len(needs_void)} GATE '
+                      f'CORRECTION(S) '
+                      f'BLOCKED BY A PUBLISHED RECEIPT — {sport} ***')
+                print('   The stored pick cannot be restated: the receipt '
+                      'is immutable. Void it or leave it; do not rewrite.')
+                for ctx, pp, want, ship in needs_void[:args.limit]:
+                    print(f"   · {str(ctx.get('away_team'))[:13]:13s}@"
+                          f"{str(ctx.get('home_team'))[:13]:13s} "
+                          f"gate wants {pp.get('type')}/{pp.get('label')}"
+                          f" -> {want.get('type')}/{want.get('label')}")
+                    for x in ship:
+                        print(f"       published {x.get('surface')} "
+                              f"{x.get('market')} {x.get('pick_label')} "
+                              f"@{x.get('pick_odds')} tier={x.get('tier')} "
+                              f"result={x.get('result')} "
+                              f"({str(x.get('published_at'))[:16]})")
+                if len(needs_void) > args.limit:
+                    print(f'   … and {len(needs_void) - args.limit} more')
 
         # ---- shadow-only rows: evidence, no pick change ----------------
         if shadow_only:
@@ -485,12 +668,34 @@ def main() -> int:
 
     print(f'\n{"=" * 56}')
     print(f'changed {grand["changed"]} · patched {grand["patched"]} · '
-          f'BLOCKED {grand["blocked"]} · skipped started {grand["started"]}')
+          f'BLOCKED {grand["blocked"]} · skipped started '
+          f'{grand["started"]} · needs void {grand["needs_void"]}')
     print(f'LR shadow recorded on {grand["shadow_written"]} of '
           f'{grand["shadow_rows"]} pick(s) that carried none '
           f'(no tier/side/label change on any of them)')
     if not args.apply:
         print('[dry] nothing written — pass --apply')
+
+    # == 2026-12-06 . AN UNEXPLAINED REFUSAL IS A FAILURE =================
+    # `BLOCKED` used to be one line in a log. 140 heavy-ML reroutes were
+    # refused over five weeks and nobody looked, because nothing ever
+    # treated a refusal as an EVENT. There are now two kinds, and only one
+    # of them is normal:
+    #
+    #   needs_void  a side pick on the game has shipped. The refusal is
+    #               CORRECT -- a published receipt can only be voided, not
+    #               restated -- and the remedy is a human decision. It is
+    #               reported in words above and exits 0.
+    #   BLOCKED     the write was attempted on an UNPUBLISHED pick and the
+    #               database discarded it anyway. Under 20261206b that
+    #               cannot happen, so it means the migration is not applied
+    #               or a rule moved underneath us. Exit 1.
+    if grand['blocked']:
+        print(f'\n*** {grand["blocked"]} write(s) discarded on picks that '
+              f'are NOT published; enforce_pick_lock() should admit these.')
+        print('*** Verify the migration is live: '
+              'python test_pick_lock_derisk.py --live')
+        return 1
     return 0
 
 
