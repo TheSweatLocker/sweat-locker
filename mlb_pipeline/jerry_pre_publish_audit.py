@@ -513,10 +513,54 @@ def audit_prop_jerry_refit(game_date: str) -> dict:
                 if td.tzinfo is None:
                     td = td.replace(tzinfo=timezone.utc)
                 age_days = (datetime.now(timezone.utc) - td).days
-                if age_days > 14:
-                    critical.append(f'refit weights are {age_days} days stale (trained {trained[:10]}). '
-                                    f'Weekly Sunday retrain cron missed — rerun '
-                                    f'`python _fit_prop_refit_weights_v2.py`.')
+                # == 2026-12-06 . AN OFFSEASON FREEZE IS NOT A MISSED CRON ==
+                # This branch fired CRITICAL 19 times between 12-02 and
+                # 12-07, once per mlb_pipeline run, and was the single
+                # biggest source of Andy's daily failure emails. All three
+                # of its claims were wrong:
+                #
+                #   1. The weights are not stale by neglect. mlb_refit_
+                #      weekly.yml gates on `sport_gate.py --sport MLB
+                #      --grace-days 14`, and MLB went off_season with
+                #      season_end 2026-11-05, so the grace expired on
+                #      11-19 and the retrain has correctly not run since.
+                #      Nothing consumes these weights either: apply_prop_
+                #      refit.py is MLB-only and mlb_pipeline_props holds 0
+                #      rows for December. Weights frozen with nothing to
+                #      weight are not a publication risk.
+                #   2. "Weekly Sunday retrain cron missed" was invented.
+                #      The cron is MONDAY 12:00 UTC ('0 12 * * 1'). Naming
+                #      a cause I had not checked is the exact habit
+                #      [[feedback_state_the_cause_only_after_measuring]]
+                #      exists for.
+                #   3. `_fit_prop_refit_weights_v2.py` HAS NOT EXISTED
+                #      since 2026-08-20 -- it was the scratch script with a
+                #      hardcoded Windows path, replaced by refit_train_v2.
+                #      The remedy told you to run a file that is not there.
+                #
+                # In season this is still a real critical, so the severity
+                # is gated on the season rather than removed. is_sport_in_
+                # season is pure date arithmetic -- no DB call, nothing for
+                # this audit to fail open on.
+                try:
+                    from season_gate import is_sport_in_season
+                    _mlb_live = is_sport_in_season('MLB')
+                except Exception:          # noqa: BLE001 - fail toward noise
+                    _mlb_live = True
+                if age_days > 14 and _mlb_live:
+                    critical.append(
+                        f'refit weights are {age_days} days stale (trained '
+                        f'{trained[:10]}) while MLB is in season. The Monday '
+                        f'retrain (mlb_refit_weekly.yml, cron 0 12 * * 1) has '
+                        f'not landed new weights -- check that run, then '
+                        f'rerun `python refit_train_v2.py`.')
+                elif age_days > 14:
+                    warnings.append(
+                        f'refit weights {age_days}d old (trained '
+                        f'{trained[:10]}) -- expected: MLB is out of season, '
+                        f'so mlb_refit_weekly is gated off and no MLB props '
+                        f'consume these weights. Retrains on the first '
+                        f'Monday after the season gate reopens.')
                 elif age_days > 10:
                     warnings.append(f'refit weights aging: {age_days}d since trained_at')
         except Exception as e:

@@ -184,6 +184,49 @@ jobs:
           # (Dimers/Action/BettingPros). Adds ~200MB but only runs on external pull step.
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "playwright install" python -m playwright install --with-deps chromium
 
+
+      # == 2026-12-06 . MLB OFFSEASON GATE (scoped per INVOCATION) =========
+      # Andy: "gate the mlb steps". This was the ONLY MLB workflow with no
+      # season gate -- the other nine all call sport_gate.py. It runs 4x a
+      # day, and in December ~114 of its steps do MLB work on a sport whose
+      # last game was 2026-10-28.
+      #
+      # It is also the workflow that caused the daily failure email:
+      # `jerry_pre_publish_audit.py --sport MLB` scanned 0 reads, then
+      # exited 1 on Gate 7 -- "refit weights are 20 days stale" -- 19 times
+      # since 12-02. Those weights are stale BECAUSE mlb_refit_weekly's own
+      # gate correctly stopped retraining an offseason model. One gate's
+      # correct silence had become another check's CRITICAL.
+      #
+      # SCOPED BY WHAT EACH STEP RUNS, not by what the file is called.
+      # mlb_pipeline.yml also builds the Sweat Card, the POTD, the Sharp
+      # Card and the Degen, grades NFL/NCAAF reads and runs the sport-
+      # agnostic consistency watchdog -- gating the job would take all of
+      # that dark in December. That mistake was already caught once in
+      # mlb_refit_weekly.yml ("my first pass gated the whole job").
+      #
+      # A step is gated only when EVERY python invocation in it is provably
+      # MLB: an MLB-hardcoded script, or a cross-sport script called with
+      # an explicit `--sport MLB`. Anything ambiguous -- a cross-sport
+      # script with no --sport flag -- KEEPS RUNNING. 56 steps stay live,
+      # including every surface above. `test_mlb_offseason_gate.py` pins
+      # that split so it cannot drift.
+      #
+      # NO --require-games: sport_gate.py's own docstring forbids it on the
+      # workflow that WRITES mlb_game_context -- gating on that table being
+      # non-empty is circular, and one empty day could never repopulate it.
+      # Gates on sport_registry.state, which auto_flip_sport_state keeps.
+      #
+      # sport_gate.py fails OPEN on any error and workflow_dispatch always
+      # runs, so neither a gate bug nor a manual rerun can leave MLB dark.
+      - name: Offseason gate
+        id: sport_gate
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          python sport_gate.py --sport MLB --grace-days 14
       # 2026-09-14 YESTERDAY-CATCH-UP BLOCK. Front-loaded so records on
       # the app are current BEFORE the ~30min pick-build sequence starts.
       # Sunday 9/13 exposed the gap: Sunday afternoon cron aggregated at
@@ -228,6 +271,7 @@ jobs:
       # tonight's props from generating. See "Rescue" step near the end that
       # forces MC + props to run even if the main sequence had partial failures.
       - name: Run pitcher stats update
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -237,6 +281,7 @@ jobs:
           python pitcher_stats.py
 
       - name: Run bullpen stats update
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -246,6 +291,7 @@ jobs:
           python bullpen_stats.py
 
       - name: Run team offense stats
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -260,6 +306,7 @@ jobs:
       # gap in team_stats_rolling matview. 30 MLB StatsAPI calls, ~5s.
       # Runs same schedule as team_stats (nightly build).
       - name: Run team pitching stats pull
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -269,6 +316,7 @@ jobs:
           python mlb_team_pitching_pull.py
 
       - name: Run Savant enrichment (OAA, xwOBA, barrel%, catcher framing)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -278,6 +326,7 @@ jobs:
           python savant_enrichment.py
 
       - name: Run game context pipeline
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -299,6 +348,7 @@ jobs:
       # just means today's team_form signals evaluate to None and pass;
       # ensemble still scores the game from other signal classes.
       - name: Backfill team ATS/OU tendencies
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -313,6 +363,7 @@ jobs:
       # Requires migration 20260818_team_form_venue_split_h2h.sql + signals
       # migration 20260818_team_form_venue_h2h_signals.sql.
       - name: Enrich team form — venue split + H2H (universal)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -325,6 +376,7 @@ jobs:
       # per-game rolling tendencies — season signals catch persistent
       # patterns, rolling catches recent form. Both fire when they agree.
       - name: Pull MLB season trends from teamrankings
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -334,6 +386,7 @@ jobs:
           python pull_teamrankings_trends.py --sport MLB
 
       - name: Enrich MLB game context with season trends
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -359,6 +412,7 @@ jobs:
       # interaction terms that only per-pitcher Savant data provides.
       # Runs BEFORE advanced-metrics so the SIERA lookup index is warm.
       - name: Pull Savant pitcher arsenal (full SIERA source)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -368,6 +422,7 @@ jobs:
           python savant_pitcher_arsenal.py
 
       - name: Compute advanced sabermetrics (TTTO, framing, BABIP, bullpen, SIERA)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -384,6 +439,7 @@ jobs:
       # Runs RIGHT AFTER game_context.py so corrections land before props /
       # sweat card / Jerry reads pull pitcher-dependent data.
       - name: Verify starting pitchers vs MLB API
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -400,6 +456,7 @@ jobs:
       # Non-fatal: any warmup miss just falls back to game_context inline
       # refresh (existing behavior).
       - name: Warmup pitcher inning buckets (parallel)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -420,6 +477,7 @@ jobs:
       # continue-on-error: true while we calibrate; flip false once
       # noise drops to zero so red badges always mean real problems.
       - name: Data-quality audit
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -429,6 +487,7 @@ jobs:
           python _data_quality_audit.py
 
       - name: Update team HR threats
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -438,6 +497,7 @@ jobs:
           python team_hr_threats.py
 
       - name: Compute pitcher offense-class projections (before props — props read this)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -454,6 +514,7 @@ jobs:
       # without a number was unauditable because every surface rebuilt its
       # own ad-hoc estimate.)
       - name: Patch projected_ks onto mlb_game_context
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -470,6 +531,7 @@ jobs:
       # meant compute_primary_play never saw mc_high_conf_flag at build time
       # → MC-HIGH-CONF headline block never fired from the primary path.
       - name: Enrich Monte Carlo (mc_probabilities + high_conf + NRFI ensemble)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -490,6 +552,7 @@ jobs:
       # NULL (game_context is_open_run gate can leave rows stuck). Must
       # run BEFORE recompute_primary_play so ensemble sees real close_*.
       - name: Promote open→close market fields
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -499,6 +562,7 @@ jobs:
           python promote_open_to_close.py --sport MLB
 
       - name: Recompute primary_play + NRFI ensemble post-MC
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -516,6 +580,7 @@ jobs:
       # succeeded, this is a no-op (gates already applied); if it failed,
       # this catches the dissent.
       - name: Safety-net MC dissent gate pass
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -535,6 +600,7 @@ jobs:
       # Prose (short_read/long_read) left as-is; may occasionally reference
       # a stale market, but badge/grade fields are authoritative.
       - name: Jerry pick scrub (sync CALL fields to primary_play)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -554,6 +620,7 @@ jobs:
       # + props so same-day surfaces get the L5 lift. continue-on-error:
       # lookup degrades gracefully when missing.
       - name: Fetch L5 pitcher actuals
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -563,6 +630,7 @@ jobs:
           python compute_l5_pitcher_actuals.py
 
       - name: Build HR Watch
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -572,6 +640,7 @@ jobs:
           python build_hr_watch.py
 
       - name: Generate pipeline props
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -597,6 +666,7 @@ jobs:
       # rates props with a real signal (legacy scored it OR projection
       # delta ≥10%), so Jerry-take volume stays manageable (~30–60/day).
       - name: Sweep prop coverage
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -613,6 +683,7 @@ jobs:
       # sweeper catches it. Cross-checks Stats API probablePitcher +
       # game_context pitchers against every published pitcher-prop.
       - name: Sweep pitcher scratches
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -627,6 +698,7 @@ jobs:
       # demoted tier). Per feedback_batter_hits_juice_trap_803: PRIME
       # hits_over hits ~69% but break-even at -200 is 66.7% — no margin.
       - name: Apply juice-trap gate
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -728,6 +800,7 @@ jobs:
       # ensemble fade-flips off phantom records. Cheap read+upsert, safe to
       # rerun.
       - name: Refresh external handicapper records
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -771,6 +844,7 @@ jobs:
           python compute_sharp_scenario_matrix.py --sport MLB --window 90
 
       - name: Apply prop refit conviction
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -787,6 +861,7 @@ jobs:
       # See project_lr_shadow_stale_909 + project_pipeline_overhaul_909.
       # continue-on-error so an LR outage never blocks prop publishing.
       - name: MLB prop LR shadow (mlb_prop_logreg_predict)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -802,6 +877,7 @@ jobs:
       # so the scorer sees fresh L10 data. Non-fatal — the L10-based
       # signals just don't fire if this step fails.
       - name: Backfill prop L5/L10 lookback
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -823,6 +899,7 @@ jobs:
       # Runs BEFORE prop_ensemble_scorer + prop_jerry_synth so those
       # only see one clean pick per (player, family).
       - name: Dedup prop dupes
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -837,6 +914,7 @@ jobs:
       # tells us which sport-specific scoring functions have gaps.
       # Non-fatal — pure diagnostic.
       - name: Prop coverage audit
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -852,6 +930,7 @@ jobs:
       # first run). Sport-universal — works for NFL/NCAAF/etc when their
       # pipelines produce rows.
       - name: Prop pipeline healthcheck
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -866,6 +945,7 @@ jobs:
       # + candidate weight adjustments. Sport-universal, read-only,
       # non-fatal.
       - name: Signal contribution tracker
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -880,6 +960,7 @@ jobs:
       # User insight: "if legacy is working, inject those processes into
       # playbook — the math holds." This is the connector.
       - name: Refresh prop signal calibration
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -902,6 +983,7 @@ jobs:
       # added at 17:23 UTC on 8/21) actually reach already-scored
       # decisions instead of waiting until tomorrow's fresh score pass.
       - name: Prop playbook scorer (shadow mode)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -930,6 +1012,7 @@ jobs:
       # the lock is why the first live attempt patched 11 rows and landed
       # 0, with publish_lock silently reverting every one.
       - name: Promote playbook conviction to live props
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -978,6 +1061,7 @@ jobs:
       # direction row said. Loser downgraded to PASS (still gradable
       # as NO_ACTION), winner keeps its verdict + conviction.
       - name: Collapse Prop Jerry contradictions
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -994,6 +1078,7 @@ jobs:
       # thesis-incoherent verdict to PASS. Runs AFTER above collapse so it
       # operates on post-cleanup state.
       - name: Collapse pitcher-thesis contradictions
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1054,6 +1139,7 @@ jobs:
       # after dedup ran. This second pass catches them right before
       # aggregate_daily_records reads props for the sharp card. Non-fatal.
       - name: Dedup prop dupes (final pass)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1069,6 +1155,7 @@ jobs:
       # ks_over, etc.). Delete those so the app never renders empty
       # L5/L10 cards. Non-fatal.
       - name: Cleanup orphaned jerry_reads (post-dedup)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1113,6 +1200,7 @@ jobs:
       # Runs AFTER refit override so refit-triggered FADEs get through first,
       # then bomb-list filter converts them to PASS. Non-fatal.
       - name: FADE→PASS bomb-list discipline
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1147,6 +1235,7 @@ jobs:
       # BEFORE generate_daily_degen.py + play_of_day.py + generate_mlb_game_reads.py
       # so they read the post-override totals.
       - name: Apply prop-signal override to v4 totals
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1162,6 +1251,7 @@ jobs:
       # game-condition driven; prop reverse is lineup-level driven).
       # Runs AFTER apply_prop_signal_override so it sees the final props.
       - name: Compute prop-reverse signals
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1179,6 +1269,7 @@ jobs:
           python generate_daily_degen.py
 
       - name: Generate Dawg of the Day
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1217,6 +1308,7 @@ jobs:
       # writes findings to mlb_tier_calibration for the trend dashboard.
       # Runs daily after evening games finish (this workflow's later runs).
       - name: HR Watch audit
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1230,6 +1322,7 @@ jobs:
       # into mlb_tier_calibration. Idempotent on (tier, window_label,
       # computed_date) so re-runs same day overwrite cleanly.
       - name: CLV history logger
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1257,6 +1350,7 @@ jobs:
       # no gaps. 5pm cron (added same day) is the intended primary
       # firing since late-announces cluster ~3-5pm ET for evening games.
       - name: Retry missing starters + downstream recompute
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1275,6 +1369,7 @@ jobs:
       # on every mid-day refresh. Failures are non-fatal — the rest
       # of the pipeline keeps using the prior-day model files.
       - name: v5 nightly retrain
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1291,6 +1386,7 @@ jobs:
         continue-on-error: true
 
       - name: Update umpire database (Mondays only)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1321,6 +1417,7 @@ jobs:
       # trigger those workflows manually (workflow_dispatch).
 
       - name: Resolve prop grades
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1354,6 +1451,7 @@ jobs:
       # days of playbook meeting or beating legacy ROI. See project_prop
       # _playbook_design_817 memory.
       - name: Prop playbook shadow audit
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1378,6 +1476,7 @@ jobs:
           python resolve_daily_degen.py
 
       - name: Resolve NRFI results
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1399,6 +1498,7 @@ jobs:
       # so morning audit is one-shot (no manual grade pull). Also seeds
       # long-term tier calibration on primary_play performance.
       - name: Grade daily card
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1414,6 +1514,7 @@ jobs:
       # time answers "does LR win when it dissents?" which decides
       # whether to loosen/tighten the gate. See migration 20260904c.
       - name: LR dissent audit
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1459,6 +1560,7 @@ jobs:
       # (refit bands, mc_ml_high_conf). Non-fatal — registry stays stale
       # rather than blocking cron on any single-signal query failure.
       - name: Rescore signal_registry (Playbook refresh)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1520,6 +1622,7 @@ jobs:
       # ensemble_scorer reads that at score time — auto-tightens or hard-
       # suppresses when cold. Self-regulation without human intervention.
       - name: Monitor ensemble health (MLB)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1533,6 +1636,7 @@ jobs:
       # Exits non-zero if any critical check fails — surfaces in GHA logs.
       # continue-on-error so a wiring alarm doesn't kill the rest of the run.
       - name: Verify ensemble wiring (MLB)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1546,6 +1650,7 @@ jobs:
       # to data.result. Idempotent + backfills any unresolved historic
       # POTDs. Added 2026-05-19 so we stop manually tracking POTD record.
       - name: Resolve Play of the Day
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1560,6 +1665,7 @@ jobs:
       # so the weekly refit picks up MLB signal performance alongside
       # football. Non-fatal.
       - name: Snapshot MLB signal attribution
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1569,6 +1675,7 @@ jobs:
           python signal_attribution_snapshot.py --sport MLB
 
       - name: Grade MLB signal attribution
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1596,6 +1703,7 @@ jobs:
       # differentiator, 2026-07-22). continue-on-error so a bad
       # result-map query never blocks downstream POTD walk.
       - name: Resolve external picks
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1608,6 +1716,7 @@ jobs:
       # per source × surface × fade_flag). Feeds dynamic fade tag refresh
       # + consensus_fade_alert detector + app-side track record display.
       - name: Refresh external source calibration
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1620,6 +1729,7 @@ jobs:
       # dissent patterns (MAJ_when_CZ_dissents, 3_of_3_agree fade).
       # Reads public_splits_v2, writes split_dissent_snapshots.
       - name: Refresh split_dissent_snapshots (MLB)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1631,6 +1741,7 @@ jobs:
       # 2026-09-02: Split — signal-pattern rolling hit rates (MLB). Powers
       # the "does this pattern hit?" inline chip context on Split cards.
       - name: Refresh signal pattern registry (MLB)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1644,6 +1755,7 @@ jobs:
       # after external calibration since some patterns depend on
       # graded external picks. Non-fatal.
       - name: Recompute Vault Match patterns (MLB)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1656,6 +1768,7 @@ jobs:
       # Must run AFTER compute_sport_patterns (needs current hit_pct in
       # registry) and AFTER game_context (needs today's rows). Non-fatal.
       - name: Attach Vault Matches to today's games (MLB)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1670,6 +1783,7 @@ jobs:
       # per-source rows and agreement buckets stay current for The Split tab
       # (in-app track-record display + MINORITY DISSENT badge).
       - name: Refresh sharp-source calibration
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1682,6 +1796,7 @@ jobs:
       # Without this the detector has no bucket calibration and every
       # high-consensus game shows MONITORING instead of FADE.
       - name: Refresh consensus bucket calibration
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1713,6 +1828,7 @@ jobs:
       # than shipping a stale number. continue-on-error since cohort
       # surfaces gracefully degrade if the recompute fails.
       - name: Recompute cohort stats
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1735,6 +1851,7 @@ jobs:
       # empty (no rules applied) when refresh fails — production
       # surfaces never break.
       - name: Refresh cohort signals
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1752,6 +1869,7 @@ jobs:
       # continue-on-error so calibration reporting failures never block
       # the rest of the cron.
       - name: Cohort calibration report
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1770,6 +1888,7 @@ jobs:
       # surfaces — buy-down hit rate just stays None when stale (Jerry omits
       # the % claim, doesn't fabricate it).
       - name: Buy-down calibration
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1816,6 +1935,7 @@ jobs:
       # Sweat Card top_8). Snapshot uses ignore-duplicates so first run
       # of the day locks tiers; subsequent runs no-op.
       - name: Snapshot picks at card-lock (accountability + read lock)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1875,6 +1995,7 @@ jobs:
       # skipping all rows because the morning rows already exist — users saw
       # stale reads. Cost is ~15 Claude calls per cron, well worth refresh.
       - name: Generate MLB game reads
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -1892,6 +2013,7 @@ jobs:
       # VSiN + Doc Sports; rest stubbed and returning 0 gracefully.
       # continue-on-error so a source outage never breaks downstream steps.
       - name: External source aggregation pull
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1928,6 +2050,7 @@ jobs:
       # aborting the steps behind it
       # ([[feedback_a_guards_blast_radius]]).
       - name: Externals watchdog (MLB)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1941,6 +2064,7 @@ jobs:
       # where public heat + fade sources = card-level Tier 1 alert.
       # continue-on-error so an empty picks day never blocks downstream.
       - name: Detect consensus-fade alerts
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1963,6 +2087,7 @@ jobs:
       # labels the AM version as "AM · updates 2pm ET".
       # continue-on-error: never let a bad Jerry call block the pipeline.
       - name: Generate Jerry synthesis reads
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -1993,6 +2118,7 @@ jobs:
       # non-fatal so a bad DB read doesn't kill the cron — audit step below
       # will catch anything the collapse missed.
       - name: Sharp-fade discipline flips (game-level Jerry)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2018,6 +2144,7 @@ jobs:
       # gate that scrub doesn't. Removing risks breaking legacy engine
       # fallback edge cases. Consolidation deferred to post-launch.
       - name: Reconcile Jerry call_side to primary_play
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2041,6 +2168,7 @@ jobs:
       #   * Live calibration feedback (recomputes hole detection nightly)
       # Continue-on-error: calibration failure never blocks the audit.
       - name: Conviction calibration pass
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2054,6 +2182,7 @@ jobs:
       # keeping both would mean a failure of the wrapper itself was also
       # swallowed, which is the pattern being removed.
       - name: Jerry pre-publish sanity audit (repairs, records, never blocks card)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -2114,6 +2243,7 @@ jobs:
       # from now when we've accumulated ~450 games per model.
       # continue-on-error: snapshot failure never blocks downstream cards.
       - name: Snapshot game_context for adaptive weighting
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2127,6 +2257,7 @@ jobs:
       # per-model accuracy so Jerry synth tomorrow has today's data
       # baked in. Runs after snapshot so latest state is captured first.
       - name: Recompute model track records
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2145,6 +2276,7 @@ jobs:
       # 5) Self-calibrate rule thresholds from full audit trail
       # 6) [Sundays] emit weekly digest w/ trends + P&L
       - name: Sharp — recompute bucket stats
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2154,6 +2286,7 @@ jobs:
           python sharp_divergence_tracker.py
 
       - name: Sharp — recompute per-rule stats
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2163,6 +2296,7 @@ jobs:
           python sharp_fade_rules_stats.py
 
       - name: Sharp — write today's audit rows
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2172,6 +2306,7 @@ jobs:
           python sharp_fade_audit.py --write-today
 
       - name: Sharp — backfill audit outcomes
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2181,6 +2316,7 @@ jobs:
           python sharp_fade_audit.py --backfill-results
 
       - name: Sharp — self-calibrate rule thresholds
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2201,7 +2337,7 @@ jobs:
       # move Sunday-only into the body, the pattern "Refresh Jerry prompt
       # performance context" below has always used correctly.
       - name: Weekly sharp money digest
-        if: (github.event.schedule == '0 18 * * *' || github.event_name == 'workflow_dispatch')
+        if: ((github.event.schedule == '0 18 * * *' || github.event_name == 'workflow_dispatch')) && (steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch')
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2249,7 +2385,7 @@ jobs:
       # Fully replaced by Phase 3 (dynamic per-request weights) once 30d of
       # Option B snapshot data lands.
       - name: Refresh Jerry prompt performance context (weekly)
-        if: (github.event.schedule == '0 18 * * *' || github.event_name == 'workflow_dispatch')
+        if: ((github.event.schedule == '0 18 * * *' || github.event_name == 'workflow_dispatch')) && (steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch')
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2287,6 +2423,7 @@ jobs:
       # both POTD surfaces guaranteed in sync.
       # continue-on-error so a reconcile miss can't block downstream.
       - name: Reconcile POTD surfaces
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2299,7 +2436,7 @@ jobs:
       # (skip on 8am run since lineups/lines aren't locked yet — content
       # would just be replaced anyway)
       - name: Generate tonight's content card
-        if: github.event.schedule == '0 18 * * *' || github.event_name == 'workflow_dispatch'
+        if: (github.event.schedule == '0 18 * * *' || github.event_name == 'workflow_dispatch') && (steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch')
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -2322,7 +2459,7 @@ jobs:
       # land in the morning cron next day. The 6am ET cron overwrites
       # the row fresh once today rolls over.
       - name: Build tomorrow preview slate
-        if: github.event.schedule == '0 18 * * *' || github.event_name == 'workflow_dispatch'
+        if: (github.event.schedule == '0 18 * * *' || github.event_name == 'workflow_dispatch') && (steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch')
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -2357,6 +2494,7 @@ jobs:
       # so a critical finding flags the run but doesn't block downstream
       # steps (sweat card still generates, we just see the red badge).
       - name: Tier-integrity drift check
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2371,6 +2509,7 @@ jobs:
       # workflow can branch on it (today: just warns; later: dynamic
       # throttling of v4 vote weight in confluence).
       - name: v4 model health check
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2387,6 +2526,7 @@ jobs:
       # audit_v4_totals just logs (doesn't write) but the visibility is
       # what triggers manual investigation when things drift.
       - name: v4 totals deep audit
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2400,6 +2540,7 @@ jobs:
       # anything yet — just logs to stdout for now. Once findings table
       # ships + sample stabilizes, will recommend specific gate additions.
       - name: Signal attribution scan
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2414,6 +2555,7 @@ jobs:
       # all variants silently return season-wide). Self-aggregation is more
       # durable anyway: we own the rollup, official MLB data source.
       - name: Team recency enrichment (L7/L14 OPS)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2427,6 +2569,7 @@ jobs:
       # (51 wRC+ proxy) but they had 14 runs in 2 H2H games vs TEX. Wired as
       # confluence override when |rpg_vs_opp_delta| >= 1.5 R/G with n>=2.
       - name: Team-vs-opponent H2H enrichment
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2445,6 +2588,7 @@ jobs:
       # primary_play into the final state before Sweat Card + all
       # downstream readers (Ledger, snapshots, Aggregator) see it.
       - name: FINAL recompute primary_play (post-all-mutations barrier)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2564,6 +2708,7 @@ jobs:
       # continue-on-error so a warning doesn't block Sweat Card publish.
       # See mlb_pipeline/pipeline_smoke_test.py for the check list.
       - name: Pipeline smoke test
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2604,6 +2749,7 @@ jobs:
       # end of pipeline so app reads see fully-hydrated refit values.
       # Idempotent — upserts on (game_id, prop_id).
       - name: Re-apply prop refit (post-card hydration)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -2722,6 +2868,7 @@ jobs:
       # SO only ran when manually invoked → data went stale between
       # user checks. Now populates every cron cycle alongside FR + CZ.
       - name: ScoresAndOdds — scrape 4th splits source
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -2737,6 +2884,7 @@ jobs:
       # source scrapers so the aggregator sees the newest per-source
       # values. Silent no-op if no sources landed.
       - name: Splits v2 aggregator
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -2865,6 +3013,7 @@ jobs:
       # transparency parity with Sharp Card / prop_pick_snapshots.
       # Grader (grade_ledger_snapshots) backfills W/L + unit_pnl.
       - name: Snapshot Ledger suggestions (accountability)
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -3085,6 +3234,7 @@ jobs:
           python compute_rule_fire_stats.py --sport ALL
 
       - name: Monitoring — anomaly alerts
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -3155,6 +3305,7 @@ jobs:
       # Frequency-capped 1-per-21-days per category. In-app only (no email,
       # no push per user direction).
       - name: Monitoring — user notes dispatch
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
@@ -3362,6 +3513,7 @@ jobs:
       # Partial fill is reported and does not fail, because context genuinely
       # fills in over time.
       - name: Assert MLB slate freshness
+        if: steps.sport_gate.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}

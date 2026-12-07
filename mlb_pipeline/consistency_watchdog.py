@@ -1519,7 +1519,8 @@ def check_cross_surface_opposite_sides(date: str) -> Optional[dict]:
         while True:
             rc = requests.get(
                 f'{SB}/rest/v1/public_receipts', headers=H_R, timeout=30,
-                params={'select': 'surface,sport,pick_label,audit',
+                params={'select': 'surface,sport,pick_label,result,'
+                                  'audit',
                         'game_date': f'eq.{date}',
                         'surface': 'in.(%s)' % ','.join(sorted(_PLAY)),
                         'order': 'id', 'offset': str(_off),
@@ -1536,8 +1537,32 @@ def check_cross_surface_opposite_sides(date: str) -> Optional[dict]:
                 break
         if _recs is None:
             continue
+        # == 2026-12-06 . A VOIDED RECEIPT IS NOT A PUBLISHED POSITION ==
+        # This check never SELECTED `result`, so it could not tell a live
+        # position from a withdrawn one -- and the remedy for both sides
+        # published is a void, because a published line is immutable
+        # ([[feedback_a_published_receipts_line_is_immutable]]). So the one
+        # action that resolves the finding could not clear it, and the
+        # CRITICAL re-notified on every run for the rest of the ET day:
+        # 15 emails on 12-06 for ONE game.
+        #
+        # `published_positions` -- the COMPOSITION GUARD this check is
+        # deliberately paired with -- has always filtered `result=is.null`,
+        # i.e. live rows only. So the gate stopped counting a voided side
+        # and the detector kept counting it: exactly the disagreement the
+        # note above _PLAY says must never happen, in the other column.
+        # Excluded in PYTHON, not as `result=not.in.(VOID)`: NOT IN is NULL
+        # for a NULL result, so the server-side form would have dropped
+        # every UNGRADED receipt -- the live slate, the only rows that
+        # matter pre-tip ([[feedback_a_null_never_reaches_a_gate]]).
+        #
+        # Only VOID is excluded. The gate's `is.null` is right for a
+        # pre-publish gate and wrong here: this runs on past dates too, and
+        # dropping graded rows would blind it to every historical night.
         flat = []
         for x in _recs:
+            if str(x.get('result') or '').upper() == 'VOID':
+                continue
             a = x.get('audit') if isinstance(x.get('audit'), dict) else {}
             legs = a.get('legs')
             if isinstance(legs, list) and legs:

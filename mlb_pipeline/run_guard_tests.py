@@ -248,6 +248,10 @@ SUITES = [
     # suite's module-level imports transitively through local files.
     ('guard suites import under daily_card deps',
      [sys.executable, 'test_guard_suite_deps.py']),
+    ('mlb_pipeline gates its MLB steps and only those',
+     [sys.executable, 'test_mlb_offseason_gate.py']),
+    ('opposite-sides check excludes a voided receipt',
+     [sys.executable, 'test_opposite_sides_excludes_void.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower
