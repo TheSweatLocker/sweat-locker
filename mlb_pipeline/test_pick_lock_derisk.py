@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import re
 import sys
@@ -420,13 +421,59 @@ def live() -> None:
            if 'REFUSED stamp change' in str(x.get('reason') or '')]
     print(f'  --   drift rows read {len(rows)}: ADMITTED={len(adm)} '
           f'refused-stamp={len(stp)}')
-    if adm or stp:
-        ck(True, '20261206b is LIVE (its own reason strings are present)')
+
+    # ── the index half: created ONLY by 20261206b ───────────────────────
+    # Read from the live catalogue through get_io_audit, which is the one
+    # read-only window onto pg_* this project exposes
+    # ([[reference_io_audit_rpc_and_top_consumers]]).
+    try:
+        ia = requests.post(f'{sb}/rest/v1/rpc/get_io_audit', timeout=120,
+                           headers={**h, 'Content-Type': 'application/json'},
+                           json={}).json()
+        blob = json.dumps(ia)
+    except Exception as e:                       # pragma: no cover
+        blob = ''
+        print(f'  --   get_io_audit unavailable: {e}')
+    if blob:
+        ck('public_receipts_game_id_market_idx' in blob,
+           '20261206b index half is applied (live catalogue)')
+
+    # ── the function half, by artefact and not by assumption ────────────
+    # The body is not readable over PostgREST, so it is proved by a reason
+    # string no earlier body can produce. The decisive one needs only a
+    # REFUSAL, not a successful write: every ml->rl/spread refusal on a
+    # shipped pick gains the "(de-risk refused ...)" suffix. Those run
+    # 12-19 a day (2026-12-02..06), so the proof arrives within hours of
+    # apply without anyone probing anything.
+    #
+    # WATERMARK: id 5622, attempted_at 2026-12-06T22:41:06Z, was the newest
+    # drift row when 20261206b was applied. Any ml->spread refusal ABOVE it
+    # must carry the suffix. Below it, absence means nothing.
+    WATERMARK = 5622
+    after = [x for x in rows if (x.get('id') or 0) > WATERMARK]
+    ml_sp = [x for x in after
+             if str((x.get('kept') or {}).get('type')) == 'ml'
+             and str((x.get('wanted') or {}).get('type')) in ('rl', 'spread')
+             and 'locked pick changed' in str(x.get('reason') or '')]
+    suffixed = [x for x in ml_sp if 'de-risk refused' in str(x.get('reason'))]
+    print(f'  --   ml->spread refusals since the apply watermark '
+          f'({WATERMARK}): {len(ml_sp)}, carrying the new suffix: '
+          f'{len(suffixed)}')
+    if ml_sp:
+        ck(len(suffixed) == len(ml_sp),
+           '20261206b FUNCTION half is applied (every post-apply '
+           'ml->spread refusal names the void remedy)',
+           f'{len(ml_sp) - len(suffixed)} refusal(s) lack it, so the '
+           f'deployed body predates 20261206b')
+    elif adm or stp:
+        ck(True, '20261206b FUNCTION half is applied '
+                 '(its own reason strings are present)')
     else:
-        print('  --   20261206b applied-state UNDETERMINED: no ADMITTED or '
-              'refused-stamp row yet. It appears on the first de-risk or '
-              'unlock attempt after apply. Run the post-pass dry:')
-        print('  --     python apply_pick_gates_post_pass.py --sport NFL')
+        # 0 rows is not a pass. Say what is missing and what produces it.
+        print('  --   FUNCTION half UNDETERMINED: no post-apply ml->spread '
+              'refusal, ADMITTED row or refused-stamp row yet. Any one of '
+              'the three proves it; they run 12-19/day, so re-run this '
+              'after the next pipeline cycle.')
 
 
 def main() -> int:
