@@ -104,6 +104,42 @@ from ncaab_game_context import (NCAAB_ML_TIER_CAP,  # noqa: E402
 #: apply_ml_juice_cap_to_card; POTD stays stricter at -250.
 ML_JUICE_MAX = -300.0
 
+#: Shortest price NCAAB will SELECT on a moneyline, i.e. the DOG bar. A
+#: price ABOVE this (-99, +150, +600) is an underdog moneyline.
+#:
+#: ══ 2026-12-07 · THE DOG MONEYLINE IS THE LOSING CELL, NOT THE CHALK ════
+#: B309 recorded NCAAB ml at -13.90% and called it "the heavy-favourite
+#: trap, priced", reading 62.3% hit. That hit rate counted UNPRICED legs in
+#: its denominator while the ROI used only priced ones. At matched
+#: denominators the shape inverts: NCAAB ml hits 53.7% (n$=443) and the
+#: favourites are FINE --
+#:
+#:     price <= -300     n$= 17   +0.54%   (n<30)
+#:     price -300..-251  n$= 46   -7.64%   inside 2SE
+#:     price -250..-201  n$= 72   +2.67%   inside 2SE
+#:     price -200..-151  n$= 99   -7.68%   inside 2SE
+#:     price -150..-101  n$=147  -12.51%   inside 2SE
+#:     price dog/even +  n$= 62  -54.97%   CLEARS 2SE (2SE 22.44)
+#:
+#: The dog moneyline is 13-49. It survives every robustness check this repo
+#: asks for: first half -49.94% and second half -60.00%, BOTH clearing;
+#: November -51.29% clearing and December -68.85%, so it is not the cold
+#: early season; +101..+200 is n$=47 at -44.85% clearing, and +201 or
+#: longer is 0-12 at -100.00%. 58 of the 62 shipped on `game_read`, the
+#: surface a user opens, and 51 carried tier COVERAGE
+#: (feedback_the_ungated_surface_is_the_dangerous_one).
+#:
+#: This REFUSES a market, it never flips a side or invents a dog opinion --
+#: the same reasoning apply_chalk_cap states: balance comes from publishing
+#: LESS, not from promoting an opinion we do not have. The ML falls through
+#: to totals exactly as the favourite-side cap already does. It is NOT a
+#: fade: a negative cell is not an invitation to take the other side
+#: (feedback_a_fade_needs_a_negative_correlation).
+#:
+#: Module-level so it can be A/B-replayed (set to -1e9 to measure the board
+#: without it), the same way ML_JUICE_MAX is.
+ML_DOG_MIN = -100.0
+
 #: Spread magnitude past which a FAVOURITE's missing moneyline is read as
 #: "no book will write it" rather than "not fetched yet". Mirrors
 #: defensive_gates._ml_odds_too_juiced and ncaab_game_context's constant of
@@ -591,6 +627,15 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
     # 20 is defensive_gates._ml_odds_too_juiced's threshold, reused rather
     # than re-invented. A DOG with an unknown price still passes.
     ml_blocked = _ml_price is not None and _ml_price < ML_JUICE_MAX
+    # The dog end of the same gate. See ML_DOG_MIN for the measurement; an
+    # UNKNOWN price still passes, matching the favourite-side rule above.
+    _ml_dog_blocked = _ml_price is not None and _ml_price > ML_DOG_MIN
+    if _ml_dog_blocked:
+        ml_blocked = True
+        print(f'    ml suppressed: {ml_side} at {_ml_price:+g} is an UNDERDOG '
+              f'moneyline, and NCAAB dog ML is 13-49 / -54.97% on n$=62 '
+              f'(clears 2SE, same sign in both halves) '
+              f'— falling through to totals')
     if not ml_blocked and _ml_price is None and close_spread is not None:
         try:
             _spr = float(close_spread)
@@ -610,7 +655,12 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
     # has already reported itself, and reaching here with _ml_price None
     # formatted None with :g and raised TypeError on 15 of 157 contexts in
     # shadow — a log line must never be able to kill the caller.
-    if ml_blocked and _ml_price is not None:
+    # `and not _ml_dog_blocked`: the dog branch has already reported itself,
+    # and without this a +120 dog printed BOTH its own reason and "is past
+    # the -300 juice cap", which is false -- +120 is nowhere near it. Two
+    # reasons for one refusal, one of them wrong, is the thing the ladder
+    # work this same day existed to remove.
+    if ml_blocked and _ml_price is not None and not _ml_dog_blocked:
         print(f'    ml suppressed: {ml_side} at {_ml_price:g} is past the '
               f'{ML_JUICE_MAX:g} juice cap (breakeven '
               f'{100.0 * abs(_ml_price) / (abs(_ml_price) + 100.0):.1f}%) '
@@ -1168,7 +1218,25 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
                                 break
                     # Unknown price does NOT block, same rule as the
                     # bespoke cap above.
-                    if _ep is not None and _ep < ML_JUICE_MAX:
+                    # ══ 2026-12-07 · AND THE DOG BAR MUST BE HERE TOO ══
+                    # This merge needed the favourite juice cap added
+                    # separately once already, because "a gate written for
+                    # one writer is not enforced" -- the comment above says
+                    # so in as many words. The dog bar is the same gate at
+                    # the other end, so it goes in both places in the same
+                    # change rather than waiting to be rediscovered from a
+                    # board Andy is looking at.
+                    if _ep is not None and _ep > ML_DOG_MIN:
+                        print(f'    ensemble ML refused: '
+                              f'{_top.display_label!r} at {_ep:+g} is an '
+                              f'UNDERDOG moneyline (NCAAB dog ML 13-49, '
+                              f'-54.97%, n$=62) — keeping the bespoke pick')
+                        # The refusal IS this line. Printing without it is a
+                        # gate that logs and does not act, which is the
+                        # defect class this whole session has been chasing
+                        # ([[feedback_the_guard_was_never_asked]]).
+                        _top = None
+                    elif _ep is not None and _ep < ML_JUICE_MAX:
                         print(f'    ensemble ML refused: '
                               f'{_top.display_label!r} at {_ep:g} is past '
                               f'the {ML_JUICE_MAX:g} juice cap — keeping '

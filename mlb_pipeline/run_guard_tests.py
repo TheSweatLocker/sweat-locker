@@ -266,6 +266,12 @@ SUITES = [
      [sys.executable, 'test_ladder_reports_its_refusal.py']),
     ('NCAAB reroute audit: spread sign, push, paired n',
      [sys.executable, 'audit_ncaab_heavy_ml_reroute.py', '--self-test']),
+    # 2026-12-07. NCAAB dog ML is 13-49 / -54.97% on n$=62, clearing 2SE
+    # with the same sign in both halves and 0-12 at +201 or longer, while
+    # the FAVOURITES are fine (-250..-201 is +2.67%). The bar must hold in
+    # both writers and must ACT, not merely log.
+    ('NCAAB refuses a dog moneyline, in both writers',
+     [sys.executable, 'test_ncaab_dog_ml_bar.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower
