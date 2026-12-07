@@ -57,8 +57,24 @@ import argparse, os, sys
 from datetime import date, datetime, timezone
 from typing import Optional
 
-import numpy as np
 import requests
+
+# == 2026-12-06 . numpy IS IMPORTED WHERE IT IS USED, NOT AT MODULE LEVEL ==
+# `--self-test` drives calibrate_dog_tail with literals: pure arithmetic, no
+# sims, no numpy. But numpy sat at module level, so `python
+# ncaab_mc_simulator.py --self-test` died on `import numpy` before main()
+# ran -- and run_guard_tests.py only runs inside daily_card.yml, which
+# installs requests / python-dotenv / python-dateutil / pytz and NOT numpy.
+#
+# That is 14 red runs and 14 emails on 12-06 alone, each one exit 1 after
+# 3-5 seconds. The duration is the tell: a suite that fails this fast never
+# reached a test ([[feedback_exit_1_after_0s_is_an_import_crash]]).
+#
+# The lazy import is the right fix rather than adding numpy to daily_card:
+# the self-test genuinely does not need it, and skipping the suite when
+# numpy is absent would leave it unable to run ANYWHERE, since daily_card is
+# the only workflow that runs the guard suite
+# ([[feedback_a_detector_on_an_out_of_season_sport]]).
 
 if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
     try: sys.stdout.reconfigure(encoding='utf-8')
@@ -234,6 +250,7 @@ def simulate_game(home_adj_oe: float, home_adj_de: float, home_tempo: float,
                   close_total: Optional[float] = None,
                   neutral: bool = False) -> dict:
     """Run N_SIMS 10k sims. Return probability blob."""
+    import numpy as np          # see the module header: --self-test needs none
     home_eff = home_adj_oe * (away_adj_de / LEAGUE_AVG_EFF)
     away_eff = away_adj_oe * (home_adj_de / LEAGUE_AVG_EFF)
     pace = (home_tempo + away_tempo) / 2.0

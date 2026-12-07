@@ -235,6 +235,19 @@ SUITES = [
     # back. Static only; `--live` adds the schema checks.
     ('the pick lock admits one correction and no dance',
      [sys.executable, 'test_pick_lock_derisk.py']),
+    # 2026-12-06. THIS runner is the thing being protected. It runs in ONE
+    # workflow -- daily_card.yml -- which installs requests / python-dotenv /
+    # python-dateutil / pytz and NOT numpy. The NCAAB MC dog-tail suite is
+    # `ncaab_mc_simulator.py --self-test`, pure arithmetic that needs no
+    # numpy, but numpy sat at MODULE level, so the process died before main()
+    # ran: 14 red daily_card runs and 14 emails on 12-06, each exit 1 after
+    # 3-5 seconds. A local run cannot catch it -- this machine HAS numpy, and
+    # so does every check that only varies the environment VARIABLES. The
+    # variable that mattered was the installed PACKAGE SET. This reads the
+    # pip line out of the workflow rather than hardcoding it, and walks each
+    # suite's module-level imports transitively through local files.
+    ('guard suites import under daily_card deps',
+     [sys.executable, 'test_guard_suite_deps.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower
