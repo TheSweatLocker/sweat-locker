@@ -304,6 +304,25 @@ SUITES = [
     # the record, and that hit% and ROI share one denominator.
     ('fade label is gated on the forward test, not a receipt count',
      [sys.executable, 'test_fade_label_is_gated_on_the_test.py']),
+    # 2026-12-07. Andy: "now fix the other surfaces that label themselves
+    # off a count." The detector for the class, so it cannot come back
+    # silently: it buckets every evidence-label assertion by what its
+    # condition actually reads, and distinguishes PROMOTING a claim on a
+    # count (the defect) from WITHHOLDING one (the gate working) -- 7 of
+    # its first 8 findings were `unvalidated` refusals, which are correct.
+    ('count-gated label detector (self-test)',
+     [sys.executable, 'audit_labels_gated_on_counts.py', '--self-test']),
+    # 2026-12-07. What that detector pointed at: mine_line_patterns
+    # promoted a pattern to VALIDATED at n>=50 with hit_rate >= 50+5pp,
+    # and play_of_day DOUBLED a VALIDATED pattern's POTD vote. 2SE at
+    # n=50 is +/-14.1pp so +5pp could never clear it; the bar was a
+    # coinflip while the bet costs -110 (52.38%), where 35 of the 48
+    # VALIDATED patterns fail; and 76.2% of the graded NCAAF sample was
+    # captured AFTER kickoff. The weight is now a measurement.
+    ('pattern tier standard (price, power, pre-tip)',
+     [sys.executable, 'pattern_tier_standard.py']),
+    ('POTD pattern weight is measured, not a tier word',
+     [sys.executable, 'test_pattern_tier_is_measured.py']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower

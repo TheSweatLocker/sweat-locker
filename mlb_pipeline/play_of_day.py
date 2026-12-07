@@ -4,6 +4,21 @@ Scans all games across MLB and NBA, picks the single best play,
 and stores it in jerry_cache for the app to read.
 """
 import requests
+
+# == 2026-12-07 . ONE STANDARD FOR WHAT A PATTERN'S VOTE IS WORTH ======
+# pattern_tier_standard.weight_for recomputes the verdict from hit_rate, n
+# and the PRICE break-even, and refuses weight 4 until the sample is
+# pre-tip verified. Imported defensively: a POTD run must not die because
+# a helper moved, and the fallback is the CONSERVATIVE weight, never 4
+# (feedback_fallback_select_must_degrade_per_column).
+try:
+    from pattern_tier_standard import weight_for as _pattern_weight
+except Exception as _e:                                   # noqa: BLE001
+    print(f'  !! pattern_tier_standard unavailable ({_e!r}) -- every pattern votes at the unproven weight 2')
+
+    def _pattern_weight(_pat):
+        return 2
+
 import os
 import json
 import re   # 2026-10-20: module-scope, for the POTD lean validator
@@ -1473,7 +1488,22 @@ def score_mlb_game(ctx, game_props=None, track=None):
                                     'OVER': 'UNDER', 'UNDER': 'OVER'}
                             eff_side = flip.get(side, side)
                         # Weight by tier + edge
-                        weight = 4 if pat.get('tier') == 'VALIDATED' else 2
+                        # == 2026-12-07 . A TIER WORD IS NOT A MEASUREMENT ==
+                        # This read `4 if tier == 'VALIDATED' else 2`, and
+                        # mine_line_patterns granted VALIDATED at n >= 50
+                        # with hit_rate >= 50 + 5pp. 2SE at n=50 is
+                        # +/-14.1pp, so that bar could not clear the noise;
+                        # and the bar was a COINFLIP while the bet costs
+                        # -110 (break-even 52.38%). Measured on the live
+                        # registry: of 48 VALIDATED patterns, 27 clear 2SE
+                        # vs a coinflip but only 13 clear the PRICE -- so
+                        # 35 of the 48 patterns this doubled do not beat
+                        # the cost of the bet. Worse, 76.2% of the graded
+                        # NCAAF sample was captured AFTER kickoff, because
+                        # the miner keeps the LATEST capture per game.
+                        # pattern_tier_standard reads the measurement
+                        # instead of the stored word.
+                        weight = _pattern_weight(pat)
                         origin = pat.get('origin', 'SEEDED')
                         icon = '🧬' if origin == 'DISCOVERED' else '🎯'
                         tier_note = pat.get('tier', '?')

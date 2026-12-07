@@ -67,6 +67,11 @@ RESULTS_TABLE = {
 }
 
 BASELINE = 50.0   # coinflip
+#: DESCRIPTIVE ONLY. `edge_pp` is still stored against this coinflip so the
+#: column's meaning does not change under its readers, but no DECISION may
+#: use it: the bet costs -110, where break-even is 52.38%. Every tier
+#: decision goes through pattern_tier_standard, which reads the price.
+from pattern_tier_standard import tier_for as _pattern_tier  # noqa: E402
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -462,17 +467,41 @@ def _refresh_pattern(sport: str, pattern: dict) -> dict:
     # Tier lifecycle
     current_tier = pattern.get('tier', 'DISCOVERY')
     new_tier = current_tier
+    # == 2026-12-07 . THE PROMOTION BAR COULD NOT CLEAR ITS OWN NOISE ===
+    # This was `n >= 50 and hit_rate >= BASELINE + 5` with BASELINE = 50.0.
+    # Two things were wrong and both are measured in
+    # pattern_tier_standard's docstring: 2SE of a proportion at n=50 is
+    # +/-14.1pp, so +5pp could never clear it (55% needs n > 396); and the
+    # bar was a COINFLIP while the bet costs -110, break-even 52.38%. On
+    # the live registry 35 of 48 VALIDATED patterns do not beat the price,
+    # and play_of_day was DOUBLING all 48 of their votes.
+    #
+    # The standard also refuses promotion while the sample is not pre-tip
+    # verified -- 76.2% of the graded NCAAF rows were captured after
+    # kickoff, because _dedupe_latest_per_game keeps the LATEST capture.
+    # That is B318; until it lands nothing promotes, by design.
     if current_tier == 'DISCOVERY':
-        if n >= 50 and hit_rate is not None and hit_rate >= BASELINE + 5:
-            new_tier = 'VALIDATED'
+        new_tier, _why = _pattern_tier(pattern.get('name'), hit_rate, n,
+                                       current_tier='DISCOVERY')
+        if new_tier != 'DISCOVERY' or (hit_rate is not None and n >= 50):
+            print(f'    [tier] {str(pattern.get("name"))[:46]}: '
+                  f'{new_tier} -- {_why}')
     elif current_tier == 'VALIDATED':
         if hit_rate_30d is not None and hit_rate_30d < BASELINE:
             new_tier = 'DECAYED'
         elif n_30d < 5:
             pass  # keep, insufficient recent to judge
     elif current_tier == 'DECAYED':
-        if hit_rate_30d is not None and hit_rate_30d >= BASELINE + 5 and n_30d >= 15:
+        # The re-promotion path was the worst of the three: n_30d >= 15,
+        # where 2SE is +/-25.8pp, straight back to the weight-4 tier. It
+        # now goes through the same standard on the 30d window, so a
+        # revival has to clear the price on the sample it is claiming.
+        _rt, _rwhy = _pattern_tier(pattern.get('name'), hit_rate_30d,
+                                   n_30d, current_tier='DISCOVERY')
+        if _rt == 'VALIDATED':
             new_tier = 'VALIDATED'
+            print(f'    [tier] {str(pattern.get("name"))[:46]}: '
+                  f'DECAYED -> VALIDATED -- {_rwhy}')
 
     return {
         'hit_rate': hit_rate, 'n': n,
