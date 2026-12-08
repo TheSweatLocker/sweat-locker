@@ -334,6 +334,17 @@ SUITES = [
     # 60.6% xGA/60 hit rate as the favourite base rate.
     ('cross-sport factor screen (votes, stamps, baselines)',
      [sys.executable, 'audit_factor_candidates.py', '--self-test']),
+    # 2026-12-07. Andy's own factor card went 14-6 then 7-0, pooled 21-6 /
+    # +47.37% / 2SE 30.93% -- and most of those plays have NO receipt,
+    # because I filtered them out on a 3.0 factor-gap threshold of my own
+    # invention. Measured afterwards on 309 clean rows that threshold
+    # selected the WORSE half: thin-gap dogs 20-12 (62.5%) against 12-17
+    # (41.4%) for wide-gap dogs. So log_owner_card proves the TUPLE and
+    # never grades the opinion, and this pins that: its verify() must not
+    # reference a factor gap at all, a started game is always refused, and
+    # an unmatched fixture is never guessed at.
+    ('owner card logger (pre-tip only, no opinion gate)',
+     [sys.executable, 'log_owner_card.py', '--self-test']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower
