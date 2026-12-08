@@ -80,30 +80,12 @@ OTHER_SPORTS = (('NBA', 'nba_game_context'), ('NHL', 'nhl_game_context'),
 #: factor_forward_series holds just 3 BASELINE rows -- no snapshot was taken
 #: on 12-06, so those 34 games could not be added. Recomputing these from the
 #: context rows now would measure columns rewritten after tip.
-FACTOR_EVIDENCE = [
-    ('keep', 'free-throw rate edge', '92-62', '59.7%', '+1.83', '2/2', '3/3',
-     'The best thing we have. Points at the favourite exactly 50% of the '
-     'time &mdash; so it is not riding a base rate &mdash; and clears '
-     'break-even both ways: 56.9% on favourites, <b>62.1% on dogs</b>.'),
-    ('keep', 'offensive rebounding edge', '86-68', '55.8%', '+0.86', '2/2',
-     '3/3',
-     'Survives, weaker. 71% of its calls are on favourites and that half is '
-     'break-even (52.7%); the value is in its dog calls (65.8%).'),
-    ('dead', 'turnover edge', '79-75', '51.3%', '&minus;0.27', '2/2', '2/3',
-     '<b>Collapsed.</b> It was 31-10 (75.6%, z=+2.97) after two nights and I '
-     'called it the one survivor. 113 more games took it to a coin flip.'),
-    ('dead', 'our own rating vs the market', '68-63', '51.9%', '&minus;0.11',
-     '1/2', '1/2', 'Nothing, as the 8,866-game test said.'),
-    ('dead', 'venue scoring vs the close', '70-71', '49.6%', '&minus;0.65',
-     '1/3', '1/3', 'Was 19-4 on 12-03 and I ranked it first. Then 4-13. A '
-     'pure base-rate rider.'),
-    ('dead', 'height edge', '67-86', '43.8%', '&minus;2.12', '0/2', '0/3',
-     'Negative, consistently.'),
-    ('dead', 'our SOS gap', '47-83', '36.2%', '&minus;3.70', '0/2', '0/2',
-     'Clears a corrected bar and is negative. <b>But do not fade it</b> '
-     '&mdash; over 8,866 walk-forward games it sits at 49.03%, so fading it '
-     'is worth 50.97%, nothing.'),
-]
+# 2026-12-08: FACTOR_EVIDENCE (a frozen table of hit rates typed in a
+# 12-05 session) was DELETED, not just unwired. It was the source of
+# '92-62 / 59.7% / 62.1% on dogs', none of which was reproducible from
+# the database, and leaving the literal in the file is how it gets
+# rendered again by the next person who needs an evidence table.
+# The live replacement is live_factor_evidence().
 
 # Thresholds a gap must clear before the page calls a winner on that row.
 T_EFG, T_FTR, T_TOV, T_ORB = 2.0, 3.0, 1.5, 3.0
@@ -205,6 +187,90 @@ class Form:
     def all_ag(self):
         return self.h_ag + self.a_ag
 
+
+
+def live_factor_evidence():
+    """Read the factor record from the DB, with its provenance. Never frozen.
+
+    == 2026-12-08 - THE EVIDENCE BOX WAS HARDCODED TEXT ==================
+    Andy sized bets off "free-throw rate 92-62, 59.7%, 62.1% on dogs" and
+    "rebounding ... 65.8% on dog calls". Those strings were literals in this
+    file, written from a 12-05 session, and they could not be reproduced
+    from the database at all. What `factor_forward_series` actually held was
+    FT-rate 11-3 and off-reb 7-7 -- n=14, from one night, not 154.
+
+    Worse, every night behind the frozen figures was CONTAMINATED.
+    factor_forward_slates records how many of a slate's rows carry a feature
+    stamp written after tip:
+
+        12-05   113 games   106 late-stamped   no snapshot at all
+        12-06    34 games    34 late-stamped   no snapshot at all
+        12-07    14 games    14 late-stamped   snapshot 23:40
+        12-08    43 games     0 late-stamped   snapshot 06:18  <- clean
+
+    So the published percentages were measured on columns rewritten after
+    the games they predicted. A frozen number cannot be re-checked when its
+    basis changes, which is the whole reason it must not be frozen
+    ([[feedback_a_stored_projection_records_a_past_model]],
+     [[feedback_check_computed_at_before_backtesting_a_column]]).
+
+    Returns (rows, prov) where prov carries the clean/contaminated counts so
+    the page can refuse to present a hit rate it has no clean basis for.
+    """
+    import math
+    # `id` must be selected: page() keysets on it.
+    ser = page('factor_forward_series',
+               [('select', 'id,factor,market,pointed,right_n,wrong_n,'
+                           'game_date,sport'), ('sport', 'eq.NCAAB')])
+    sl = page('factor_forward_slates',
+              [('select', 'id,game_date,sport,games_on_slate,late_stamped,'
+                          'snapshot_at'), ('sport', 'eq.NCAAB')])
+    clean_dates, dirty_dates = set(), set()
+    clean_games = dirty_games = 0
+    for x in sl:
+        d = str(x.get('game_date'))
+        late = int(x.get('late_stamped') or 0)
+        tot = int(x.get('games_on_slate') or 0)
+        if x.get('snapshot_at') and late == 0:
+            clean_dates.add(d)
+            clean_games += tot
+        else:
+            dirty_dates.add(d)
+            dirty_games += late or tot
+    agg = {}
+    for x in ser:
+        d = str(x.get('game_date'))
+        if d not in clean_dates and d not in dirty_dates:
+            continue
+        k = (str(x.get('factor')), str(x.get('market')))
+        a = agg.setdefault(k, {'w': 0, 'l': 0, 'cw': 0, 'cl': 0,
+                               'nights': set()})
+        w, l = int(x.get('right_n') or 0), int(x.get('wrong_n') or 0)
+        a['w'] += w
+        a['l'] += l
+        a['nights'].add(d)
+        if d in clean_dates:
+            a['cw'] += w
+            a['cl'] += l
+    rows = []
+    for (name, mkt), a in agg.items():
+        n = a['w'] + a['l']
+        cn = a['cw'] + a['cl']
+        if n == 0:
+            continue
+        pr = a['w'] / n
+        zz = (pr - 0.5) / math.sqrt(0.25 / n)
+        two = 2.0 * math.sqrt(pr * (1 - pr) / n) * 100.0
+        rows.append({'factor': name, 'market': mkt,
+                     'w': a['w'], 'l': a['l'], 'n': n, 'hit': 100.0 * pr,
+                     'z': zz, 'two': two, 'clean_n': cn,
+                     'nights': len(a['nights'])})
+    rows.sort(key=lambda r: (-r['n'], r['factor']))
+    prov = {'clean_dates': sorted(clean_dates),
+            'dirty_dates': sorted(dirty_dates),
+            'clean_games': clean_games, 'dirty_games': dirty_games,
+            'any_clean': bool(clean_dates)}
+    return rows, prov
 
 def di_teams(results: list, season: str) -> set:
     """Teams that appear in at least one game with a POSTED LINE.
@@ -587,17 +653,74 @@ def render(date, ctx, forms, board, others, now, rec, full_pt,
       'The three nights had very different slates &mdash; the over rate went '
       '<b>74%, then 28%, then 41%</b> &mdash; which is exactly what exposes '
       'a factor that is only reading the night.</p>\n')
-    A('<div class="scroll">\n<table class="lx">\n'
-      '  <thead><tr><th>factor</th><th class="n">pooled</th>'
-      '<th class="n">hit</th><th class="n">z</th><th class="n">dirs</th>'
-      '<th class="n">nights</th><th>verdict</th></tr></thead>\n  <tbody>\n')
-    for cls, name, pooled, hit, z, dirs, nights, verdict in FACTOR_EVIDENCE:
-        nm = f'<b>{name}</b>' if cls == 'keep' else name
-        A(f'    <tr class="{cls}"><td>{nm}</td><td class="n">{pooled}</td>'
-          f'<td class="n">{hit}</td><td class="n">{z}</td>'
-          f'<td class="n">{dirs}</td><td class="n">{nights}</td>'
-          f'<td>{verdict}</td></tr>\n')
-    A('  </tbody>\n</table>\n</div>\n')
+    # ══ 2026-12-08 · THIS TABLE WAS HARDCODED TEXT ════════════════════
+    # It rendered FACTOR_EVIDENCE, a list of literal strings written in a
+    # 12-05 session. Andy sized bets off "free-throw rate 92-62, 59.7%,
+    # 62.1% on dogs". That was not reproducible from the database: the
+    # series held FT-rate 11-3 and off-reb 7-7, n=14 from ONE night. It is
+    # a live read now, and it carries its own provenance.
+    _ev, _prov = live_factor_evidence()
+    if not _prov['any_clean']:
+        A('<p class="warn"><b>No clean forward evidence exists yet.</b> A '
+          'factor can only be graded against a snapshot taken BEFORE tip, '
+          'and every graded night so far carries feature columns written '
+          'AFTER the games it predicted: '
+          + esc(', '.join(_prov['dirty_dates']))
+          + f' ({_prov["dirty_games"]} contaminated game-rows). '
+          '<b>Do not size a bet on the rates below.</b> They are shown so '
+          'the sample can be watched as it builds, not because they are '
+          'usable.</p>\n')
+    else:
+        # A captured snapshot is not graded evidence: tonight's slate is
+        # clean AND unplayed. Leading with the slate size would read as 43
+        # games of proof, so the GRADED clean count leads instead.
+        _cg = max([r['clean_n'] for r in _ev] or [0])
+        if _cg < 30:
+            A('<p class="warn"><b>Clean graded games so far: '
+              f'{_cg}.</b> A rate needs about 30 before it means anything, '
+              'so <b>nothing in the table below is usable yet.</b> Snapshot '
+              'captured pre-tip for '
+              + esc(', '.join(_prov['clean_dates']))
+              + f' ({_prov["clean_games"]} games, graded once they finish). '
+              'Nights whose feature columns were written after tip, kept '
+              'out of the clean column: '
+              + esc(', '.join(_prov['dirty_dates']) or 'none') + '.</p>\n')
+        else:
+            A(f'<p><b>Clean graded games: {_cg}</b>, from pre-tip snapshots '
+              'on ' + esc(', '.join(_prov['clean_dates']))
+              + '. Contaminated and excluded: '
+              + esc(', '.join(_prov['dirty_dates']) or 'none') + '.</p>\n')
+    if not _ev:
+        A('<p class="warn">factor_forward_series holds no NCAAB factor rows, '
+          'so there is nothing to report. That is a data gap, not a verdict '
+          'on any factor.</p>\n')
+    else:
+        A('<div class="scroll">\n<table class="lx">\n'
+          '  <thead><tr><th>factor</th><th class="n">market</th>'
+          '<th class="n">W-L</th><th class="n">hit</th>'
+          '<th class="n">z</th><th class="n">&plusmn;2SE</th>'
+          '<th class="n">n</th><th class="n">clean n</th>'
+          '<th class="n">nights</th></tr></thead>\n  <tbody>\n')
+        for _r in _ev:
+            # A verdict is a MEASUREMENT, not a row count: nothing is called
+            # surviving unless its LOWER bound clears break-even on a real
+            # clean sample ([[feedback_a_count_is_not_a_measurement]]).
+            _cls = ('keep' if (_r['hit'] - _r['two'] > 52.38
+                               and _r['clean_n'] >= 30)
+                    else ('dead' if _r['hit'] + _r['two'] < 52.38 else ''))
+            A(f'    <tr class="{_cls}"><td>{esc(_r["factor"])}</td>'
+              f'<td class="n">{esc(_r["market"])}</td>'
+              f'<td class="n">{_r["w"]}-{_r["l"]}</td>'
+              f'<td class="n">{_r["hit"]:.1f}%</td>'
+              f'<td class="n">{_r["z"]:+.2f}</td>'
+              f'<td class="n">&plusmn;{_r["two"]:.1f}</td>'
+              f'<td class="n">{_r["n"]}</td>'
+              f'<td class="n">{_r["clean_n"]}</td>'
+              f'<td class="n">{_r["nights"]}</td></tr>\n')
+        A('  </tbody>\n</table>\n</div>\n'
+          '<p class="warn">A factor is highlighted as surviving only when '
+          'its <b>lower</b> 2SE bound clears the 52.38% break-even on at '
+          'least 30 <b>clean</b> games. On this sample nothing can.</p>\n')
     A('<p class="note"><b>This table has not moved since 12-05, and that is '
       'the news.</b> The 34 games of 12-06 could <b>not</b> be added to it. '
       'These sixteen factors are only gradeable against a snapshot taken '
@@ -609,13 +732,16 @@ def render(date, ctx, forms, board, others, now, rec, full_pt,
       f'<b>Tonight&rsquo;s {len(ctx)} games were snapshotted pre-tip at '
       f'{now.strftime("%H:%M")} UTC, 0 of {len(ctx)} contaminated</b>, so '
       'they will grade clean tomorrow.</p>\n')
+    # 2026-12-08: the multiple-testing point is the honest part of this
+    # paragraph and it stays. The "45-24 (65.2%, z=+2.13, n=69)" cell it
+    # ended on did not exist in the database and is removed.
     A('<p class="note"><b>And the honest size of the claim.</b> Thirty-one '
       'factors were tested. At 31 tests you expect roughly 1.5 to clear '
-      '|z|&gt;2 by chance. Free-throw rate at <b>z=+1.83 does not clear '
-      '2</b>, and it has no 8,866-game baseline to check against, because '
-      'its column is one of the leak-prone ones. Two factors agreeing ran '
-      '45-24 (65.2%, z=+2.13, n=69), the strongest defensible cell. Treat it '
-      'as a lean worth tracking, not a lock.</p>\n')
+      '|z|&gt;2 by chance, so a single factor at |z| near 2 is what noise '
+      'looks like on a board this wide. These columns also have no '
+      'long-run baseline to check against, because they are rewritten '
+      'after tip on any night without a pre-tip snapshot. <b>Every rate in '
+      'the table above is a sample to watch, not a result to bet.</b></p>\n')
 
     A(f'<h2>NCAAB &mdash; all {len(ctx)} games</h2>\n')
     for c in ctx:
@@ -685,17 +811,22 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
         if is_dog:
             lead = (f'<b>Both surviving factors point at {esc(who)}, and it '
                     f'is the underdog.</b>')
-            tail = ('Free-throw rate and offensive rebounding are the only '
-                    'two factors that stayed above break-even in BOTH '
-                    'directions on all three graded nights. Together 45-24 '
-                    '(65.2%, z=+2.13, n=69), and each did better on its dog '
-                    'calls &mdash; 62.1% and 65.8%.')
+            # 2026-12-08: this quoted "45-24 (65.2%, z=+2.13, n=69)" and
+            # "62.1% and 65.8%". None of it was reproducible from the DB,
+            # and every night it rested on was contaminated. What the data
+            # supports is a DIRECTION and no rate at all.
+            tail = ('These are the two factors this page tracks because '
+                    'they are the least priced into the closing line '
+                    '&mdash; not because they have a proven hit rate. '
+                    '<b>They do not have one yet.</b> The evidence table '
+                    'below carries the live record and how much of it is '
+                    'graded against a pre-tip snapshot.')
         else:
             lead = (f'Both surviving factors point at <b>{esc(who)}</b>, the '
                     f'favourite.')
-            tail = ('Together 45-24 (65.2%) over three nights, but their '
-                    'favourite-side calls are the weaker half &mdash; 56.9% '
-                    'and 52.7%.')
+            tail = ('Both point at the favourite. There is no clean forward '
+                    'record separating the favourite and dog halves yet, so '
+                    'read this as agreement and not as a rate.')
         thin = [n for n, g, t in (('free-throw rate', ft_gap, T_FTR),
                                   ('rebounding', or_gap, T_ORB))
                 if g is not None and g < t]
@@ -714,10 +845,11 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
         who = ht if ft_pick == 'H' else at
         role = 'underdog' if who == dog_name else 'favourite'
         A(f'    <div class="sig cool">Free-throw rate alone points at '
-          f'<b>{esc(who)}</b> ({role}). <span class="gm">59.7% over three '
-          f'nights (z=+1.83); offensive rebounding disagrees, so this is the '
-          f'weaker version of the signal. Free-throw gap {num(ft_gap)}, '
-          f'rebounding gap {num(or_gap)} the other way.</span></div>\n')
+          f'<b>{esc(who)}</b> ({role}). <span class="gm">Offensive '
+          f'rebounding disagrees, so this is the weaker version of the '
+          f'signal, and neither factor has a clean forward record yet. '
+          f'Free-throw gap {num(ft_gap)}, rebounding gap {num(or_gap)} the '
+          f'other way.</span></div>\n')
     else:
         A('    <div class="sig cool">Neither surviving factor separates '
           'these two. <span class="gm">No lean from the only part of this '
