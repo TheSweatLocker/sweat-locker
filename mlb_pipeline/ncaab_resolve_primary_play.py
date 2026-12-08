@@ -95,7 +95,8 @@ if _env.exists():
 FORCE_OVER_PUBLISHED = os.environ.get('FORCE_OVER_PUBLISHED') == '1'
 
 from ncaab_game_context import (NCAAB_ML_TIER_CAP,  # noqa: E402
-                                NCAAB_TOTAL_TIER_CAP)  # noqa: E402
+                                NCAAB_TOTAL_TIER_CAP,  # noqa: E402
+                                ncaab_spread_candidate)  # noqa: E402
 
 #: Worst ML price NCAAB will SELECT. Module-level so the gate can be
 #: A/B-replayed (set it to -1e9 to measure the board without it) rather than
@@ -829,6 +830,82 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
         },
     }
 
+    # ══ 2026-12-08 · THE SPREAD READ IS NOT DISCARDED, AND THE ════════
+    #                 ALTERNATIVES ARE WRITTEN DOWN
+    #
+    # Andy: "the overwirthing has to stop".
+    #
+    # Two defects met here. This resolver has only ml and total branches,
+    # and it REPLACES the primary_play the context builder wrote -- so on
+    # 2026-12-08 the builder emitted a spread read on 17 of 43 games and
+    # every one was overwritten by a moneyline, `spread: Penn St. +8.5`
+    # becoming `ml: Nebraska ML` at a price past our own -300 cap.
+    #
+    # WHY A SPREAD MAY DISPLACE AN ML, measured on graded NCAAB receipts
+    # priced at the odds we stored (ROI +- 2SE):
+    #
+    #     ml                  -14.10% +- 7.74   n$=448   CLEARS NEGATIVE
+    #     spread (rl+spread)   -8.26% +-12.47   n$=235   inside 2SE
+    #     total                -4.94% +-12.70   n$=227   inside 2SE
+    #
+    # ml is the ONLY NCAAB market whose upper bound is still below zero.
+    # Preferring the spread read over a moneyline is that ordering, not a
+    # preference. It is NOT licence to prefer the spread over a TOTAL:
+    # those two overlap heavily and there is no measured basis to rank
+    # them, so a total is left exactly as the lenses chose it.
+    #
+    # A holdout (primary_play None on <2 lens agreement) also stays a
+    # holdout. The spread read does not resurrect a game the lenses
+    # declined -- that would widen the board on no evidence.
+    _spread_alt, _spread_refusal = ncaab_spread_candidate(ctx, spread_edge)
+    _displaced = None
+    if (_spread_alt and isinstance(primary_play, dict)
+            and str(primary_play.get('type') or '').lower() == 'ml'):
+        _displaced = primary_play
+        primary_play = dict(_spread_alt)
+        primary_play['_displaced_ml'] = {
+            'label': _displaced.get('label'),
+            'tier': _displaced.get('tier'),
+            'why': 'NCAAB ml is -14.10% +-7.74 on n$=448 (clears negative) '
+                   'against spread -8.26% +-12.47 on n$=235 (inside 2SE)',
+        }
+        print(f"    spread read kept over the moneyline: "
+              f"{primary_play.get('label')} replaces "
+              f"{_displaced.get('label')}")
+
+    # THE COUNTERFACTUAL. _ensemble_all_markets was present on 0 of 323
+    # NCAAB rows while NBA carried it on 329/343, NHL 358/393, NCAAF
+    # 200/400 and NFL 123/289 -- because this resolver builds primary_play
+    # from scratch and never wrote the field. Every cap in this sport says
+    # it lifts "once a shadow record earns it", and the record of the
+    # markets we did NOT pick was simply never kept, on the one sport that
+    # runs 43 games a night. That is what makes the caps unliftable, so
+    # the alternatives are recorded here whether or not they win.
+    if isinstance(primary_play, dict):
+        _alts = {}
+        if _spread_alt:
+            _alts['spread'] = {k: _spread_alt.get(k) for k in
+                               ('type', 'tier', 'side', 'line', 'label')}
+        elif _spread_refusal:
+            _alts['spread'] = {'refused': _spread_refusal}
+        if _displaced:
+            _alts['ml'] = {k: _displaced.get(k) for k in
+                           ('type', 'tier', 'side', 'line', 'label')}
+        elif ml_blocked:
+            _alts['ml'] = {'refused': 'blocked by the juice/dog gate'}
+        if close_total is not None and total_edge is not None:
+            _alts['total'] = {
+                'type': 'total', 'tier': NCAAB_TOTAL_TIER_CAP,
+                'side': 'OVER' if total_edge > 0 else 'UNDER',
+                'line': close_total,
+                'label': f"{'Over' if total_edge > 0 else 'Under'} "
+                         f"{close_total}",
+                'edge': total_edge,
+                'lens_agreement': total_majority,
+            }
+        if _alts:
+            primary_play['_ensemble_all_markets'] = _alts
+
     return {
         'sweat_score': int(score),
         'sweat_tier': tier,
@@ -1275,6 +1352,54 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
                               f'the {ML_JUICE_MAX:g} juice cap — keeping '
                               f'the bespoke pick')
                         _top = None
+                    elif _ep is None:
+                        # ══ 2026-12-08 · AND THE UNQUOTED CASE TOO ══
+                        # Both branches above need `_ep is not None`, so a
+                        # favourite with NO posted moneyline fell through
+                        # every one of them and published. The bespoke cap
+                        # has guarded this since 11-18; this merge never
+                        # did -- the third time in this file that "a gate
+                        # written for one writer is not enforced" has had
+                        # to be fixed at a second site
+                        # ([[feedback_fix_every_writer_to_the_table]]).
+                        #
+                        # It is not a hypothetical: on the 12-08 board
+                        # Connecticut (-43.5) and Texas (-38.5) both
+                        # published an ML carrying NO price at any book,
+                        # each one directly after this resolver had
+                        # already printed `ml suppressed: HOME favourite
+                        # laying 43.5 has NO posted moneyline`. The gate
+                        # logged and did not act.
+                        #
+                        # Measured on n=2,780 NCAAB games holding both a
+                        # spread and a favourite ML: 100.0% of favourites
+                        # past 7.5 points are priced beyond -300 and 0.0%
+                        # under 6 are, so past UNKNOWN_PRICE_FAV_SPREAD an
+                        # absent price means unwritable, not unfetched.
+                        _spr = g.get('close_spread')
+                        if _spr is None:
+                            _spr = g.get('open_spread')
+                        try:
+                            _spr = float(_spr) if _spr is not None else None
+                        except (TypeError, ValueError):
+                            _spr = None
+                        if _spr is not None and _eside in ('HOME', 'AWAY'):
+                            # close_spread is a HOME HANDICAP: negative
+                            # means the home team is the favourite.
+                            _hf = _spr < 0
+                            _fav = ((_eside == 'HOME' and _hf)
+                                    or (_eside == 'AWAY' and not _hf))
+                            if _fav and abs(_spr) > UNKNOWN_PRICE_FAV_SPREAD:
+                                print(f'    ensemble ML refused: '
+                                      f'{_top.display_label!r} is a '
+                                      f'favourite laying {abs(_spr):g} with '
+                                      f'NO posted moneyline — past '
+                                      f'{UNKNOWN_PRICE_FAV_SPREAD:g} that is '
+                                      f'unwritable, not unfetched '
+                                      f'(100% of such favourites price '
+                                      f'beyond {ML_JUICE_MAX:g}, n=2,780) '
+                                      f'— keeping the bespoke pick')
+                                _top = None
                 if _top is not None and _top.pick is not None:
                     _prev = result.get('primary_play') or {}
                     # ══ 2026-11-06 · PROSE CANNOT CROSS total <-> side ══
