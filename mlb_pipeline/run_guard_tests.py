@@ -323,6 +323,17 @@ SUITES = [
      [sys.executable, 'pattern_tier_standard.py']),
     ('POTD pattern weight is measured, not a tier word',
      [sys.executable, 'test_pattern_tier_is_measured.py']),
+    # 2026-12-07. Andy: break the games into factors for every sport like
+    # college basketball, starting with NBA and NHL. The screen's value is
+    # entirely in its discipline, so that is what this pins: a factor with
+    # no column DOES NOT VOTE (absent, never counted as 0), an exactly
+    # equal gap does not vote, lower-is-better rows invert, a row with no
+    # stamp is DROPPED rather than assumed pre-game, and the pre-declared
+    # baselines are always present -- those baselines are what exposed NHL
+    # 'dog side 61.6% z=+3.71' as the structure of a +1.5 puckline and the
+    # 60.6% xGA/60 hit rate as the favourite base rate.
+    ('cross-sport factor screen (votes, stamps, baselines)',
+     [sys.executable, 'audit_factor_candidates.py', '--self-test']),
     # 2026-12-05. The factor forward series is the only clean evidence the
     # leak-prone context columns will ever have, so its direction logic has
     # to be right: a lower turnover rate points at the team with it, a lower
