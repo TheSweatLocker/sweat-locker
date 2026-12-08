@@ -165,6 +165,21 @@ ALIAS = {
     'h2h_games': ('h2h_games', 'h2h_last5_games_played'),
     'h2h_margin': ('h2h_margin', 'h2h_last5_avg_margin'),
     'h2h_total': ('h2h_total', 'h2h_last5_avg_total'),
+    # ══ 2026-12-08 · MONEY FLOW WAS NEVER MEASURED ════════════════════
+    # Andy: "why isnt money flwo on the factor doc?"
+    #
+    # side_factors and total_factors both read `g.get('flow')`. No context
+    # table has a `flow` column -- NCAAB stores it as `oddscrowd_snapshot`
+    # -- so the read was None on every game and the two money-flow factors
+    # have NEVER produced a single row in factor_forward_series. The only
+    # places the key appeared were the reader and two self-tests that build
+    # the dict by hand, which is exactly why the tests passed while
+    # production measured nothing ([[feedback_a_zero_fill_column_can_have_a
+    # _populated_twin]], [[feedback_the_guard_was_never_asked]]).
+    #
+    # Measured on tonight's slate: oddscrowd_snapshot is filled on 35 of 43
+    # games, carrying money%, bets%, divergence and a pick per market.
+    'flow': ('flow', 'oddscrowd_snapshot'),
 }
 
 
@@ -286,7 +301,7 @@ def side_factors(g):
     if mv:
         # close - open on a HOME HANDICAP: more negative = home shortened
         put('line move (toward)', -mv)
-    fl = g.get('flow') or {}
+    fl = pick(g, 'flow') or {}
     for mk, lbl in (('rl', 'money flow / spread'), ('ml', 'money flow / ML')):
         s = fl.get(mk)
         if isinstance(s, dict) and s.get('money') is not None:
@@ -330,7 +345,7 @@ def total_factors(g):
     h2 = f(pick(g, 'h2h_total'))
     if None not in (h2, ct) and f(pick(g, 'h2h_games')):
         put('h2h total vs close', h2 - ct)
-    fl = g.get('flow') or {}
+    fl = pick(g, 'flow') or {}
     s = fl.get('total')
     if isinstance(s, dict) and s.get('money') is not None:
         pk = str(s.get('pick') or '').upper()

@@ -50,6 +50,7 @@ import argparse
 import collections
 import datetime as dt
 import html
+import json
 import math
 import os
 import sys
@@ -144,6 +145,21 @@ def et_clock(iso) -> str:
     t = t - dt.timedelta(hours=5)
     h = t.hour % 12 or 12
     return f'{h}:{t.minute:02d}{"am" if t.hour < 12 else "pm"}'
+
+
+def ts(v):
+    """Parse a stored timestamp, or None. Naive values are treated as UTC.
+
+    Both `game_time_et` and a splits `pulled_at` are stored as UTC, so the
+    two are comparable RAW and must never be offset before comparing -- a
+    5-hour shift moves a pre-tip cutoff past half the captures
+    ([[feedback_game_time_et_stores_utc]]).
+    """
+    try:
+        t = dt.datetime.fromisoformat(str(v).replace('Z', '+00:00'))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return t.replace(tzinfo=dt.timezone.utc) if t.tzinfo is None else t
 
 
 def spread_cover(hs, aws, close_spread):
@@ -1109,6 +1125,77 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
           f'is {rw}-{rl} ({r_hit:.1f}%) on real prices at n={r_n}, '
           f'{r_roi:+.2f}% ROI &mdash; under the 52.4% you need, so it is not '
           f'a recommendation.</span></p>\n')
+
+    # ══ 2026-12-08 · MONEY FLOW. Andy: "why isnt money flwo on the doc?" ══
+    # It was never rendered here at all, though the data has been stored all
+    # along in ncaab_game_context.oddscrowd_snapshot (35 of 43 games
+    # tonight), and the factor series had never measured it either because
+    # its reader looked for a `flow` column that does not exist.
+    #
+    # Shown as INFORMATION, not as an edge, and deliberately without a hit
+    # rate. The one time money flow was reported as +7.55% on NCAAB sides,
+    # that number came from captures taken AFTER tip; pooled over 2,296
+    # games it is a coin flip ([[feedback_the_collapse_is_not_the_table]]).
+    # So the capture time is printed next to it, because roughly half of all
+    # stored NCAAB splits captures land after the game has started and a
+    # post-tip split is a result, not a signal
+    # ([[feedback_game_time_et_stores_utc]]).
+    _oc = c.get('oddscrowd_snapshot')
+    if isinstance(_oc, str):
+        try:
+            _oc = json.loads(_oc)
+        except (ValueError, TypeError):
+            _oc = None
+    if isinstance(_oc, dict):
+        _mkt_names = (('rl', 'spread'), ('total', 'total'), ('ml', 'ML'))
+        _bits = []
+        for _k, _lbl in _mkt_names:
+            _s = _oc.get(_k)
+            if not isinstance(_s, dict):
+                continue
+            _mn, _bt = f(_s.get('money')), f(_s.get('bets'))
+            _pk = str(_s.get('pick') or '').upper()
+            if _mn is None and _bt is None:
+                continue
+            _who = _pk
+            if _pk == 'HOME':
+                _who = ht
+            elif _pk == 'AWAY':
+                _who = at
+            elif _pk in ('OVER', 'UNDER'):
+                _who = _pk.title()
+            _p = [f'<b>{esc(_lbl)}</b>']
+            if _who:
+                _p.append(f'money on {esc(_who)}')
+            if _mn is not None:
+                _p.append(f'{_mn:.0f}% of handle')
+            if _bt is not None:
+                _p.append(f'{_bt:.0f}% of tickets')
+            _dv = f(_s.get('div'))
+            if _dv is not None:
+                # handle minus tickets: positive = money is heavier than the
+                # ticket count, which is the only part anyone calls "sharp".
+                _p.append(f'divergence {_dv:+.0f}')
+            _bits.append(' &middot; '.join(_p))
+        if _bits:
+            _pa = ts(_oc.get('pulled_at'))
+            _tip = ts(c.get('game_time_et'))
+            # game_time_et STORES UTC -- compare raw, never after an offset.
+            _late = (_pa and _tip and _pa >= _tip)
+            _when = ''
+            if _pa:
+                _when = (f' <span class="gm">Captured '
+                         f'{_pa.strftime("%H:%M")} UTC')
+                if _late:
+                    _when += (' &mdash; <b>AFTER tip, so this is a result '
+                              'and not a signal</b>')
+                _when += '.</span>'
+            A('        <p class="flow">Money flow: '
+              + '. '.join(_bits) + '.' + _when
+              + ' <span class="gm">Shown because it is the least '
+                'line-correlated thing on this page, not because it has a '
+                'measured edge &mdash; it has never been graded here. The '
+                'factor series starts recording it tonight.</span></p>\n')
     A('      </div>\n    </div>\n  </article>\n')
     return ''.join(L)
 
@@ -1303,6 +1390,7 @@ CSS_HEAD = """<!doctype html>
   table.lx tr.keep td:first-child { color:var(--good); }
   table.lx tr.dead td:first-child { color:var(--faint); }
   .scroll { overflow-x:auto; }
+  .flow { margin:.45rem 0 0; font-size:.86rem; line-height:1.5; }
   .ok-pill, .warn-pill { font-family:var(--mono); font-size:.66rem;
     padding:1px 5px; border-radius:2px; white-space:nowrap;
     display:inline-block; margin-top:3px; }

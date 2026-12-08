@@ -299,10 +299,41 @@ for g in shown:
              f'close_away_ml={c.get("close_away_ml")} '
              f'close_home_ml={c.get("close_home_ml")}')
     else:
-        chk(f'{c["away_team"]} {float(c["close_away_ml"]):+.0f}' in g['ml']
-            and f'{c["home_team"]} {float(c["close_home_ml"]):+.0f}' in g['ml'],
-            f'{tag}: moneyline',
-            f'page {g["ml"]} | db {c["close_away_ml"]}/{c["close_home_ml"]}')
+        _ok = (f'{c["away_team"]} {float(c["close_away_ml"]):+.0f}' in g['ml']
+               and f'{c["home_team"]} '
+                   f'{float(c["close_home_ml"]):+.0f}' in g['ml'])
+        if _ok:
+            chk(True, f'{tag}: moneyline')
+        else:
+            # ══ 2026-12-08 · A MOVING MARKET IS NOT A WRONG PAGE ══════
+            # The page reads the slate over ~2 minutes; the odds poller
+            # writes every 30 min. Verifying a page built minutes ago
+            # against the CURRENT table reported 12 FAILs that were all
+            # real line movement (ETSU -260 -> -265, Belmont +260 -> +250).
+            # A verifier that cries wolf on a live market is one everybody
+            # learns to ignore, which costs more than the check is worth
+            # ([[feedback_measure_a_detectors_tests_before_trusting_severity]]).
+            #
+            # So the price is re-read. If the DB disagrees with ITSELF
+            # between two reads seconds apart, the market is moving and
+            # that is reported as MOVED. If it is stable and still differs
+            # from the page, the page really is wrong and it FAILs.
+            _now = requests.get(
+                f'{SB}/rest/v1/ncaab_game_context', headers=H, timeout=60,
+                params={'select': 'close_away_ml,close_home_ml',
+                        'game_id': f'eq.{c["game_id"]}',
+                        'limit': '1'}).json()
+            _n = _now[0] if isinstance(_now, list) and _now else {}
+            if (_n.get('close_away_ml') != c.get('close_away_ml')
+                    or _n.get('close_home_ml') != c.get('close_home_ml')):
+                skip(f'{tag}: moneyline (MOVED mid-verify)',
+                     f'page {g["ml"]} | db at read '
+                     f'{c["close_away_ml"]}/{c["close_home_ml"]} | db now '
+                     f'{_n.get("close_away_ml")}/{_n.get("close_home_ml")}')
+            else:
+                chk(False, f'{tag}: moneyline',
+                    f'page {g["ml"]} | db stable at '
+                    f'{c["close_away_ml"]}/{c["close_home_ml"]}')
 
     # our own number: projected_spread is a HOME MARGIN, close_spread a HANDICAP
     proj = float(c['projected_spread'])
