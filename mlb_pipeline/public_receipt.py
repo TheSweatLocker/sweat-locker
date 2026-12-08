@@ -719,6 +719,34 @@ def screen_for_write(rows: list, label: str = '', quiet: bool = False):
     return fresh, stats
 
 
+#: Canonical market key for a RECEIPT. Only spellings that are
+#: unambiguously the SAME market are folded together.
+#:
+#: Deliberately NOT pick_price.norm_market, although that was the first
+#: thing tried here. Its table also maps 'dotd' -> 'spread', which is right
+#: for its own job (find a line to price against, where assuming the spread
+#: is harmless) and wrong for a record: Dog of the Day is a SURFACE, and a
+#: DotD can be a moneyline dog. Folding it into 'spread' would turn a
+#: display label into a market claim and misattribute 20 priced NCAAB
+#: receipts ([[feedback_a_label_is_not_a_market]],
+#: [[feedback_a_display_label_became_an_identity_key]]).
+#:
+#: 'potd' is excluded for the same reason. Anything unrecognised returns
+#: None and is left untouched.
+_RECEIPT_MARKET_CANON = {
+    'ml': 'ml', 'moneyline': 'ml', 'h2h': 'ml',
+    'rl': 'spread', 'runline': 'spread', 'run_line': 'spread',
+    'puckline': 'spread', 'puck_line': 'spread', 'pl': 'spread',
+    'spread': 'spread', 'spreads': 'spread', 'ats': 'spread',
+    'total': 'total', 'totals': 'total', 'over/under': 'total',
+    'ou': 'total', 'o/u': 'total',
+}
+
+
+def _norm_market_key(raw):
+    return _RECEIPT_MARKET_CANON.get(str(raw or '').strip().lower())
+
+
 def capture(rows: Iterable[dict], surface: str, dry_run: bool = False,
             quiet: bool = False, mode: str = 'live') -> dict:
     """Write live receipts. Returns {'written': n, 'failed': n, 'skipped': n}.
@@ -751,6 +779,38 @@ def capture(rows: Iterable[dict], surface: str, dry_run: bool = False,
         # guard (feedback_guard_belongs_at_the_chokepoint). Default stays
         # 'live'; only a backfiller may pass anything else, and it must.
         r['capture_mode'] = mode
+        # ══ 2026-12-08 · ONE BET, ONE MARKET WORD ═════════════════════════
+        # The ensemble calls the spread `rl`; the NCAAB builder and resolver
+        # call it `spread`. Same bet, two words, so the record of it was
+        # being kept as two underpowered halves instead of one measurable
+        # whole -- NCAAB graded at our stored odds read:
+        #
+        #     rl      98-101  n$=199   -6.17% +-13.54   inside 2SE
+        #     spread  15- 21  n$= 36  -19.77% +-32.10   inside 2SE
+        #     ---------------------------------------------------------
+        #     unified 113-122 n$=235   -8.26% +-12.47   inside 2SE
+        #
+        # Neither half can reach a verdict and the split is pure artefact of
+        # vocabulary. pick_price._MARKET already declares the canonical
+        # spelling (`rl`/`runline`/`puckline`/`spreads` all -> `spread`), so
+        # this is not a new convention -- it is the existing one, finally
+        # applied at the chokepoint every receipt passes through rather than
+        # at each of the writers, which is where it kept being missed.
+        # Surface words ('dotd', 'potd') are NOT folded in -- see the table
+        # ([[feedback_two_writers_two_words_for_a_flip]],
+        #  [[feedback_guard_belongs_at_the_chokepoint]]).
+        #
+        # Display labels are untouched: `pick_label` still reads "ATS" or
+        # "PL" per sport. Only the MARKET KEY, which exists to be grouped
+        # on, is normalised. An unrecognised value is left exactly as given
+        # -- silently rewriting a word we do not have a mapping for would
+        # invent a market.
+        try:
+            _canon = _norm_market_key(r.get('market'))
+            if _canon and _canon != str(r.get('market') or '').lower():
+                r['market'] = _canon
+        except Exception:
+            pass  # vocabulary is never worth losing a receipt over
         r = sanitize(recover_line(r))
         # B142: refuse a line-bearing market with no line. A receipt is the
         # published record, and an ungradeable row in it becomes a fabricated
