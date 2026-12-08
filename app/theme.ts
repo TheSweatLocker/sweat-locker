@@ -92,14 +92,32 @@ export const THEME = {
 // validators (post-collapse LEAN cap). Distinct color signals to the
 // user: "we have a directional read here but no strong edge — bet at
 // your own risk." Sits between LEAN and LIGHT visually.
-export type Tier = 'PRIME' | 'STRONG' | 'LEAN' | 'READ' | 'LIGHT' | 'PASS';
+// ══ 2026-12-08 · THE PIPELINE'S WORD FOR 'READ' IS 'COVERAGE' ══════════
+// Andy: "games tab badges, game detial eneds a look".
+//
+// This type listed READ but not COVERAGE, and COVERAGE is the tier the
+// engine puts on effectively every game: NCAAB 42 of 43, NBA 2 of 2, NHL
+// 10 of 10 on 12-08. So `TIER_COLOR[tier]` resolved to UNDEFINED on the
+// commonest badge in the app, and TierChip's own local palette fell through
+// to the same grey as PASS and SKIP -- painting the entire games tab as
+// "we are not playing any of this", which is a different claim from "here
+// is our read and it is not a stake".
+//
+// It is the same defect as `rl` vs `spread` and `flow` vs
+// `oddscrowd_snapshot`: two halves of one system using two words for one
+// thing, with nothing translating ([[feedback_two_writers_two_words_for_a_flip]]).
+// COVERAGE is mapped to READ's colour because they are the same idea --
+// analytical, shown for transparency, not staked.
+export type Tier = 'PRIME' | 'STRONG' | 'LEAN' | 'READ' | 'COVERAGE'
+                 | 'LIGHT' | 'PASS';
 export const TIER_COLOR: Record<Tier, string> = {
-  PRIME:  THEME.accent,      // gold — matches wordmark emphasis
-  STRONG: THEME.sharp,       // cyan
-  LEAN:   THEME.accentDeep,  // deep gold — drops off from PRIME, same family
-  READ:   BRAND.slateLine,   // slate blue-grey — analytical, non-actionable, distinct from STRONG's cyan
-  LIGHT:  THEME.textDim,     // muted grey
-  PASS:   THEME.textMuted,   // near-invisible grey
+  PRIME:    THEME.accent,      // gold — matches wordmark emphasis
+  STRONG:   THEME.sharp,       // cyan
+  LEAN:     THEME.accentDeep,  // deep gold — drops off from PRIME, same family
+  READ:     BRAND.slateLine,   // slate blue-grey — analytical, non-actionable, distinct from STRONG's cyan
+  COVERAGE: BRAND.slateLine,   // the pipeline's name for READ — same meaning, same colour
+  LIGHT:    THEME.textDim,     // muted grey
+  PASS:     THEME.textMuted,   // near-invisible grey
 };
 
 // Outcome → color map (matches resultColor() semantics)

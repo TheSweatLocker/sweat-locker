@@ -16,12 +16,20 @@ import {explain} from '../lib/glossary';
 
 // Palette matches the app-wide TIER_COLOR map. Kept local so this file
 // stays self-contained.
+// 2026-12-08: COVERAGE was absent from this map while being the tier on
+// effectively every game the engine produces (NCAAB 42/43, NBA 2/2, NHL
+// 10/10 on 12-08). It fell through to the '#7a92a8' default — the SAME grey
+// as PASS and SKIP — so the whole games tab read as "we are not playing
+// any of this", which is a different claim from "here is our read, and it
+// is not a stake". A tier this common needs its own colour.
 const TIER_COLORS: Record<string, string> = {
-  PRIME:  '#4ade80',
-  STRONG: '#5ea9e6',
-  LEAN:   '#f5b800',
-  PASS:   '#7a92a8',
-  SKIP:   '#7a92a8',
+  PRIME:    '#4ade80',
+  STRONG:   '#5ea9e6',
+  LEAN:     '#f5b800',
+  READ:     '#5C7285',  // BRAND.slateLine — analytical, non-actionable
+  COVERAGE: '#5C7285',  // the pipeline's name for READ, same meaning
+  PASS:     '#7a92a8',
+  SKIP:     '#7a92a8',
 };
 
 type Props = {

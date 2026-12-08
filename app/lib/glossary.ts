@@ -27,6 +27,11 @@ export const GLOSSARY: Record<string, {label?: string; help: string}> = {
   'LEAN': {help: "Real edge but thinner — worth a small play (1 unit) not a full stake. Skip if your book's line is worse than what we quote."},
   'PASS': {help: "We looked and don't see enough edge here. Publishing the pass is intentional — no bet is a bet."},
   'SKIP': {help: "Model and market conflict enough that no side is defensible. Move on."},
+  // 2026-12-08: COVERAGE was missing from this map entirely while being
+  // the tier on effectively every game the engine produces — NCAAB 42/43,
+  // NBA 2/2, NHL 10/10 on 12-08. Tapping the commonest badge in the app
+  // showed nothing at all.
+  'COVERAGE': {help: "A read, not a bet. We score every game so the reasoning and the numbers are there to look at, but this market's measured record doesn't clear break-even, so we don't stake it. Shown for transparency — the picks we actually back are tiered above this."},
 
   // ─── MODELS (cross-sport; some sport-specific inputs) ─────────────
   // 2026-09-17: reworded to be sport-neutral. Was leaking "MLB games"
