@@ -2913,6 +2913,28 @@ def _publish(today: str, items: list[dict], dry_run: bool, force: bool = False,
     except Exception as _e:
         print(f'  ⚠ publish_lock (sharp_card) failed silently: {_e}')
 
+    # ══ 2026-12-08 · AN OWNER-CURATED SHARP IS NOT REPLACED ═══════════
+    # Same lock as the Sweat Card, same single definition. 6 of Andy's 16
+    # declared plays live ONLY here (Tier 3 is Sharp-only), so a rebuild
+    # over this payload loses them with no other copy on a surface.
+    try:
+        from owner_curation_lock import preserve, SHARP_OWNED
+        _prev = requests.get(f'{SB}/rest/v1/jerry_cache', headers=H_READ,
+                             timeout=60,
+                             params={'select': 'data',
+                                     'cache_key': f'eq.sharp_card_{today}',
+                                     'limit': '1'}).json()
+        _pd = (_prev[0].get('data') if isinstance(_prev, list) and _prev
+               else None)
+        if isinstance(_pd, str):
+            _pd = json.loads(_pd)
+        payload, _lock_note = preserve(_pd, payload, SHARP_OWNED)
+        if _lock_note:
+            print(f'  🔒 {_lock_note}')
+            items = payload.get('items') or items
+    except Exception as _e:
+        print(f'  ⚠ owner curation lock could not be applied: {_e}')
+
     row = {
         'game_id': f'sharp_card_{today}',
         'cache_key': f'sharp_card_{today}',

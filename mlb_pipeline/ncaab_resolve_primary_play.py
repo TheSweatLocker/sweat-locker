@@ -144,7 +144,40 @@ ML_DOG_MIN = -100.0
 #: "no book will write it" rather than "not fetched yet". Mirrors
 #: defensive_gates._ml_odds_too_juiced and ncaab_game_context's constant of
 #: the same purpose; see the note at the ml_blocked computation below.
-UNKNOWN_PRICE_FAV_SPREAD = 20.0
+#:
+#: == 2026-12-08 - 20.0 WAS NOT MEASURED, AND IT PUBLISHED A CAPPED ML ====
+#: Andy: "the overwirthing has to stop". The proximate cause of tonight's
+#: POTD defect was this constant. Nebraska @ Penn St. closed at 8.5; the
+#: resolver ran at 03:47 UTC while close_away_ml was still NULL, 8.5 < 20.0
+#: let the unknown price through, and it published "Nebraska ML" -- a pick
+#: that reads -375 once the poller fills, i.e. past our own -300 cap. The
+#: builder had emitted `spread: Penn St. +8.5` and the resolver replaced it.
+#:
+#: Measured on every 2026-27 NCAAB game carrying a spread AND a favourite
+#: moneyline (n=2,780), the price is a near-deterministic function of the
+#: handicap, so the spread alone decides whether a book can write a -300:
+#:
+#:    |spread|    n    median fav ML    % past -300
+#:      0-2     460        -121             0.0%
+#:      2-3     205        -145             0.0%
+#:      3-4     234        -170             0.0%
+#:      4-5     185        -200             0.0%
+#:      5-6     182        -235             0.0%
+#:      6-7     157        -278             7.6%     <- the real boundary
+#:      7-8     150        -340            93.3%
+#:      8-9     115        -425           100.0%
+#:      9+      --        <=-500          100.0%
+#:
+#: Cumulatively: past 7.0 points 99.3% of favourites are beyond -300
+#: (n=1,357) and past 7.5 it is 100.0% (n=1,207). Under 6 points it is 0.0%,
+#: so the carve-out still correctly lets a genuine feed gap through on the
+#: games where a bettable price really does exist.
+#:
+#: 7.0 and 6.5 are the same cut in practice -- college lines are half-point,
+#: so no game falls between them. Set to 7.0 because that is the number the
+#: measurement names; 20.0 was never measured at all and let 1,207 games'
+#: worth of unwritable moneylines past a gate built to stop exactly them.
+UNKNOWN_PRICE_FAV_SPREAD = 7.0
 
 SB = os.environ['SUPABASE_URL']; KEY = os.environ['SUPABASE_KEY']
 H_READ = {'apikey': KEY, 'Authorization': f'Bearer {KEY}'}

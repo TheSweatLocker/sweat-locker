@@ -6975,6 +6975,31 @@ def build_card():
 
     # Upsert to jerry_cache
     cache_key = f"sweat_card_{today}"
+
+    # ══ 2026-12-08 · AN OWNER-CURATED CARD IS NOT REPLACED ═════════════
+    # Andy hand-declared 16 plays on 12-08 and nothing stopped the next
+    # cron from rebuilding over them. The lock preserves only the fields
+    # he set; every computed field below still refreshes.
+    try:
+        from owner_curation_lock import preserve, SWEAT_OWNED
+        _prev = requests.get(f"{SUPABASE_URL}/rest/v1/jerry_cache",
+                             headers=HEADERS, timeout=60,
+                             params={'select': 'data',
+                                     'cache_key': f'eq.{cache_key}',
+                                     'limit': '1'}).json()
+        _pd = (_prev[0].get('data') if isinstance(_prev, list) and _prev
+               else None)
+        if isinstance(_pd, str):
+            _pd = json.loads(_pd)
+        card, _lock_note = preserve(_pd, card, SWEAT_OWNED)
+        if _lock_note:
+            print(f"  🔒 {_lock_note}")
+    except Exception as _e:
+        # A lock that cannot be read must not take the card down with it,
+        # but it MUST say so -- a silent failure here is how the pick
+        # disappears without a trace.
+        print(f"  ⚠ owner curation lock could not be applied: {_e}")
+
     payload = {
         "cache_key": cache_key,
         "game_id": cache_key,

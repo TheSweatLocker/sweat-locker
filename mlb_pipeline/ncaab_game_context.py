@@ -816,10 +816,20 @@ NCAAB_ML_TIER_CAP = "COVERAGE"
 NCAAB_ML_JUICE_MAX = -300.0
 
 #: Spread magnitude past which a favourite's MISSING moneyline is read as
-#: "no book will write it" rather than "not fetched yet". 20 is
-#: defensive_gates._ml_odds_too_juiced's number; see the note above for the
-#: 7 rows that justify reusing it.
-_UNKNOWN_PRICE_FAV_SPREAD = 20.0
+#: "no book will write it" rather than "not fetched yet".
+#:
+#: 2026-12-08: was 20.0, justified by "7 rows" and by matching
+#: defensive_gates._ml_odds_too_juiced. Neither is a measurement of THIS
+#: threshold, and 20.0 let an unknown price through on every game inside 20
+#: points -- 1,207 of which carry a favourite the books price past -300.
+#: Re-measured on n=2,780 NCAAB games with both a spread and a favourite
+#: moneyline: 0.0% are past -300 under 6 points, 7.6% at 6-7, 93.3% at 7-8
+#: and 100.0% past 7.5. The full table is beside
+#: ncaab_resolve_primary_play.UNKNOWN_PRICE_FAV_SPREAD, which this must stay
+#: equal to -- the two writers disagreeing on it is how the resolver
+#: published a moneyline the builder had already refused
+#: ([[feedback_fix_every_writer_to_the_table]]).
+_UNKNOWN_PRICE_FAV_SPREAD = 7.0
 
 
 #: Key the suppression paths write onto the context so a DELIBERATE
@@ -948,6 +958,80 @@ def revalidate_total_play(ctx, pp=None, tol=TOTAL_LINE_TOLERANCE):
                   f' vs 52.38% breakeven, and this projection has no graded '
                   f'record. Reselected at the market total (was {stored_f:g}).')
     return out, ('flipped' if side.upper() != old_side else 'relined')
+
+
+
+def ncaab_spread_candidate(ctx, spread_edge=None):
+    """The NCAAB spread read, as ONE definition both writers call.
+
+    Returns (play | None, refusal | None). Pure: reads ctx, writes nothing,
+    never raises.
+
+    == 2026-12-08 - WHY THIS IS A FUNCTION AND NOT A SECOND COPY ==========
+    This rule used to live only inside compute_primary_play. The 4-lens
+    resolver runs AFTER that builder and REPLACES primary_play, and it has
+    no spread branch at all -- so on 2026-12-08 the builder emitted a spread
+    read on 17 of 43 games and the resolver overwrote every one of them with
+    a moneyline, including `spread: Penn St. +8.5` -> `ml: Nebraska ML` at a
+    price past our own -300 cap.
+
+    Copying the rule into the resolver would have made it two rules that
+    drift, which is the defect this codebase has already paid for more than
+    once ([[feedback_fix_every_writer_to_the_table]],
+    [[feedback_two_writers_two_words_for_a_flip]]). So the rule moves here
+    and both callers import it. Changing the spread policy now means
+    changing this function, and there is nowhere else it can disagree.
+
+    THE MEASUREMENT IS UNCHANGED (n=1,113 graded, breakeven 52.38%):
+        ALL spread picks      n=1113   49.3%   ROI  -5.84%
+        we back the FAVOURITE n= 422   44.8%   ROI -14.50%   ~3 SE -> REFUSED
+        we back the DOG       n= 691   52.1%   ROI  -0.54%   coin flip
+    Edge SIZE does not replicate out of sample, so it decides only THAT
+    there is a read, never how strongly to tier it. The dog side is capped
+    at COVERAGE: computed, stored, visible, graded, and not bettable until a
+    forward record earns it.
+    """
+    try:
+        close_spread = ctx.get('close_spread')
+        if close_spread is None:
+            close_spread = ctx.get('open_spread')
+        proj = ctx.get('projected_spread')
+        if close_spread is None or proj is None:
+            return None, None
+        if spread_edge is None:
+            spread_edge = round(float(proj) + float(close_spread), 2)
+        abs_edge = abs(spread_edge)
+        if abs_edge < 2.0:
+            return None, None
+        side = "HOME" if spread_edge > 0 else "AWAY"
+        team = (ctx.get('home_team') or 'Home') if side == "HOME"             else (ctx.get('away_team') or 'Away')
+        line = (float(close_spread) if side == "HOME"
+                else -float(close_spread))
+        if line < 0:
+            return None, (f"spread on the FAVOURITE ({team} {line:+g}) — "
+                          f"measured 44.8% on n=422, ~3 SE below the 52.38% "
+                          f"breakeven")
+        return {
+            "type": "spread",
+            "tier": NCAAB_SPREAD_TIER_CAP,
+            "side": side,
+            "line": line,
+            "label": f"{team} {line:+g}",
+            "sub": (f"Model projects {float(proj):+.1f} "
+                    f"vs market {-float(close_spread):+.1f} "
+                    f"({abs_edge:.1f} pts) — INFO ONLY: our NCAAB spread "
+                    f"read runs 52.1% on n=691 backing dogs, against a "
+                    f"52.38% breakeven, and has no graded record yet"),
+            "signal_floor": 70,
+            "_spread_cap": {
+                "from": "STRONG", "to": NCAAB_SPREAD_TIER_CAP,
+                "basis": "n=1113 all 49.3% / -5.84%; dog side 52.1% "
+                         "n=691; favourite side 44.8% n=422 and is "
+                         "refused outright; edge-size bands do not "
+                         "replicate out of sample"},
+        }, None
+    except (TypeError, ValueError):
+        return None, None
 
 
 def compute_primary_play(ctx, alias_map=None):
@@ -1084,40 +1168,16 @@ def compute_primary_play(ctx, alias_map=None):
     #
     # Placed FIRST because the spread is the primary read. An ml or total
     # fallback below is a weaker expression of the same view.
-    if (spread_edge is not None and close_spread is not None
-            and abs_edge >= 2.0):
-        _sp_side = "HOME" if spread_edge > 0 else "AWAY"
-        _sp_team = home_team if _sp_side == "HOME" else away_team
-        _sp_line = (float(close_spread) if _sp_side == "HOME"
-                    else -float(close_spread))
-        if _sp_line < 0:
-            # Backing the favourite: the measured losing cell. Refuse and
-            # say so, so the publish lock can tell this from a feed gap.
-            _withdraw(ctx, f"spread on the FAVOURITE ({_sp_team} "
-                           f"{_sp_line:+g}) — measured 44.8% on n=422, "
-                           f"~3 SE below the 52.38% breakeven")
-            print(f"    spread suppressed: backing the favourite "
-                  f"{_sp_team} {_sp_line:+g} — 44.8% on n=422")
-        else:
-            return {
-                "type": "spread",
-                "tier": NCAAB_SPREAD_TIER_CAP,
-                "side": _sp_side,
-                "line": _sp_line,
-                "label": f"{_sp_team} {_sp_line:+g}",
-                "sub": (f"Model projects {ctx.get('projected_spread'):+.1f} "
-                        f"vs market {-float(close_spread):+.1f} "
-                        f"({abs_edge:.1f} pts) — INFO ONLY: our NCAAB spread "
-                        f"read runs 52.1% on n=691 backing dogs, against a "
-                        f"52.38% breakeven, and has no graded record yet"),
-                "signal_floor": 70,
-                "_spread_cap": {
-                    "from": "STRONG", "to": NCAAB_SPREAD_TIER_CAP,
-                    "basis": "n=1113 all 49.3% / -5.84%; dog side 52.1% "
-                             "n=691; favourite side 44.8% n=422 and is "
-                             "refused outright; edge-size bands do not "
-                             "replicate out of sample"},
-            }
+    # The rule itself now lives in ncaab_spread_candidate() above, so the
+    # 4-lens resolver can apply the SAME one instead of having none.
+    _sp_play, _sp_refusal = ncaab_spread_candidate(ctx, spread_edge)
+    if _sp_refusal:
+        # Backing the favourite: the measured losing cell. Refuse and say
+        # so, so the publish lock can tell this from a feed gap.
+        _withdraw(ctx, _sp_refusal)
+        print(f"    spread suppressed: {_sp_refusal}")
+    elif _sp_play:
+        return _sp_play
 
     # 1. PRIME ML — confluence + meaningful spread edge above trap zone
     if conf >= 4 and abs_edge >= 2.0 and not ml_blocked:

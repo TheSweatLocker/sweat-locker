@@ -49,6 +49,18 @@ def chk(cond, what, detail=''):
     (OK if cond else BAD).append((what, detail))
 
 
+#: Checks the DB cannot answer tonight. A check whose INPUT is absent is not a
+#: pass -- counting it as one is how a verifier reports 678/678 on a page it
+#: never actually checked. 2026-12-08: close_away_ml is NULL on part of a
+#: 43-game NCAAB slate (books post the ML later than the spread on small
+#: conferences), and the unguarded float() crashed the whole run.
+SKIP = []
+
+
+def skip(what, why):
+    SKIP.append((what, why))
+
+
 def get(table, params, key='id'):
     out, last = [], (0 if key == 'id' else '')
     while True:
@@ -79,9 +91,13 @@ def fnum(s):
 # ───────────────────────── the page ─────────────────────────
 page = PAGE.read_text(encoding='utf-8')
 cards = re.findall(r'<article class="game">(.*?)</article>', page, re.S)
-chk(len(cards) == 14, 'page renders 14 NCAAB game cards', f'got {len(cards)}')
-chk(page.count('class="ogame') == 9, 'page renders 9 other-sport cards',
-    f'got {page.count("class=\"ogame")}')
+# Both of these were pinned literals (14 and 9) from the 12-07 slate.
+# The card count is cross-checked against the DB further down
+# ('one card per context row'); here we only assert the page is not empty.
+chk(len(cards) > 0, f'page renders NCAAB game cards ({len(cards)})',
+    f'got {len(cards)}')
+_oth = page.count('class="ogame')
+chk(_oth > 0, f'page renders other-sport cards ({_oth})', f'got {_oth}')
 
 
 def parse(card):
@@ -113,8 +129,13 @@ shown = [parse(c) for c in cards]
 
 # ───────────────────────── the DB ─────────────────────────
 ctx = get('ncaab_game_context', [('select', '*'), ('game_date', f'eq.{DATE}')])
-chk(len(ctx) == 14, 'DB has 14 NCAAB context rows for ' + DATE,
-    f'got {len(ctx)}')
+# 2026-12-08: this was `len(ctx) == 14`, pinned to the 12-07 slate. On a
+# 43-game night it fails for the one reason that is NOT a defect. The real
+# invariant is that the page renders exactly one card per context row.
+chk(len(ctx) > 0, f'DB has NCAAB context rows for {DATE}', f'got {len(ctx)}')
+chk(len(shown) == len(ctx),
+    f'the page renders one card per context row ({len(ctx)})',
+    f'page {len(shown)} cards vs db {len(ctx)} rows')
 by_fix = {(c['away_team'], c['home_team']): c for c in ctx}
 
 res = get('ncaab_game_results',
@@ -138,9 +159,15 @@ di_freq = {t for t, n in appear.items() if n >= 3}
 tonight_teams = {c['home_team'] for c in ctx} | {c['away_team'] for c in ctx}
 dis = sorted((tonight_teams & di_freq) - di_lined) + \
       sorted((tonight_teams & di_lined) - di_freq)
-chk(not dis, 'the two independent D-I definitions agree on all 28 teams '
-             'tonight (>=1 lined game vs >=3 appearances)', f'differ: {dis}')
-chk(len(di_lined) == 365, 'D-I set size is 365', f'got {len(di_lined)}')
+chk(not dis, f'the two independent D-I definitions agree on all '
+             f'{len(tonight_teams)} teams tonight '
+             f'(>=1 lined game vs >=3 appearances)', f'differ: {dis}')
+# A pinned 365 breaks every time a new team gets its first lined game. The
+# invariant that matters is that the set is a plausible D-I population AND
+# covers everyone playing tonight; the size is reported, not asserted.
+chk(300 <= len(di_lined) <= 420,
+    f'D-I set size is a plausible D-I population ({len(di_lined)})',
+    f'got {len(di_lined)}')
 
 
 # independent form rebuild
@@ -266,11 +293,16 @@ for g in shown:
     chk(f'Total is {float(c["close_total"]):.1f}' in g['mkt'],
         f'{tag}: total', f'{g["mkt"][-60:]} | db {c["close_total"]}')
 
-    # moneyline
-    chk(f'{c["away_team"]} {float(c["close_away_ml"]):+.0f}' in g['ml']
-        and f'{c["home_team"]} {float(c["close_home_ml"]):+.0f}' in g['ml'],
-        f'{tag}: moneyline',
-        f'page {g["ml"]} | db {c["close_away_ml"]}/{c["close_home_ml"]}')
+    # moneyline -- only when BOTH prices are stored. See SKIP.
+    if c.get('close_away_ml') is None or c.get('close_home_ml') is None:
+        skip(f'{tag}: moneyline',
+             f'close_away_ml={c.get("close_away_ml")} '
+             f'close_home_ml={c.get("close_home_ml")}')
+    else:
+        chk(f'{c["away_team"]} {float(c["close_away_ml"]):+.0f}' in g['ml']
+            and f'{c["home_team"]} {float(c["close_home_ml"]):+.0f}' in g['ml'],
+            f'{tag}: moneyline',
+            f'page {g["ml"]} | db {c["close_away_ml"]}/{c["close_home_ml"]}')
 
     # our own number: projected_spread is a HOME MARGIN, close_spread a HANDICAP
     proj = float(c['projected_spread'])
@@ -284,14 +316,26 @@ for g in shown:
         f'{tag}: the gap and which way it points',
         f'page {g["ours"][:130]} | db {abs(proj - mkt_home):.1f} -> {toward}')
 
-    # engine: the PICK's tier, not the game's
-    pp = c.get('primary_play') or {}
-    chk(str(pp.get('label') or '') in g['eng'],
-        f'{tag}: engine pick label',
-        f'page {g["eng"][:70]} | db {pp.get("label")}')
-    chk(f'{pp.get("tier")}, conviction {c.get("sweat_score")}' in g['eng'],
-        f'{tag}: engine tier is the PICK tier and conviction',
-        f'page {g["eng"][:90]} | db {pp.get("tier")}/{c.get("sweat_score")}')
+    # engine: the PICK's tier, not the game's.
+    # 2026-12-08: primary_play is NULL on some games that carry a full market
+    # (Green Bay @ Bradley: spread -1.5, total 133.5, both MLs stored, no
+    # play). A blank engine line is then CORRECT, so there is nothing to
+    # verify -- but it is not a pass either, so it is recorded as a skip and
+    # the absence is reported rather than absorbed.
+    pp = c.get('primary_play')
+    if not pp:
+        skip(f'{tag}: engine pick (primary_play is NULL)',
+             'game has a stored market but no engine play')
+        chk(not (g['eng'] or '').strip(),
+            f'{tag}: engine line is blank when there is no play',
+            f'page {g["eng"][:70]!r}')
+    else:
+        chk(str(pp.get('label') or '') in g['eng'],
+            f'{tag}: engine pick label',
+            f'page {g["eng"][:70]} | db {pp.get("label")}')
+        chk(f'{pp.get("tier")}, conviction {c.get("sweat_score")}' in g['eng'],
+            f'{tag}: engine tier is the PICK tier and conviction',
+            f'page {g["eng"][:90]} | db {pp.get("tier")}/{c.get("sweat_score")}')
 
     # the rebuilt rows, against THIS file's own independent rebuild
     fa, fh = form[c['away_team']], form[c['home_team']]
@@ -333,12 +377,22 @@ for g in shown:
                     f'{tag}: {label} ({side})',
                     f'page {pv} vs {val:.1f} on {n} gm')
 
-print(f'checked {len(OK) + len(BAD)} assertions on 14 games')
+# 2026-12-08: this said "on 14 games" as a LITERAL, carried over from the
+# 14-game slate it was written against. A verifier that misreports its own
+# denominator is the exact class of defect it exists to catch.
+print(f'checked {len(OK) + len(BAD)} assertions on {len(ctx)} games')
 print(f'  PASS {len(OK)}')
 print(f'  FAIL {len(BAD)}')
+print(f'  SKIP {len(SKIP)}  (input absent in the DB -- NOT counted as a pass)')
 if BAD:
     print()
     for what, detail in BAD:
         print(f'  FAIL  {what}')
         if detail:
             print(f'        {detail}')
+if SKIP:
+    print()
+    from collections import Counter as _C
+    _byk = _C(w.split(': ', 1)[-1] for w, _ in SKIP)
+    for _k, _n in _byk.most_common():
+        print(f'  SKIP  {_k} x{_n}')

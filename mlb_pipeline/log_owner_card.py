@@ -118,6 +118,12 @@ def expected_line(ctx, side, market):
     return None
 
 
+def _odds_int(v):
+    """American odds as an int, or None. public_receipts.pick_odds is int."""
+    x = f(v)
+    return None if x is None else int(round(x))
+
+
 def verify(play, ctx_rows, book_lines, now):
     """-> (ok, side, reasons). Never writes. Never raises."""
     bad = []
@@ -279,9 +285,22 @@ def run(card_path, apply, allow_price):
                 'market': str(p.get('market') or 'spread').lower(),
                 'game_date': str(c.get('game_date')),
                 'pick_side': side, 'pick_line': f(p.get('line')),
-                'pick_odds': f(p.get('price')),
+                # 2026-12-08: public_receipts.pick_odds is an INTEGER column.
+                # f() returns a float, so every POST came back 400
+                # (22P02: invalid input syntax for type integer "-102.0")
+                # and the card wrote 0 of 16 receipts -- while --dry-run
+                # reported 16/16 OK, because a dry run never POSTs. A
+                # verifier that cannot fail the way the writer fails is
+                # not a rehearsal. American odds are whole numbers.
+                'pick_odds': _odds_int(p.get('price')),
                 'matchup': f"{c.get('away_team')} @ {c.get('home_team')}",
-                'pick_label': f"{p.get('team')} {f(p.get('line')):+g}",
+                # 2026-12-08: this formatted line unconditionally and
+                # raised TypeError on a MONEYLINE play, where verify()
+                # deliberately requires no line. An ml pick's label is the
+                # team and the market, not a phantom handicap.
+                'pick_label': (f"{p.get('team')} ML"
+                               if f(p.get('line')) is None
+                               else f"{p.get('team')} {f(p.get('line')):+g}"),
                 'tier': 'COVERAGE', 'conviction': c.get('sweat_score'),
                 'source_table': CTX[sport],
                 'source_id': f"owner:{p.get('market','spread')}:"
