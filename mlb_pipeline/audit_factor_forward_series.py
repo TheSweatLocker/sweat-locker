@@ -134,6 +134,15 @@ LEAK_PRONE = {
     'venue scoring vs close', 'all-games scoring vs close',
     'my O/U tendency', 'stored pace vs 68', 'tempo vs 68',
     'h2h total vs close', 'our projection edge', 'our total edge',
+    # every NBA team-stat factor: nba_game_context restamps 26-28% of rows
+    # after tip, so these are only honest against a pre-tip snapshot.
+    'NBA own eFG gap', 'NBA eFG defence', 'NBA FT-rate edge',
+    'NBA turnover edge', 'NBA turnovers forced', 'NBA off-reb edge',
+    'NBA offence rating gap', 'NBA defence rating gap',
+    'NBA net rating gap', 'NBA injury impact', 'NBA rest edge',
+    'NBA back-to-back edge', 'NBA feed SOS gap', 'NBA feed SOR gap',
+    'NBA pace both teams', 'NBA offence both teams',
+    'NBA defence both teams',
 }
 
 # Column aliases. The board snapshot and the raw context row name the same
@@ -335,6 +344,116 @@ def total_factors(g):
     return v
 
 
+# ══ 2026-12-07 · NBA, THE SAME MACHINERY ════════════════════════════════
+# Andy: "do what we do for ncaab to nba, should in theory work the same
+# factor wise." It might. We cannot tell yet, because NBA has never
+# collected it: nba_game_context restamps 26-28% of rows after tip, so a
+# post-hoc read is contaminated exactly as NCAAB's is, and no pre-tip
+# snapshot has ever been taken for NBA.
+#
+# Measured on the 167 NBA rows whose every stamp predates tip, the NCAAB
+# cell does NOT reproduce: both factors agreeing on the DOG is 10-10
+# (50.0%, z=-0.21) against NCAAB's 20-12 (62.5%). n=20 settles nothing, so
+# this collects it forward rather than ruling either way.
+#
+# NBA's columns are the direct analogues -- ft_rate for free-throw rate,
+# orb_pct for offensive rebounding, tov_pct/opp_tov_pct for turnovers,
+# efg_pct/opp_efg_pct for shooting -- stored as PROPORTIONS (0.181) where
+# NCAAB stores percentages (18.1). Only the SIGN of the gap is recorded, so
+# the scale difference does not matter.
+NBA_SIDE_SPEC = (
+    ('NBA own eFG gap',          'efg_pct',      True),
+    ('NBA eFG defence',          'opp_efg_pct',  False),
+    ('NBA FT-rate edge',         'ft_rate',      True),
+    ('NBA turnover edge',        'tov_pct',      False),
+    ('NBA turnovers forced',     'opp_tov_pct',  True),
+    ('NBA off-reb edge',         'orb_pct',      True),
+    ('NBA offence rating gap',   'off_rating',   True),
+    ('NBA defence rating gap',   'def_rating',   False),
+    ('NBA net rating gap',       'net_rating',   True),
+    ('NBA injury impact',        'injury_impact', False),
+    ('NBA rest edge',            'rest_days',    True),
+    ('NBA back-to-back edge',    'is_b2b',       False),
+    ('NBA feed SOS gap',         'sos',          True),
+    ('NBA feed SOR gap',         'sor',          True),
+)
+NBA_TOTAL_SPEC = (
+    ('NBA pace both teams',      'pace',         True),
+    ('NBA offence both teams',   'off_rating',   True),
+    ('NBA defence both teams',   'def_rating',   True),
+)
+
+
+def _bool_num(x):
+    if isinstance(x, bool):
+        return 1.0 if x else 0.0
+    if isinstance(x, str) and x.strip().lower() in ('true','false','t','f'):
+        return 1.0 if x.strip().lower() in ('true','t') else 0.0
+    return None
+
+
+def nba_side_factors(g):
+    """{name: +1 HOME | -1 AWAY}. A missing column DOES NOT VOTE."""
+    v = {}
+    for name, suf, higher_better in NBA_SIDE_SPEC:
+        hv, av = g.get('home_' + suf), g.get('away_' + suf)
+        x, y = f(hv), f(av)
+        if x is None or y is None:
+            x, y = _bool_num(hv), _bool_num(av)
+        if x is None or y is None:
+            continue
+        d = x - y
+        if d == 0:
+            continue
+        if not higher_better:
+            d = -d
+        v[name] = 1 if d > 0 else -1
+    v['BASELINE home side'] = 1
+    cs = f(g.get('close_spread'))
+    if cs is not None and cs != 0:
+        v['BASELINE dog side'] = 1 if cs > 0 else -1
+    return v
+
+
+def nba_total_factors(g):
+    """A positive score votes OVER. Both teams summed, median-free: the
+    sign is taken against the league-ish reference the column implies."""
+    v = {}
+    ct = f(g.get('close_total'))
+    for name, suf, _hb in NBA_TOTAL_SPEC:
+        hv, av = f(g.get('home_' + suf)), f(g.get('away_' + suf))
+        if hv is None or av is None:
+            continue
+        v[name] = ('RAW', hv + av)
+    v['BASELINE over'] = ('VOTE', 1)
+    return v
+
+
+#: Which factor builder each sport uses. A sport absent here cannot be
+#: snapshotted or graded -- it refuses rather than silently using NCAAB's
+#: column names against a table that does not have them, which would make
+#: every factor vanish and read as a clean empty slate.
+FACTORS_BY_SPORT = {
+    'NCAAB': (lambda g: side_factors(g), lambda g: total_factors(g)),
+    'NBA':   (nba_side_factors, nba_total_factors),
+}
+
+
+def side_factors_for(sport, g):
+    fn = FACTORS_BY_SPORT.get(str(sport or '').upper())
+    if not fn:
+        raise SystemExit(f'{sport}: no factor definitions; refusing to '
+                         f'snapshot or grade rather than guess columns')
+    return fn[0](g)
+
+
+def total_factors_for(sport, g):
+    fn = FACTORS_BY_SPORT.get(str(sport or '').upper())
+    if not fn:
+        raise SystemExit(f'{sport}: no factor definitions')
+    return fn[1](g)
+
+
 SIDE_WORD = {1: 'HOME', -1: 'AWAY'}
 TOTAL_WORD = {1: 'OVER', -1: 'UNDER'}
 
@@ -385,7 +504,8 @@ def snapshot(date, sport, dry=False):
         g = dict(c)
         g.update({'away': c.get('away_team'), 'home': c.get('home_team')})
         key = f"{nz(c.get('away_team'))}|{nz(c.get('home_team'))}"
-        games[key] = {'side': side_factors(g), 'total': total_factors(g)}
+        games[key] = {'side': side_factors_for(sport, g),
+                      'total': total_factors_for(sport, g)}
     nvotes = sum(len(v['side']) + len(v['total']) for v in games.values())
     print(f'=== pre-tip snapshot · {sport} · {date} ===')
     print(f'  {len(games)} game(s), {nvotes} factor direction(s) captured')
@@ -516,8 +636,10 @@ def build(date, sport, factors_json=None):
         pkey = f'{key[0]}|{key[1]}'
         stored = pretip.get(pkey) if pretip else None
         pre = (key in snap) or bool(stored)
-        sv = (stored.get('side') if stored else None) or side_factors(g)
-        tv = (stored.get('total') if stored else None) or total_factors(g)
+        sv = ((stored.get('side') if stored else None)
+              or side_factors_for(sport, g))
+        tv = ((stored.get('total') if stored else None)
+              or total_factors_for(sport, g))
         if sr in (1, -1):
             sides += 1
             home += (sr == 1)

@@ -1227,6 +1227,35 @@ jobs:
             python backfill_jerry_pick_alignment.py --sport NBA \
               --days 2 --line-only
 
+      # ══ 2026-12-07 · FREEZE TONIGHT'S NBA FACTOR DIRECTIONS ═══════════
+      # Andy: "do what we do for ncaab to nba, should in theory work the
+      # same factor wise." It might, and we cannot tell yet, because NBA has
+      # never collected it. nba_game_context restamps 26-28% of rows after
+      # tip, so a post-hoc read is contaminated exactly as NCAAB's is.
+      #
+      # On the 167 NBA rows whose every stamp predates tip, the NCAAB cell
+      # does NOT reproduce: both factors agreeing on the DOG is 10-10
+      # (50.0%, z=-0.21) against NCAAB's 20-12 (62.5%) on 32. n=20 settles
+      # nothing, which is the whole reason to start collecting it rather
+      # than argue about it.
+      #
+      # Runs on every mode. The script refuses to replace a snapshot that
+      # has more games or a cleaner late_stamped count, so firing on several
+      # slots cannot degrade it — and the 2:10pm ET slot is post-market,
+      # pre-tip, which is the right moment. --detector: a day with no slate
+      # is amber, never a red pipeline.
+      - name: Freeze tonight's NBA factor directions (pre-tip)
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --detector \
+            --label "audit_factor_forward_series.py --snapshot --sport NBA" \
+            python audit_factor_forward_series.py --snapshot --sport NBA
+
       # 2026-09-08 heartbeat END.
       - name: Heartbeat — end
         if: always()
