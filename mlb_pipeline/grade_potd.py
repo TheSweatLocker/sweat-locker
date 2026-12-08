@@ -269,19 +269,73 @@ def _fetch_potd(date_str: str) -> dict | None:
     return r.json()[0]
 
 
-def _fetch_game_result(sport: str, game_id: str) -> dict | None:
+def _fetch_game_result(sport: str, game_id: str, matchup=None,
+                       date_str=None) -> dict | None:
     cfg = SPORT_CTX_TABLE.get(sport)
     if not cfg: return None
     tbl, home_col, away_col = cfg
+    _sel = (f'{home_col},{away_col},home_team,away_team,game_date')
     r = requests.get(f'{SB}/rest/v1/{tbl}',
                      headers=H_R,
                      params={'game_id': f'eq.{game_id}',
-                             'select': f'{home_col},{away_col},home_team,'
-                                       f'away_team,game_date'},
+                             'select': _sel},
                      timeout=15)
-    if r.status_code != 200 or not r.json():
-        return None
-    row = r.json()[0]
+    rows = r.json() if r.status_code == 200 else []
+    if not isinstance(rows, list):
+        rows = []
+    if not rows:
+        # ══ 2026-12-08 · THE POTD'S game_id IS IN A THIRD KEY SPACE ═══════
+        # The 12-07 POTD (Indiana +1.5) sat on 'Pending' while the game had
+        # finished 91-71 -- an outright WIN, unrecorded. This lookup found
+        # nothing and returned None before reaching the moved-game logic
+        # below, so the pick could never settle.
+        #
+        # NCAAB carries THREE id spaces for one fixture: the POTD's own
+        # 16-hex id, ncaab_game_context's 32-char md5, and
+        # ncaab_game_results' `ncaab_YYYYMMDD_Away_Home`. On 12-07 the
+        # context and results sets were 14 and 14 with an intersection of
+        # ZERO. Every grader in this repo joins on game_id, so every one of
+        # them is exposed to this; the receipt grader was fixed the same
+        # day for the same reason.
+        #
+        # The team PAIR is the join that crosses all three. Measured over
+        # 2026-12-03..12-07, 203 NCAAB fixtures resolved to 203 unique
+        # results rows, 0 ambiguous, 0 missing. A pair claimed by more than
+        # one game in the window is REFUSED rather than guessed -- grading
+        # the wrong fixture turns a loss into a win
+        # ([[feedback_two_tables_two_key_spaces]]).
+        parts = [t.strip() for t in str(matchup or '').split('@') if t.strip()]
+        if len(parts) != 2 or not date_str:
+            return None
+        try:
+            _d = dt.date.fromisoformat(str(date_str)[:10])
+        except (TypeError, ValueError):
+            return None
+        _lo, _hi = (_d - dt.timedelta(days=1)), (_d + dt.timedelta(days=5))
+        r2 = requests.get(f'{SB}/rest/v1/{tbl}', headers=H_R, timeout=30,
+                          params={'select': _sel,
+                                  'and': f'(game_date.gte.{_lo.isoformat()},'
+                                         f'game_date.lte.{_hi.isoformat()})',
+                                  'limit': '2000'})
+        cand = r2.json() if r2.status_code == 200 else []
+        if not isinstance(cand, list):
+            return None
+        want = frozenset(_nk_team(t) for t in parts)
+        hits = [x for x in cand
+                if frozenset((_nk_team(x.get('home_team')),
+                              _nk_team(x.get('away_team')))) == want
+                and x.get(home_col) is not None
+                and x.get(away_col) is not None]
+        if len(hits) != 1:
+            print(f'    game_id {str(game_id)[:16]} not in {tbl}; team pair '
+                  f'{sorted(parts)} matched {len(hits)} played game(s) in '
+                  f'{_lo}..{_hi} — refusing to guess')
+            return None
+        print(f'    game_id {str(game_id)[:16]} not in {tbl}; resolved by '
+              f'team pair to {hits[0].get("away_team")} @ '
+              f'{hits[0].get("home_team")} on {hits[0].get("game_date")}')
+        rows = hits
+    row = rows[0]
     hs = row.get(home_col); as_ = row.get(away_col)
     if hs is None or as_ is None:
         # ══ 2026-11-15 · A POTD WHOSE GAME MOVED COULD NEVER SETTLE ═════════
@@ -768,7 +822,12 @@ def grade_potd(date_str: str, dry_run: bool = False) -> str:
                           'graded_at': dt.datetime.now(dt.timezone.utc).isoformat(),
                           'graded_by': 'grade_potd.py (prop path)'}
     else:
-        game = _fetch_game_result(pick['sport'], pick['game_id'])
+        game = _fetch_game_result(
+            pick['sport'], pick['game_id'],
+            matchup=(data.get('matchup')
+                     or ((data.get('game') or {}).get('matchup')
+                         if isinstance(data.get('game'), dict) else None)),
+            date_str=date_str)
         if not game:
             print(f'  {date_str}: game result missing '
                   f'(sport={pick["sport"]}, gid={pick["game_id"][:16]}) — cannot grade yet')

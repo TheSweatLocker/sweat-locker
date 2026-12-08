@@ -212,7 +212,7 @@ def main() -> int:
     since = (_et_today() - dt.timedelta(days=a.days)).isoformat()
     today = _et_today().isoformat()
     params = {'select': 'id,sport,surface,game_id,game_date,market,pick_side,'
-                        'pick_line,pick_label,result',
+                        'pick_line,pick_label,result,matchup',
               'result': 'is.null',
               'and': f'(game_date.gte.{since},game_date.lt.{today})'}
     recs = page('public_receipts', params)
@@ -247,12 +247,55 @@ def main() -> int:
         ck = (sport, str(r.get('game_date'))[:10])
         if ck not in cache:
             rows = page(RESULTS_TABLE[sport],
-                        {'select': 'game_id,home_score,away_score',
+                        {'select': 'game_id,home_score,away_score,'
+                                   'home_team,away_team',
                          'game_date': f'eq.{ck[1]}'})
-            cache[ck] = {str(x.get('game_id')): x for x in rows}
-        g = cache[ck].get(str(gid))
+            # ══ 2026-12-08 · TWO TABLES, TWO KEY SPACES ════════════════
+            # This matched receipts to results on game_id alone, and for
+            # NCAAB those are DIFFERENT KEY SPACES: the context table (and
+            # therefore any receipt sourced from it) keys on an md5, while
+            # ncaab_game_results keys on `ncaab_YYYYMMDD_Away_Home`. On
+            # 12-07 the two sets were 14 and 14 with an INTERSECTION OF
+            # ZERO, so every such receipt skipped with "no results row for
+            # that game_id" and could never grade.
+            #
+            # It went unnoticed because NCAAB receipts normally carry
+            # source_table='jerry_reads' (168 of 172 graded rows) and are
+            # graded by following source_id into that table instead. The
+            # moment a receipt came from the CONTEXT table -- which is what
+            # log_owner_card writes, i.e. every hand-declared play -- it
+            # had no grading path at all.
+            #
+            # So the fixture is also indexed by its TEAM PAIR, which is the
+            # join that works across both key spaces. Measured over
+            # 2026-12-03..12-07, 203 context games resolved to 203 unique
+            # results rows with 0 ambiguous and 0 missing. A pair claimed
+            # by MORE than one game on the date is left OUT of the index
+            # rather than guessed at -- grading the wrong fixture turns a
+            # loss into a win, which is worse than leaving it ungraded
+            # ([[feedback_two_tables_two_key_spaces]],
+            #  [[feedback_join_on_resolved_names_not_a_composed_key]]).
+            _by_id = {str(x.get('game_id')): x for x in rows}
+            _pairs: dict = {}
+            for _x in rows:
+                _h, _a = _x.get('home_team'), _x.get('away_team')
+                if not _h or not _a:
+                    continue
+                _k = frozenset((str(_h).strip(), str(_a).strip()))
+                _pairs[_k] = None if _k in _pairs else _x
+            cache[ck] = {'by_id': _by_id,
+                         'by_pair': {k: v for k, v in _pairs.items() if v}}
+        g = cache[ck]['by_id'].get(str(gid))
+        _via = 'game_id'
         if not g:
-            skipped.append((r, 'no results row for that game_id'))
+            # "Away @ Home" is the receipt's own matchup string.
+            _mu = str(r.get('matchup') or '')
+            _parts = [t.strip() for t in _mu.split('@') if t.strip()]
+            if len(_parts) == 2:
+                g = cache[ck]['by_pair'].get(frozenset(_parts))
+                _via = 'team pair'
+        if not g:
+            skipped.append((r, 'no results row by game_id or team pair'))
             continue
         hs, as_ = _f(g.get('home_score')), _f(g.get('away_score'))
         if hs is None or as_ is None:
@@ -269,7 +312,7 @@ def main() -> int:
         if res is None:
             skipped.append((r, why))
             continue
-        graded.append((r, res, why))
+        graded.append((r, res, f'{why} [via {_via}]'))
 
     for r, res, why in graded:
         print(f'  {r["game_date"]} {str(r.get("sport")):6s} '
