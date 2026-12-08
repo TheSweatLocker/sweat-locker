@@ -4261,9 +4261,34 @@ def run():
             for c in audit_pool[1:4]:
                 print(f"     {c['away_team']} @ {c['home_team']} ({c['_cohort']}: {c['_audit_rate']*100:.1f}% n={c['_audit_n']})")
 
-    # NBA fallback path (separate cohort calibration not yet wired into
-    # mlb_tier_calibration — preserve the legacy score-based gate).
-    if not pick and best_overall and best_overall.get('sport') == 'NBA':
+    # ══ 2026-12-07 · NBA SUSPENDED — THE THIRD WRITER TO THE SAME SURFACE ══
+    # NBA was suspended from the Sweat Card (generate_sweat_card.
+    # _SWEAT_CARD_EXCLUDED) and then from the POTD chooser
+    # (jerry_anchor_potd.POTD_SUSPENDED), and this was still a THIRD path to
+    # the same headline slot: a score-based fallback that promotes an NBA
+    # pick on conviction alone, with no reference to either gate.
+    #
+    # Measured at the prices we got: sweat_card NBA -13.91% on n$=69
+    # all-time and 12-25 / -39.35% on n$=37 over the last 14 slates (clears
+    # its 2SE); POTD-specific NBA 8-9 / -12.28% on n$=17; NBA dotd 0-5 at
+    # -100%. And the gate this fallback uses is conviction, which does not
+    # discriminate in NBA at all: 0-49 -10.15%, 50-59 -11.99%, 60-69 -9.69%
+    # — so "score >= 65" selects nothing better than the pool.
+    #
+    # Patching one writer and leaving the others is
+    # feedback_fix_every_writer_to_the_table, which is exactly how this
+    # surface got an NBA Under as its headline at 19:28 ET tonight.
+    # Restore all three together, on a measured bar, or not at all.
+    NBA_POTD_SUSPENDED = True
+    if (not pick and best_overall and best_overall.get('sport') == 'NBA'
+            and NBA_POTD_SUSPENDED):
+        print(f"⛔ NBA POTD fallback SUSPENDED on measurement "
+              f"(sweat_card -13.91% n$=69; last 14 slates -39.35% n$=37; "
+              f"potd 8-9 -12.28%) — skipping "
+              f"{best_overall.get('away_team')} @ "
+              f"{best_overall.get('home_team')} at score "
+              f"{best_overall.get('score')}")
+    elif not pick and best_overall and best_overall.get('sport') == 'NBA':
         if best_overall['score'] >= 75:
             pick = best_overall
             confidence = 'high'

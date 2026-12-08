@@ -941,7 +941,26 @@ def run(game_date: str | None = None, threshold: int = 70,
     # the pool is why POTD returned noPlay on a 16-game Friday. Eligibility
     # inside the pool is per-sport via conviction_scale, because NBA never
     # reaches an absolute 70 (0 of 127 reads) and NHL almost never does.
-    POTD_SPORTS = ["MLB", "NFL", "NCAAF", "NBA", "NHL"]
+    # ══ 2026-12-07 · NBA WAS SUSPENDED FROM THE CARD, NOT FROM HERE ══════
+    # generate_sweat_card._SWEAT_CARD_EXCLUDED gained 'NBA' at 17:00 ET on
+    # measurement (sweat_card -13.91% on n$=69 all-time; 12-25 / -39.35% on
+    # n$=37 over the last 14 slates, which clears its 2SE). That constant
+    # gates the CARD only. This list is the POTD chooser, and it still had
+    # NBA — so at 19:28 ET a pipeline run made "Under 208.5 (Jerry 53/100)"
+    # the headline pick of the day, overwriting a hand-set POTD.
+    #
+    # POTD-specific NBA record, at the prices we got: 8-9, 47.1%, -12.28%
+    # on n$=17; NBA dotd is 0-5 at -100.00%. Suspending one surface and
+    # leaving the other is feedback_fix_every_writer_to_the_table: the
+    # headline pick is the LAST place a suspended sport should still reach.
+    #
+    # Restore by removing 'NBA' from SUSPENDED once it clears a measured bar.
+    POTD_SUSPENDED = {"NBA"}
+    POTD_SPORTS = [s for s in ("MLB", "NFL", "NCAAF", "NBA", "NHL")
+                   if s not in POTD_SUSPENDED]
+    if POTD_SUSPENDED:
+        print(f"  POTD sports: {POTD_SPORTS}  "
+              f"(suspended on measurement: {sorted(POTD_SUSPENDED)})")
     r = requests.get(
         f"{SUPABASE_URL}/rest/v1/jerry_reads",
         headers=H_READ,
