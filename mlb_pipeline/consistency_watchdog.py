@@ -1457,6 +1457,41 @@ except ImportError:                                        # pragma: no cover
              'ledger', 'daily_degen', 'prop_jerry', 'ladder'}
 
 
+def _label_handicap(lbl):
+    """Points this label's team is getting, or None if unreadable.
+
+    A moneyline is a handicap of 0. '+6.5' is +6.5, '-7' is -7. Hoisted to
+    module level so a test can pin it: the nested version could not be
+    imported, and an untested sign rule here decides whether a pair is
+    called a contradiction or a middle.
+    """
+    t = str(lbl or '').strip()
+    t = re.sub(r'\s*\([^)]*\)\s*$', '', t).strip()
+    for suf in (' ML', ' MONEYLINE'):
+        if t.upper().endswith(suf):
+            return 0.0
+    m = re.search(r'([-+]\d+(?:\.\d+)?)\s*$', t)
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return None
+    return None
+
+
+def exclusivity(h_a, h_b):
+    """'CONTRADICTION' | 'MIDDLE' | 'UNKNOWN' for two opposite-team bets.
+
+    side A wins when  margin + h_a > 0; side B wins when -margin + h_b > 0,
+    so both win for -h_a < margin < h_b, which is non-empty exactly when
+    h_a + h_b > 0. ETSU ML (0) against Presbyterian +6.5 sums to +6.5, so
+    ETSU winning by 1 to 6 cashes BOTH -- it was being reported CRITICAL.
+    """
+    if h_a is None or h_b is None:
+        return 'UNKNOWN'
+    return 'MIDDLE' if h_a + h_b > 0 else 'CONTRADICTION'
+
+
 def check_cross_surface_opposite_sides(date: str) -> Optional[dict]:
     """Two of our surfaces published OPPOSITE sides of the same game.
 
@@ -1623,6 +1658,29 @@ def check_cross_surface_opposite_sides(date: str) -> Optional[dict]:
         def _is_play(surf: str) -> bool:
             return str(surf).split('/')[0] in _PLAY
 
+        # ══ 2026-12-08 · OPPOSITE TEAMS IS NOT THE SAME AS OPPOSITE BETS ══
+        # This matched on TEAM NAME alone and called every pair "mutually
+        # exclusive, one surface must lose". That is only true when the two
+        # numbers leave no room between them.
+        #
+        # It fired CRITICAL on East Tennessee St. ML against Presbyterian
+        # +6.5. Those are not exclusive at all: if ETSU wins by 1 to 6,
+        # BOTH cash. Calling a middle a contradiction is how a detector
+        # teaches people to ignore it, and this check has already had to
+        # learn that lesson once with the Fade (see the note above).
+        #
+        # The test, with each side's handicap signed FROM that side's point
+        # of view (a moneyline is a handicap of 0):
+        #
+        #     side A wins when  margin + hA > 0
+        #     side B wins when -margin + hB > 0
+        #     both win when    -hA < margin < hB
+        #     so a middle exists iff  hA + hB > 0
+        #
+        # hA + hB <= 0 is a true contradiction and stays CRITICAL.
+        # hA + hB > 0 is a MIDDLE: both tickets can win, and it is reported
+        # separately so it can be seen without drowning the real thing.
+        _handicap = _label_handicap
         for away, home in pairs:
             hits = {}
             for surf, lbl in flat:
@@ -1630,23 +1688,64 @@ def check_cross_surface_opposite_sides(date: str) -> Optional[dict]:
                     continue
                 t = _team(lbl)
                 if t in (away, home):
-                    hits.setdefault(t, set()).add(surf)
-            if len(hits) > 1:
-                desc = '; '.join(f'{t} on {sorted(v)}' for t, v in hits.items())
-                problems.append({
-                    'sport': sport, 'game': f'{away} @ {home}',
-                    'kind': 'OPPOSITE_SIDES', 'tier': '-',
-                    'detail': (f'both sides published - {desc} - mutually '
-                               f'exclusive, one surface must lose'),
-                })
+                    hits.setdefault(t, {})[surf] = lbl
+            if len(hits) <= 1:
+                continue
+            teams = sorted(hits)
+            hs = {t: [_handicap(l) for l in hits[t].values()] for t in teams}
+            # The WORST case for the publisher is the tightest pair, so the
+            # smallest handicap on each side decides.
+            def _tight(t):
+                vs = [v for v in hs[t] if v is not None]
+                return min(vs) if vs else None
+            a_h, b_h = _tight(teams[0]), _tight(teams[1])
+            desc = '; '.join(f'{t} on {sorted(hits[t])}' for t in teams)
+            if a_h is None or b_h is None:
+                kind, det = 'OPPOSITE_SIDES', (
+                    f'both sides published - {desc} - could not read a '
+                    f'number off one of them, so exclusivity is UNKNOWN '
+                    f'and this is reported rather than assumed either way')
+            elif a_h + b_h > 0:
+                kind, det = 'MIDDLE', (
+                    f'both sides published - {desc} - handicaps '
+                    f'{a_h:+g} and {b_h:+g} sum to {a_h + b_h:+g}, so a '
+                    f'margin exists where BOTH win; this is a middle, not '
+                    f'a contradiction')
+            else:
+                kind, det = 'OPPOSITE_SIDES', (
+                    f'both sides published - {desc} - handicaps '
+                    f'{a_h:+g} and {b_h:+g} leave no margin where both '
+                    f'win, so one surface must lose')
+            problems.append({
+                'sport': sport, 'game': f'{away} @ {home}',
+                'kind': kind, 'tier': '-', 'detail': det,
+            })
     if not problems:
         return None
+    # A middle is not a contradiction, so it must not carry a contradiction's
+    # severity -- but it is still reported, because two surfaces landing on
+    # opposite teams is worth seeing even when both can win.
+    hard = [p for p in problems if p.get('kind') == 'OPPOSITE_SIDES']
+    mids = [p for p in problems if p.get('kind') == 'MIDDLE']
+    if not hard:
+        return {
+            'check_name': 'cross_surface_opposite_sides',
+            'severity': 'WARNING',
+            'message': (f'{len(mids)} game(s) published on opposite teams '
+                        f'with a MIDDLE — both tickets can win, so nothing '
+                        f'is contradicted'),
+            'detail': {'problems': mids[:25],
+                       'fix_hint': 'no action required; a middle is a '
+                                   'deliberate shape, not a defect'},
+        }
     return {
         'check_name': 'cross_surface_opposite_sides',
         'severity': 'CRITICAL',
-        'message': (f'{len(problems)} game(s) published on BOTH sides across '
-                    f'surfaces'),
-        'detail': {'problems': problems[:25],
+        'message': (f'{len(hard)} game(s) published on BOTH sides across '
+                    f'surfaces with no margin where both win'
+                    + (f' (+{len(mids)} middle(s), not counted)'
+                       if mids else '')),
+        'detail': {'problems': (hard + mids)[:25],
                    'fix_hint': 'a flip must be all-or-nothing across '
                                'surfaces; see the note above this check'},
     }
