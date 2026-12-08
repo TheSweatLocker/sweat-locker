@@ -472,6 +472,54 @@ def total_factors_for(sport, g):
 SIDE_WORD = {1: 'HOME', -1: 'AWAY'}
 TOTAL_WORD = {1: 'OVER', -1: 'UNDER'}
 
+#: A slate smaller than this cannot supply a median to vote a raw factor
+#: against. Six is the smallest board where a median is not just one of two
+#: numbers; below it the raw factors abstain and the build says so.
+MIN_SLATE_FOR_MEDIAN = 6
+
+
+def _median(xs):
+    v = sorted(x for x in xs if x is not None)
+    if not v:
+        return None
+    m = len(v) // 2
+    return v[m] if len(v) % 2 else (v[m - 1] + v[m]) / 2.0
+
+
+def _marker(d):
+    """-> ('VOTE'|'RAW', value) for a factor direction.
+
+    A plain +1/-1 is a VOTE. nba_total_factors instead emits ('RAW', x) or
+    ('VOTE', x), and the snapshot round-trips those tuples through JSON as
+    LISTS -- which is what made TOTAL_WORD[d] raise "unhashable type:
+    'list'". Both shapes are accepted here so a stored snapshot and a fresh
+    computation read identically.
+    """
+    if isinstance(d, (list, tuple)):
+        if len(d) == 2 and str(d[0]).upper() in ('RAW', 'VOTE'):
+            return str(d[0]).upper(), f(d[1])
+        return 'VOTE', None
+    return 'VOTE', f(d)
+
+
+def _as_vote(d, ref):
+    """Normalise a direction to +1 / -1, or None to abstain.
+
+    A RAW value needs a reference; without one it does NOT vote, because
+    guessing a direction is how a factor gets a record it never earned.
+    """
+    tag, val = _marker(d)
+    if val is None:
+        return None
+    if tag == 'VOTE':
+        return 1 if val > 0 else (-1 if val < 0 else None)
+    if ref is None:
+        return None
+    if abs(val - ref) < 1e-12:
+        return None
+    return 1 if val > ref else -1
+
+
 
 def _assert_convention(settled, sport):
     """close_spread must be a HOME HANDICAP for this sport. Proven on
@@ -628,6 +676,24 @@ def build(date, sport, factors_json=None):
     counts = collections.defaultdict(lambda: [0, 0])
     skipped = set()
     home = dog = over = sides = totals = joined = 0
+
+    # ══ 2026-12-08 · NBA TOTAL FACTORS CARRIED A RAW VALUE, NOT A VOTE ══
+    # nba_total_factors returns ('RAW', home + away) for each column,
+    # because a summed pace or offensive rating has no direction until it is
+    # compared to something. Nothing ever did that comparison: the grader
+    # fed the marker straight into TOTAL_WORD[d] and died with
+    # "cannot use 'list' as a dict key" -- a tuple, round-tripped through
+    # the snapshot's JSON into a list. So the NBA path has crashed on every
+    # run and factor_forward_series holds ZERO NBA rows even though clean
+    # pre-tip snapshots exist for 12-07 and 12-08.
+    #
+    # The reference is the MEDIAN OF TONIGHT'S OWN SLATE. That needs no
+    # hardcoded league constant (the thing that just cost us a fake 59.7%)
+    # and it recalibrates itself as the league changes. But a median of two
+    # games is not a reference, so below MIN_SLATE_FOR_MEDIAN the raw
+    # factors do not vote at all and say so, rather than inventing a
+    # direction ([[feedback_verdicts_issued_without_a_sample_size]]).
+    rows = []
     for c in ctx:
         key = (nz(c.get('away_team')), nz(c.get('home_team')))
         fr = fin.get(key)
@@ -655,24 +721,51 @@ def build(date, sport, factors_json=None):
               or side_factors_for(sport, g))
         tv = ((stored.get('total') if stored else None)
               or total_factors_for(sport, g))
+        rows.append((cs, sr, tr, pre, sv, tv))
+
+    raw_vals = collections.defaultdict(list)
+    for _cs, _sr, _tr, _pre, _sv, _tv in rows:
+        for k, d in (_tv or {}).items():
+            tag, val = _marker(d)
+            if tag == 'RAW' and val is not None:
+                raw_vals[k].append(val)
+    refs = {}
+    if len(rows) >= MIN_SLATE_FOR_MEDIAN:
+        for k, vs in raw_vals.items():
+            if len(vs) >= MIN_SLATE_FOR_MEDIAN:
+                refs[k] = _median(vs)
+    elif raw_vals:
+        print(f'  {len(raw_vals)} raw total factor(s) do NOT vote: the slate '
+              f'has {len(rows)} graded game(s) and a median needs '
+              f'{MIN_SLATE_FOR_MEDIAN}')
+
+    for cs, sr, tr, pre, sv, tv in rows:
         if sr in (1, -1):
             sides += 1
             home += (sr == 1)
             if cs:
                 dog += ((1 if cs > 0 else -1) == sr)
-            for k, d in sv.items():
+            for k, d in (sv or {}).items():
                 if k in LEAK_PRONE and not pre:
                     skipped.add(k)
                     continue
-                counts[(k, 'side', SIDE_WORD[d])][0 if d == sr else 1] += 1
+                vote = _as_vote(d, refs.get(k))
+                if vote is None:
+                    continue
+                counts[(k, 'side', SIDE_WORD[vote])][0 if vote == sr
+                                                     else 1] += 1
         if tr in (1, -1):
             totals += 1
             over += (tr == 1)
-            for k, d in tv.items():
+            for k, d in (tv or {}).items():
                 if k in LEAK_PRONE and not pre:
                     skipped.add(k)
                     continue
-                counts[(k, 'total', TOTAL_WORD[d])][0 if d == tr else 1] += 1
+                vote = _as_vote(d, refs.get(k))
+                if vote is None:
+                    continue
+                counts[(k, 'total', TOTAL_WORD[vote])][0 if vote == tr
+                                                       else 1] += 1
 
     slate = {'game_date': date, 'sport': sport,
              'games_settled': joined, 'games_on_slate': len(ctx),

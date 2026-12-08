@@ -122,6 +122,16 @@ jobs:
         run: |
           python audit_factor_forward_series.py --sport NCAAB || true
           python audit_factor_forward_series.py --sport NCAAB --report || true
+          # 2026-12-08: NBA took a pre-tip SNAPSHOT every night in
+          # nba_pipeline.yml and was never GRADED anywhere, so
+          # factor_forward_series held zero NBA rows while clean snapshots
+          # for 12-07 and 12-08 sat unused. The grading step simply did not
+          # exist for this sport -- a writer that is correct and in no
+          # workflow ([[feedback_a_writer_in_no_workflow]]). The NBA path
+          # also crashed on its own raw total markers until today, so even
+          # a manual run would not have recorded anything.
+          python audit_factor_forward_series.py --sport NBA || true
+          python audit_factor_forward_series.py --sport NBA --report || true
 
       - name: Heartbeat — end
         if: always()
