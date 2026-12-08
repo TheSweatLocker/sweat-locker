@@ -1378,11 +1378,39 @@ _SWEAT_MARKET = {
 }
 
 
-def _sweat_market(raw: str) -> str:
+def _sweat_market(raw: str, item: dict | None = None) -> str:
+    """Card item `type` -> receipt market. Never invents a market word.
+
+    == 2026-12-08 · 'OWNER' BECAME A MARKET ==============================
+    This returned `t` unchanged for anything it did not recognise, so a card
+    item carrying type='OWNER' (the provenance tag on a hand-declared play)
+    produced 9 receipts with `market='owner'`. Each was a DUPLICATE of a
+    correctly-shaped log_owner_card receipt for the same bet, so Andy's
+    plays were double-recorded; and because 'owner' is not a market, the
+    copies grouped with nothing, would never be picked up by the spread
+    grader, and polluted every per-market breakdown.
+    It is the same class as a display label becoming an identity key
+    ([[feedback_a_label_is_not_a_market]],
+     [[feedback_a_display_label_became_an_identity_key]]).
+
+    A card item already carries its real market, so that is consulted before
+    giving up. An unrecognised type with no market falls through to
+    'unknown', which `unactionable()` then refuses LOUDLY rather than
+    writing a receipt nothing can grade.
+    """
     t = str(raw or '').strip().lower()
     if t.startswith('prop_') or t == 'prop':
         return 'prop'
-    return _SWEAT_MARKET.get(t, t or 'unknown')
+    known = _SWEAT_MARKET.get(t)
+    if known:
+        return known
+    if t in ('ml', 'spread', 'rl', 'total', 'puckline', 'pl', 'ats'):
+        return t
+    own = str((item or {}).get('market') or '').strip().lower()
+    if own and (own in ('ml', 'spread', 'rl', 'total', 'puckline', 'pl',
+                        'ats', 'prop') or _SWEAT_MARKET.get(own)):
+        return _SWEAT_MARKET.get(own, own)
+    return 'unknown'
 
 
 def prop_jerry_rows(reads: list, sport: str) -> list[dict]:
@@ -1593,7 +1621,7 @@ def sweat_card_rows(card: dict, game_date: str) -> list[dict]:
             if not isinstance(it, dict):
                 continue
             raw_type = it.get('type')
-            market = _sweat_market(raw_type)
+            market = _sweat_market(raw_type, it)
             sp = str(it.get('sport') or default_sport or '').upper()
             label = it.get('label') or it.get('pick')
             if not sp or not label:

@@ -347,6 +347,19 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --detector \
             --label "audit_labels_gated_on_counts.py" \
             python audit_labels_gated_on_counts.py
+          # 2026-12-08 · WALK THE WHOLE CHAIN, PER SPORT.
+          # Andy: "why is this is so fucked up across wveey sport ... NOt
+          # hard." He is right that the chain is simple. It keeps breaking
+          # at the SEAMS: every sport implements the same six links with
+          # different column names, key spaces and writers, and nothing
+          # asserted the links actually join. A stage is easy to eyeball; a
+          # seam is only visible if something joins both sides and counts.
+          # On its first run it found NCAAB's context ids matching 0 of 14
+          # results ids, 0 of 42 rows carrying the counterfactual, and no
+          # sport reaching a publishable tier at all.
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --detector \
+            --label "audit_pipeline_chain.py" \
+            python audit_pipeline_chain.py
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
             --label "settle_prop_receipts.py" python settle_prop_receipts.py --commit
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
