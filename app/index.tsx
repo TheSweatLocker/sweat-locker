@@ -2137,7 +2137,12 @@ const [playersSearch, setPlayersSearch] = useState('');
   // Topuria vs Islam when actual fight was Topuria vs Gaethje), and
   // duplicated work the Card / POTD / Daily Degen already do from
   // verified pipeline data. Removed entirely.
-  const [dailyBestBet, setDailyBestBet] = useState(null);
+  // 2026-12-07: typed `any` because `useState(null)` infers `null`, so every
+  // property access on this state was a TS2339 against type 'never' -- the
+  // POTD block alone carried 20 of them, which is why a real defect in it
+  // (an unguarded `new Date()` printing "Invalid Date") had no chance of
+  // being noticed in the noise.
+  const [dailyBestBet, setDailyBestBet] = useState<any>(null);
 const [dailyBestBetLoading, setDailyBestBetLoading] = useState(false);
 const [bestBetFetched, setBestBetFetched] = useState(false);
 const [sweatCard, setSweatCard] = useState<any>(null);
@@ -14140,12 +14145,50 @@ setJerryHistory(prev => {
     <Text style={{color:THEME.hrb,fontSize:11,fontWeight:'700'}}>🏆 NBA PLAYOFFS</Text>
   </View>
 )}
-        <Text style={{color:THEME.textDim,fontSize:11,fontWeight:'700',letterSpacing:0.5,marginBottom:6}}>
-          {SPORT_EMOJI[dailyBestBet.sport] || '🎯'} {dailyBestBet.sport} — {new Date(dailyBestBet.game.commence_time).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',hour12:true})} ET
-        </Text>
-        <Text style={{color:THEME.text,fontWeight:'800',fontSize:15,marginBottom:8}}>
-          {dailyBestBet.game.away_team} @ {dailyBestBet.game.home_team}
-        </Text>
+        {/* ══ 2026-12-07 · "INVALID DATE" AND A BLANK WRITE-UP ══════════
+            These two lines read dailyBestBet.game as an OBJECT. A payload
+            whose `game` is the matchup STRING — which is how
+            daily_best_bet_history stores it, and what a hand-set POTD can
+            easily carry — makes .commence_time undefined, so
+            `new Date(undefined)` printed the literal text "Invalid Date" at
+            the top of the card, and away_team/home_team printed
+            "undefined @ undefined".
+
+            A malformed payload must degrade to LESS information, never to
+            broken text on a paid surface. The time is now rendered only
+            when it actually parses, and the matchup falls back to the
+            `matchup` string, then to splitting `game` on " @ ". */}
+        {(() => {
+          const g = dailyBestBet.game;
+          const t = (g && typeof g === 'object') ? g.commence_time : null;
+          const d = t ? new Date(t) : null;
+          const clock = (d && !isNaN(d.getTime()))
+            ? ` — ${d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',hour12:true})} ET`
+            : '';
+          return (
+            <Text style={{color:THEME.textDim,fontSize:11,fontWeight:'700',letterSpacing:0.5,marginBottom:6}}>
+              {SPORT_EMOJI[dailyBestBet.sport] || '🎯'} {dailyBestBet.sport}{clock}
+            </Text>
+          );
+        })()}
+        {(() => {
+          const g = dailyBestBet.game;
+          let away = (g && typeof g === 'object') ? g.away_team : null;
+          let home = (g && typeof g === 'object') ? g.home_team : null;
+          if (!away || !home) {
+            const s = String(dailyBestBet.matchup || (typeof g === 'string' ? g : '') || '');
+            const parts = s.split(/\s+@\s+/);
+            if (parts.length === 2) { away = parts[0]; home = parts[1]; }
+          }
+          const line = (away && home) ? `${away} @ ${home}`
+            : String(dailyBestBet.matchup || dailyBestBet.leanDisplay || '');
+          if (!line) return null;
+          return (
+            <Text style={{color:THEME.text,fontWeight:'800',fontSize:15,marginBottom:8}}>
+              {line}
+            </Text>
+          );
+        })()}
         {/* 2026-08-04: BOOK tile removed (hardcoded '🎸 HRB' didn't reflect
             any real book selection). SWEAT tile renamed to CONVICTION and
             given room to breathe since we deleted BOOK. Number is Jerry's
