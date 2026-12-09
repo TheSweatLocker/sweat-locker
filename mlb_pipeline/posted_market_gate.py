@@ -159,21 +159,90 @@ def pick_is_actionable(pick: dict, ctx_row: dict) -> tuple[bool, str]:
         return False, ('NO_LINE: %s is posted on this game but the pick '
                        'carries line=None — repairable from the row, see '
                        'repair_spread_labels.py' % m)
+    ok, why = _priced_market_is_playable(pick, ctx_row, m)
+    if not ok:
+        return False, why
     return True, 'ok'
 
 
-def screen(picks_with_ctx) -> tuple[list, list]:
-    """(keep, refused) over an iterable of (pick, ctx_row, tag) triples.
+#: ══ 2026-12-09 · A PICK AT A LINE NOBODY POSTED ═════════════════════════
+#: Measured on every SHIPPED, priced, graded NCAAB side pick since 11-01,
+#: each graded at the POSTED close -- the only number a subscriber could
+#: actually have taken:
+#:
+#:   type      stored line vs close     count   record at the market number
+#:   rl        matches (<=1.0)            201   103-97   -1.68%
+#:   rl        >1.0 off                    10   4-6     -23.64%
+#:   spread    matches (<=1.0)             17   (mostly ungraded)
+#:   spread    1-3 off                      5   1-3     -52.27%
+#:   spread    3-8 off                      7   1-6     -72.73%
+#:   spread    >8 off                       6   0-6    -100.00%
+#:
+#: Monotone in the mismatch: the further the stored line sits from the market,
+#: the worse it does, to 0-6 at >8 off. 51% of type=spread picks (18 of 35)
+#: carry a line more than a point off the close, against 5% of rl -- which is
+#: why spread read 2-16 overall and rl read -1.19%. The market is not the
+#: problem; the stored number is. "Purdue +23.5" sat beside a close_spread of
+#: -8.5, so the away dog was +8.5 and the pick claimed fifteen points that
+#: were never on the board.
+#:
+#: So this gate is on LINE INTEGRITY, not on market. It is the same rule and
+#: the same 1.0 tolerance that log_owner_card.verify and
+#: backfill_owner_nights apply to a receipt, which is how Fairleigh Dickinson
+#: +18.5 was refused today: a pick at a line nobody could take is not a pick.
+#:
+#: NOT gated here, deliberately:
+#:   * ml dogs. Already suppressed upstream by ncaab_resolve_primary_play
+#:     (commit 6b0ffb45, 2026-12-07) -- 0 have shipped since, against 26 in
+#:     the three weeks before. A second guard on the same bucket would only
+#:     split the reason string across two files.
+#:   * ml favourites at -7.44% (n=442, 2SE +/-9.1%). Negative but does not
+#:     clear, and retiring the whole ml side product is Andy's call, not a
+#:     gate's.
+_LINE_TOL = 1.0
+_LINED_SIDE_MARKETS = ('spread', 'rl', 'puckline', 'pl', 'runline')
 
-    `refused` entries are (tag, reason) so the caller can print a named
-    reason per drop rather than a count — a silent gate is how a surface
-    goes empty without anyone knowing why.
+
+def _posted_side_line(ctx_row: dict, side: str):
+    """The posted close handicap FOR THE NAMED SIDE, or None.
+
+    close_spread is stored as the HOME handicap, so the away number is its
+    negation. Getting this backwards is how a board once printed a team
+    laying 24.5 as '+24.5' -- see feedback_the_moneyline_is_the_check_on_a
+    _spread_sign.
     """
-    keep, refused = [], []
-    for pick, ctx, tag in picks_with_ctx or ():
-        ok, why = pick_is_actionable(pick, ctx)
-        if ok:
-            keep.append((pick, ctx, tag))
-        else:
-            refused.append((tag, why))
-    return keep, refused
+    cs = (ctx_row or {}).get('close_spread')
+    if cs in (None, ''):
+        return None
+    try:
+        cs = float(cs)
+    except (TypeError, ValueError):
+        return None
+    return cs if str(side).upper() == 'HOME' else -cs
+
+
+def _priced_market_is_playable(pick: dict, ctx_row: dict, m: str) -> tuple[bool, str]:
+    # Refuse a side pick whose stored line is not the posted one.
+    #
+    # Fails OPEN on anything it cannot read: an absent price is already the
+    # UNQUOTED case above, and a gate that refuses on a missing column is a
+    # gate that empties the board on a late odds pull.
+    side = str(pick.get('side') or '').upper()
+    if side not in ('HOME', 'AWAY') or m not in _LINED_SIDE_MARKETS:
+        return True, 'ok'
+    ln = pick.get('line')
+    if ln in (None, ''):
+        return True, 'ok'          # the NO_LINE branch above owns this case
+    posted = _posted_side_line(ctx_row, side)
+    if posted is None:
+        return True, 'ok'
+    try:
+        off = abs(float(ln) - posted)
+    except (TypeError, ValueError):
+        return True, 'ok'
+    if off > _LINE_TOL:
+        return False, ('STALE_LINE: %s pick carries %+g but the posted close '
+                       'for that side is %+g (%.1f pts off). Picks >1pt off '
+                       'the close go 2-15 at the takeable number, 0-6 when '
+                       'more than 8 off.' % (m, float(ln), posted, off))
+    return True, 'ok'
