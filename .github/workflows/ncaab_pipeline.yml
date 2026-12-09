@@ -60,7 +60,27 @@ on:
     # and tipped games on their own, so the later slots still refine this
     # one and an early run cannot corrupt a game that has started.
     - cron: '23 5 * * *'    # 12:23am ET nominal -> ~8:20am ET actual — the morning lens build
-    - cron: '23 14 * * *'   # 10am ET  — morning slate build (Odds + context + Jerry)
+    # ══ 2026-12-09 · BUMPED 14:23 -> 09:23 UTC SO THE LATE LANDING IS ON TIME ══
+    # ANDY: "maybe we bump the run to happen earlier so when it runs late
+    # maybe it will be on time of when it should run."
+    #
+    # This slot carries the odds pull, the context build AND the externals
+    # money-flow pull. At 14:23 UTC its measured median landing is 16:49 ET
+    # -- after the early tips, and hours after Andy curates. On 12-09 the
+    # board was built by hand at 11:20 ET because this slot had not landed:
+    # ncaab_game_context held 0 rows for a 38-game slate and every
+    # close-price column read 0/38.
+    #
+    # Measured offset for this hour is +7.44h, so 09:23 UTC lands ~12:00 ET
+    # median -- flow and prices before the card is curated instead of after.
+    #
+    # 05:23 UTC remains the floor and this is well above it: UTC 00:00-04:59
+    # is the PREVIOUS ET day, so an on-time pre-05:00 firing would build
+    # yesterday's slate over today's. An on-time firing here lands 04:36 ET,
+    # still the correct date. Early is otherwise safe by this file's own
+    # rule: every build step is an upsert, the enrichers refuse past dates
+    # and tipped games, and the 20:23 slot still refines this one.
+    - cron: '23 9 * * *'    # 04:23 ET nominal -> ~12:00 ET actual — slate build (Odds + context + Jerry + externals)
     - cron: '23 20 * * *'   # 4pm  ET  — pre-tip refresh (Odds movement, externals)
     - cron: '23 11 * * *'   # 7am  ET  — overnight resolver (last night's finals + cohorts)
     - cron: '23 15 * * 1'   # 11am ET Mon — weekly KenPom refresh (uses existing ncaab_pipeline.py)
@@ -202,7 +222,7 @@ jobs:
               # silent-fallthrough this block's own header warns about -- it
               # is how kenpom_only stayed dead from August to 11-03. Explicit
               # now, so a future edit to the default cannot retire it quietly.
-              '23 14 * * *')  echo "mode=full"          >> $GITHUB_OUTPUT ;;
+              '23 9 * * *')   echo "mode=full"          >> $GITHUB_OUTPUT ;;
               '23 11 * * *')  echo "mode=resolver_only" >> $GITHUB_OUTPUT ;;
               '23 20 * * *')  echo "mode=card_only"     >> $GITHUB_OUTPUT ;;
               '23 15 * * 1')  echo "mode=kenpom_only"   >> $GITHUB_OUTPUT ;;
