@@ -136,7 +136,8 @@ def market_is_posted(ctx_row: dict, market) -> tuple[bool, str]:
                    'the books do not carry it' % (m, '/'.join(cols)))
 
 
-def pick_is_actionable(pick: dict, ctx_row: dict) -> tuple[bool, str]:
+def pick_is_actionable(pick: dict, ctx_row: dict,
+                       sport: str = None) -> tuple[bool, str]:
     """Can a subscriber actually place this pick? (ok, reason).
 
     Two independent ways to fail, and the distinction is what tells a repair
@@ -159,7 +160,7 @@ def pick_is_actionable(pick: dict, ctx_row: dict) -> tuple[bool, str]:
         return False, ('NO_LINE: %s is posted on this game but the pick '
                        'carries line=None — repairable from the row, see '
                        'repair_spread_labels.py' % m)
-    ok, why = _priced_market_is_playable(pick, ctx_row, m)
+    ok, why = _priced_market_is_playable(pick, ctx_row, m, sport)
     if not ok:
         return False, why
     return True, 'ok'
@@ -199,6 +200,10 @@ def pick_is_actionable(pick: dict, ctx_row: dict) -> tuple[bool, str]:
 #:   * ml favourites at -7.44% (n=442, 2SE +/-9.1%). Negative but does not
 #:     clear, and retiring the whole ml side product is Andy's call, not a
 #:     gate's.
+#: Sports whose side-pick line integrity has actually been measured.
+#: Add one only with its own numbers -- NOT because the rule sounds
+#: general. NFL/NBA/NHL/NCAAF/MLB are unmeasured as of 2026-12-09.
+_LINE_INTEGRITY_SPORTS = ('NCAAB',)
 _LINE_TOL = 1.0
 _LINED_SIDE_MARKETS = ('spread', 'rl', 'puckline', 'pl', 'runline')
 
@@ -221,12 +226,20 @@ def _posted_side_line(ctx_row: dict, side: str):
     return cs if str(side).upper() == 'HOME' else -cs
 
 
-def _priced_market_is_playable(pick: dict, ctx_row: dict, m: str) -> tuple[bool, str]:
+def _priced_market_is_playable(pick: dict, ctx_row: dict, m: str,
+                               sport: str = None) -> tuple[bool, str]:
     # Refuse a side pick whose stored line is not the posted one.
     #
     # Fails OPEN on anything it cannot read: an absent price is already the
     # UNQUOTED case above, and a gate that refuses on a missing column is a
     # gate that empties the board on a late odds pull.
+    sp = str(sport or ctx_row.get('sport') or '').upper()
+    if sp not in _LINE_INTEGRITY_SPORTS:
+        # Measured on NCAAB only. An NCAAB threshold applied to a sport
+        # nobody measured is a guard with a blast radius bigger than its
+        # evidence, and this module's own rule is that "I was not told" is
+        # not evidence -- so an unknown sport passes rather than goes dark.
+        return True, 'ok'
     side = str(pick.get('side') or '').upper()
     if side not in ('HOME', 'AWAY') or m not in _LINED_SIDE_MARKETS:
         return True, 'ok'

@@ -1489,7 +1489,8 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
         # and for why it fails open on an unmapped sport.
         try:
             from posted_market_gate import pick_is_actionable as _actionable
-            _ok, _why = _actionable(result.get('primary_play') or {}, g)
+            _ok, _why = _actionable(result.get('primary_play') or {}, g,
+                                    sport='NCAAB')
             if not _ok:
                 _pp = dict(result.get('primary_play') or {})
                 _pp['_unactionable'] = _why
