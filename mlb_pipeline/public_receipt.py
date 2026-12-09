@@ -450,8 +450,33 @@ def _live_keys(payload: list):
             try:
                 resp = requests.get(
                     f'{SB}/rest/v1/public_receipts', headers=H_READ,
+                    # ══ 2026-12-09 · A GUARD CANNOT READ A COLUMN IT
+                    # DID NOT SELECT ════════════════════════════════
+                    # `matchup` and `pick_side` were absent here, and
+                    # BOTH bet-level guards below read them off these
+                    # live rows:
+                    #
+                    #   gid_of_matchup needs `matchup` to bridge a row
+                    #   carrying only the name into the game_id key
+                    #   space. Unselected, _norm_matchup returned ''
+                    #   for every live row, the map stayed EMPTY, and
+                    #   the POTD slot (NULL game_id) keyed on
+                    #   'nebraska @ penn st.' while its twin keyed on
+                    #   a483a720... -- the two key spaces the
+                    #   bet_identity docstring warns about. That is how
+                    #   Penn St. +8.5 was minted onto sweat_card twice
+                    #   on 12-08 and again at 04:58 on 12-09.
+                    #
+                    #   void_src keys on `pick_side`, so every live key
+                    #   was built with the string 'None' against a
+                    #   payload's real 'HOME'/'AWAY' -- the B303
+                    #   void-identical guard could never match.
+                    #
+                    # Selecting a column is part of the guard
+                    # ([[feedback_a_gate_reading_an_unselected_column_always_passes]]).
                     params={'select': 'source_id,result,game_id,market,'
-                                      'pick_label,pick_line',
+                                      'pick_label,pick_line,pick_side,'
+                                      'matchup',
                             'sport': f'eq.{sport}', 'surface': f'eq.{surf}',
                             'game_date': f'eq.{gd}',
                             'limit': '1000', 'offset': str(off)},
