@@ -70,15 +70,35 @@ capture landed 12:24 PM ET and a board built at 08:31 showed nothing.
   gap** ("books haven't posted yet" was fabricated and wrong). Say what the
   query returned and at what time.
 
-### A stored feature column may have been written AFTER the game
+### A LATE STAMP IS NOT ALWAYS A LEAKED VALUE — check per column
 
-`team_form_enriched_at` is **+1 day past `game_date` on 86.5%** of NCAAB
-context rows. So `home_efg_o/d`, `*_tempo`, `home_record`,
-`*_season_ats_wins` and `*_ats_l10_*` include the game being predicted, and
-fitting or backtesting on them is invalid. Run
-`python audit_column_write_lag.py --days 35` (detector, exit 1 = finding)
-before trusting any of them. Derive what you can walk-forward from final
-scores instead. See B299.
+Run `python audit_column_write_lag.py --days 35` (detector, exit 1 =
+finding) before trusting any stored feature. But read its output per
+column: the stamp tells you WHEN a row was touched, not whether the value
+saw the game. Measured 2026-12-09 on 1,524 settled NCAAB rows:
+
+| stamp | late | governs | verdict |
+|-------|------|---------|---------|
+| `team_form_enriched_at` | **86.0%** (1310/1524) | `*_ats_l10_*`, `*_ml_l10_*`, `*_ou_l10_*`, `h2h_last5_*`, wins/losses/covers | **values SAFE** |
+| `team_trends_updated_at` | 67.4% (1018/1511) | `team_season_trends` reads | treat as suspect |
+| `updated_at` / `fetched_at` | **1.5%** (23/1524) | `home_efg_o/d`, `*_tempo`, `*_adj_oe/de`, `*_sos` | **backtestable** |
+
+Why the 86% stamp does not contaminate what it governs:
+`enrich_team_form_universal.py` computes every column it writes from
+`game_date lt.{game_date}` — a strict prior-games bound (see the
+`and=(game_date.lt.X,game_date.gte.Y)` note at its line ~204). Re-running
+it the next day recomputes the SAME window, so the row gets re-stamped
+without the value ever including the game. It writes ONLY record/h2h
+columns — it does not write efg, tempo or adj_oe at all.
+
+Those ratings columns come from `ncaab_game_context.py` at slate build and
+are governed by `updated_at`, late on 1.5%. So a season-wide backtest on
+the ratings is valid; the thing to avoid is `team_trends_updated_at`.
+
+This entry replaced a blanket "fitting or backtesting on them is invalid"
+that named efg/tempo under the wrong stamp and blocked work for no reason.
+Derive walk-forward from final scores where a column is genuinely suspect.
+See B299.
 
 - **Morning audit canonical order**: Sweat Card → POTD → Jerry → Prop → Steam Room. Show ungraded plays.
 - **LR daily verify**: shadow must be distinct per game today. If all games have the same p_home_win, that's the stale-shadow bug — investigate before publishing.
