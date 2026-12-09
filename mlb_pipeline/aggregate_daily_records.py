@@ -270,8 +270,18 @@ def _load_props_by_sport(date: str, sport: str) -> dict:
     return by_key
 
 
-def agg_sharp_card_from_receipts(date: str) -> list[dict] | None:
-    """Sharp Card record counted from public_receipts, not re-graded.
+def _card_record_from_receipts(date: str, surface: str) -> list[dict] | None:
+    """A curated card's record, counted from public_receipts, not re-graded.
+
+    Parameterized by surface on 2026-12-09. sweat_card had NO aggregator at
+    all, so daily_surface_records held zero rows for the dashboard Andy
+    curates every day -- only the rolled-up windows in surface_records. The
+    counting logic is identical for both cards, so it is shared rather than
+    copied; sharp_card's behaviour is unchanged.
+
+    The two surfaces stay SEPARATE rows and are never summed: a play on both
+    cards is one wager with two receipts (they differ only in `surface`), so
+    pooling them double-counts. Different denominators, different discipline.
 
     ══ 2026-10-04 · AN IMMUTABLE RECORD CANNOT BE DERIVED FROM A MUTABLE ONE ══
     Andy: "still not seeing all plays from the Sharp yesterday graded, only see
@@ -304,10 +314,10 @@ def agg_sharp_card_from_receipts(date: str) -> list[dict] | None:
         _r = requests.get(
             f'{SB}/rest/v1/public_receipts', headers=H_READ, timeout=45,
             params={'select': 'sport,market,pick_label,tier,result,pick_odds',
-                    'game_date': f'eq.{date}', 'surface': 'eq.sharp_card',
+                    'game_date': f'eq.{date}', 'surface': f'eq.{surface}',
                     'limit': 1000, 'offset': _off})
         if _r.status_code != 200:
-            print(f'  ⚠ sharp_card receipts read {_r.status_code} — not aggregating')
+            print(f'  ⚠ {surface} receipts read {_r.status_code} — not aggregating')
             return None
         _chunk = _r.json()
         rows += _chunk
@@ -345,7 +355,7 @@ def agg_sharp_card_from_receipts(date: str) -> list[dict] | None:
          'won': 0.0, 'detail': []}
     for sport, b in sorted(per_sport.items()):
         out.append({
-            'surface': 'sharp_card', 'sport': sport, 'record_date': date,
+            'surface': surface, 'sport': sport, 'record_date': date,
             'wins': b['w'], 'losses': b['l'], 'pushes': b['p'],
             'units_bet': round(b['bet'], 2), 'units_won': round(b['won'], 2),
             'pick_count': b['shipped'],
@@ -363,7 +373,7 @@ def agg_sharp_card_from_receipts(date: str) -> list[dict] | None:
     # meaning without anything looking broken.
     if per_sport:
         out.append({
-            'surface': 'sharp_card', 'sport': 'ALL', 'record_date': date,
+            'surface': surface, 'sport': 'ALL', 'record_date': date,
             'wins': t['w'], 'losses': t['l'], 'pushes': t['p'],
             'units_bet': round(t['bet'], 2), 'units_won': round(t['won'], 2),
             'pick_count': t['shipped'],
@@ -373,6 +383,21 @@ def agg_sharp_card_from_receipts(date: str) -> list[dict] | None:
                        'shipped': t['shipped']},
         })
     return out or None
+
+
+def agg_sharp_card_from_receipts(date: str) -> list[dict] | None:
+    """The Sharp (Steam Room slate) record, from receipts."""
+    return _card_record_from_receipts(date, 'sharp_card')
+
+
+def agg_sweat_card_from_receipts(date: str) -> list[dict] | None:
+    """Sweat Card (dashboard top-8) record, from receipts.
+
+    2026-12-09: added. aggregate_daily_records had aggregators for
+    sharp_card, ledger, ladder, potd, dawg_of_day, daily_degen, ncaaf_card,
+    the prop tiers and the transparency surfaces -- and none for sweat_card,
+    so `daily_surface_records` held no sweat_card row on any date."""
+    return _card_record_from_receipts(date, 'sweat_card')
 
 
 def agg_sharp_card(date: str) -> list[dict] | None:
@@ -1229,6 +1254,9 @@ AGGREGATORS = [
     # held 23. agg_sharp_card is kept below for reference and rollback; it is
     # no longer the source of the record.
     ('sharp_card', agg_sharp_card_from_receipts),
+    # 2026-12-09: the Sweat Card had no daily aggregator at all. Same
+    # counting path as sharp_card, separate row -- never summed with it.
+    ('sweat_card', agg_sweat_card_from_receipts),
     ('ledger', agg_ledger),        # returns LIST
     ('ladder', agg_ladder),
     ('potd', agg_potd),
