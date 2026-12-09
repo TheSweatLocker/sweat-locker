@@ -1634,7 +1634,42 @@ def sweat_card_rows(card: dict, game_date: str) -> list[dict]:
             _k = (sp, market, str(anchor))
             if _k in _seen:
                 continue
+            # ══ 2026-12-08 · THE POTD SLOT COUNTED ITS BET TWICE ═════════
+            # Andy: "Make sure Swaeat card items arent being counted twice".
+            #
+            # The POTD occupies a top_8 slot AND is its own surface, so on
+            # 12-08 Penn St. +8.5 held FOUR receipts: sweat_card/spread and
+            # sharp_card/spread (both intended -- two surfaces, two
+            # denominators), potd/potd (intended, the POTD's own record),
+            # and sweat_card/POTD -- a SECOND sweat_card row for the same
+            # bet. The sweat_card denominator therefore counted that bet
+            # twice, and it was a loss, so the card read 7-3 / +33.03% when
+            # the nine distinct bets were 7-2 / +47.8%.
+            #
+            # The slot keys could never collide: market was 'potd' against
+            # 'spread' and the anchor was the DATE against the game_id, so
+            # neither `_seen` nor the one-wager-one-receipt detector could
+            # see them as one wager. A card slot is not an identity -- the
+            # BET is ([[feedback_a_label_is_not_a_market]]).
+            #
+            # So a second key is kept on the bet itself. The POTD keeps its
+            # own `potd` surface row, which is where its record belongs;
+            # what goes away is the duplicate inside sweat_card.
+            _bet = None
+            if it.get('game_id') and not it.get('prop_type'):
+                _side = str(it.get('side') or it.get('pick_side') or '').upper()
+                _ln = it.get('line')
+                try:
+                    _ln = None if _ln is None else float(_ln)
+                except (TypeError, ValueError):
+                    _ln = None
+                _lbl = str(label).strip().lower()
+                _bet = (sp, str(it.get('game_id')), _lbl, _side, _ln)
+                if _bet in _seen:
+                    continue
             _seen.add(_k)
+            if _bet is not None:
+                _seen.add(_bet)
             # ══ 2026-10-04 · A PROP RECEIPT MUST CARRY ITS OWN IDENTITY ══
             # These rows were written with player_name, prop_type, pick_line
             # and pick_side ALL NULL, with everything packed into source_id as
