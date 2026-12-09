@@ -79,24 +79,88 @@ PROPS_TABLE = {
 }
 
 
+def _norm_team(s) -> str:
+    """Loose team key: case, punctuation and St./State folded."""
+    s = str(s or '').lower().replace('.', '').replace('&', 'and').replace("'", '')
+    for a, b in (('saint ', 'st '), ('state', 'st'), ('university', '')):
+        s = s.replace(a, b)
+    return ' '.join(s.split())
+
+
+def fixture_key(game_date, away_team, home_team) -> str:
+    """A key both tables can produce: date + normalized away@home."""
+    return f'{str(game_date)[:10]}|{_norm_team(away_team)}@{_norm_team(home_team)}'
+
+
 def load_results(sport: str, since: str) -> dict:
+    """game_id -> result row, AND fixture_key -> the same row.
+
+    ══ 2026-12-09 · ONE RUNG, TWO KEY SPACES ═══════════════════════════════
+    Rung 73 (NCAAB spread, "Penn St. +8.5", 12-08) sat ungraded with
+    ladder_state reading "waiting for the next qualifier" and
+    active_rung_id NULL, while the game had been final for a day.
+
+    The rung carries the game_id it was qualified from —
+    `a483a7201810ca0e957934ef0225ac12`, the md5 that `ncaab_game_context`
+    uses. `ncaab_game_results` keys the same fixture
+    `ncaab_20261208_Nebraska_Penn_St.`. So the caller's
+    `results_by_sport[sport][rung['game_id']]` returned None, `res` was
+    empty, and grade_rung bailed at its `if not res` guard — silently, the
+    way every two-key-space miss in this repo has been silent
+    (feedback_two_tables_two_key_spaces, and the line_history join that the
+    owner-night backfill hit the same day).
+
+    It only surfaced now because rung 73 is the FIRST `spread` rung: every
+    earlier rung was `ml` (which needs the result row but came from sports
+    whose context and results share a key) or `prop` (graded from the props
+    table and never touching this dict).
+
+    So the dict carries both keys and the lookup can fall back on the
+    fixture. A rung whose game_id is from another key space still grades.
+    """
     tbl = RESULTS_TABLE.get(sport)
     if not tbl: return {}
     r = requests.get(f'{SB}/rest/v1/{tbl}', headers=H_READ,
         params={'game_date': f'gte.{since}',
-                'select': 'game_id,home_score,away_score,home_team,away_team'},
+                'select': 'game_id,game_date,home_score,away_score,home_team,away_team'},
         timeout=30)
     if r.status_code != 200: return {}
     out = {}
     for row in r.json():
-        gid = row.get('game_id')
         hs = row.get('home_score'); aws = row.get('away_score')
-        if gid and hs is not None and aws is not None:
-            out[gid] = {
-                'home_score': int(hs), 'away_score': int(aws),
-                'home_team': row.get('home_team'), 'away_team': row.get('away_team'),
-            }
+        if hs is None or aws is None:
+            continue
+        rec = {
+            'home_score': int(hs), 'away_score': int(aws),
+            'home_team': row.get('home_team'), 'away_team': row.get('away_team'),
+        }
+        gid = row.get('game_id')
+        if gid:
+            out[gid] = rec
+        fk = fixture_key(row.get('game_date'), row.get('away_team'), row.get('home_team'))
+        # Never let a fixture key shadow a real game_id, and never overwrite
+        # one fixture's row with another's.
+        out.setdefault(fk, rec)
     return out
+
+
+def result_for_rung(rung: dict, by_key: dict):
+    """The result row for this rung: by game_id, else by its fixture.
+
+    `matchup` is stored "Away @ Home". A rung with neither a usable game_id
+    nor a parseable matchup returns None, which grade_rung already treats as
+    unresolvable.
+    """
+    if not by_key:
+        return None
+    hit = by_key.get(rung.get('game_id'))
+    if hit is not None:
+        return hit
+    mu = str(rung.get('matchup') or '')
+    if '@' not in mu:
+        return None
+    away, home = mu.split('@', 1)
+    return by_key.get(fixture_key(rung.get('game_date'), away.strip(), home.strip()))
 
 
 def grade_rung(rung: dict, res: dict, dry_run: bool = False) -> Optional[str]:
@@ -433,7 +497,7 @@ def run(since: str, dry_run: bool = False) -> tuple:
     graded = 0
     ungradeable: list = []
     for rung in pending:
-        res = results_by_sport.get(rung['sport'], {}).get(rung['game_id'])
+        res = result_for_rung(rung, results_by_sport.get(rung['sport'], {}))
         # Prop rungs resolve from mlb_pipeline_props, so a missing
         # mlb_game_results row must not skip them (see grade_rung).
         if not res and rung.get('market') != 'prop':
