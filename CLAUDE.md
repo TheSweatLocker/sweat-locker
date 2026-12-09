@@ -98,3 +98,48 @@ scores instead. See B299.
 ## When in doubt
 
 Ask Andy. Silent assumptions on player teams, tier gates, or pick composition have cost real money and real credibility. A 30-second question beats a fabricated play in a public post.
+
+## THE DAILY OWNER-CARD ROUTINE (run it, don't rediscover it)
+
+Andy hand-curates the POTD, Sweat Card and The Sharp **every day**. He has
+twice called out the rediscovery itself as the defect: *"we do this every
+day and your turning this into a 30 minute exercise"*, *"you forget to do
+basic shit we do every day"*.
+
+**One declared pick must land in FOUR stores. Writing one and verifying it
+proves nothing about the other three.** On 2026-12-09 the receipts were
+right, the Sweat Card blob was right, and the app still showed the engine's
+NHL pick as POTD because `best_bet_<date>` was never touched.
+
+| store | holds | shape |
+|-------|-------|-------|
+| `public_receipts` | the RECORD | written by `log_owner_card.py` |
+| `jerry_cache.sweat_card_<date>` | the card | `top_8`, `unified_top_picks`, `potd`, `potd_narrative` |
+| `jerry_cache.best_bet_<date>` | **the POTD the app SHOWS** | `anchor:'manual_owner_pick'`, `leanDisplay` |
+| `jerry_cache.sharp_card_<date>` | The Sharp | **`items` + `count`**, NOT `top_8`; row may not exist; NOT NULL game_id/sport/narrative |
+
+Order:
+
+1. `ncaab_odds_pull.py` (prices) → `ncaab_game_context.py` → `build_game_snapshot_page.py --date <d> --out <p>`
+2. Money flow is `pull_externals_ncaab.py`; its LAST step is
+   `compute_align_status_ncaab.py`. **If flow reads 0/N, re-run that step
+   alone** — don't repeat the 3-minute scrape.
+3. **Wait for Andy to call the card FINAL.** Never log a draft: on 12-08 the
+   record ended up with 4 plays he cut and missing 2 he added.
+4. `log_owner_card.py --card card.json --dry-run` then `--apply`. It refuses
+   unmatched fixtures rather than guessing — expect to fix opponent names.
+5. `apply_owner_card_to_blob.py --date <d> --potd "<exact pick_label>"
+   --narrative <file> --sharp --apply` — covers the three cache stores.
+6. **Verify every write by READ-BACK.** A PostgREST 200 does not prove a
+   jsonb column moved, and `audit` / `pick_line` on a published receipt are
+   immutable: they return 200 and silently keep the old value.
+
+Overwrite protection is `_owner_curated` on each payload; both card
+generators import `preserve` from `owner_curation_lock`, but only
+`apply_owner_card_to_blob.py` writes the key. Known gap: `SHARP_OWNED`
+excludes `potd`, so a Sharp rebuild carries the engine's POTD there.
+
+**Not defects, don't chase them:** money flow and all four close-price
+columns read 0/N in the ET morning (cron lands midday+), and the NCAAB
+clean-evidence gate can never pass, so the factor doc correctly says "No
+clean forward evidence exists yet".

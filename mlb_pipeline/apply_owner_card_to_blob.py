@@ -234,6 +234,71 @@ def main() -> int:
         return 1
     print('  written and verified by read-back')
 
+    # ══ THE POTD THE APP SHOWS LIVES IN best_bet_<date> ════════════════
+    # NOT in sweat_card_<date>.potd. Setting that field and verifying it by
+    # read-back proved nothing: on 12-09 the app still showed
+    # "Dallas Stars ML (Jerry 62)" because best_bet_2026-12-09 carried
+    # anchor 'jerry_synthesis_v1' from the engine. jerry_anchor_potd writes
+    # jerry_cache cache_key=best_bet_<gd> plus daily_best_bet_history, and
+    # the 12-08 owner POTD lived there with anchor 'manual_owner_pick'.
+    # Two stores for one pick, and only one of them is on screen.
+    if potd:
+        bkey = f'best_bet_{a.date}'
+        brows = get('jerry_cache', select='data,narrative',
+                    cache_key=f'eq.{bkey}')
+        bb = {}
+        if brows:
+            bb = brows[0]['data']
+            if isinstance(bb, str):
+                bb = json.loads(bb)
+        g = potd['game']
+        bb.update({
+            'game': g,
+            'sport': potd['sport'],
+            'score': {'total': potd['score']['total'], 'source': 'manual'},
+            'anchor': 'manual_owner_pick',
+            '_source': 'manual',
+            '_manual': {'at': dt.datetime.now(dt.timezone.utc).isoformat(),
+                        'by': 'andy',
+                        'why': (potd.get('_manual') or {}).get('why')},
+            'matchup': g.get('matchup'),
+            'confidence': 'lean',
+            'generatedAt': a.date,
+            'leanDisplay': potd['pick'],
+            'pipelineGenerated': False,
+            'result': bb.get('result') or 'Pending',
+        })
+        if a.narrative:
+            bb['narrative'] = Path(a.narrative).read_text(
+                encoding='utf-8').strip()
+        body = {'data': bb,
+                'narrative': f'Play of the Day: {g.get("matchup")} | '
+                             f'{potd["pick"]}'}
+        if brows:
+            rb = requests.patch(
+                f'{SB}/rest/v1/jerry_cache?cache_key=eq.{bkey}', headers=HW,
+                data=json.dumps(body), timeout=120)
+        else:
+            body.update({'cache_key': bkey, 'game_id': bkey,
+                         'sport': potd['sport']})
+            rb = requests.post(f'{SB}/rest/v1/jerry_cache', headers=HW,
+                               data=json.dumps(body), timeout=120)
+        if rb.status_code not in (200, 201, 204):
+            print(f'  BEST_BET WRITE FAILED {rb.status_code}: '
+                  f'{rb.text[:200]}')
+            return 1
+        bc = get('jerry_cache', select='data', cache_key=f'eq.{bkey}')
+        b3 = bc[0]['data']
+        if isinstance(b3, str):
+            b3 = json.loads(b3)
+        okb = (b3.get('leanDisplay') == potd['pick']
+               and b3.get('anchor') == 'manual_owner_pick')
+        print(f'  {bkey}: leanDisplay={b3.get("leanDisplay")!r} '
+              f'anchor={b3.get("anchor")!r} verified={okb}')
+        if not okb:
+            print('  !! BEST_BET WRITE DID NOT STICK')
+            return 1
+
     # ══ THE SHARP IS A SEPARATE CACHE KEY WITH A SEPARATE SHAPE ═════════
     # SHARP_OWNED is ('_owner_curated', 'count', 'items') -- `items`, not
     # `top_8`. On 12-09 sharp_card_2026-12-09 did not exist AT ALL while
