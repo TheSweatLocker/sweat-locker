@@ -352,18 +352,51 @@ def find_game_side(slate: list, team_hint: str) -> tuple[Optional[str], Optional
 
 
 def load_ncaab_alias_map() -> dict:
-    """Map full team name → canonical abbrev via ncaab_team_aliases."""
+    """Map every known team name → canonical name via ncaab_team_aliases.
+
+    ══ 2026-12-09 · THE ALIAS MAP WAS EMPTY BECAUSE OF ONE DEAD COLUMN ══
+    This selected `canonical_name,full_name,odds_api_name`. There is no
+    `full_name` column on ncaab_team_aliases -- the live columns are
+    alt_names, bart_name, canonical_name, conference, espn_id, kenpom_name,
+    mascot, odds_api_name. So PostgREST answered 400 ("column
+    ncaab_team_aliases.full_name does not exist"), the `!= 200` branch
+    returned {}, and the puller ran its whole slate with ZERO aliases:
+    2026-12-09 printed "aliases: 0 name→abbrev mappings" and then
+    `overall=no_data markets=0` on all 38 games while the same run reported
+    523 games with S&O snapshots available. The data was there; nothing
+    could be joined to it.
+
+    One absent column in a select silences the whole map, because the
+    failure mode is a SILENT EMPTY DICT, not an error
+    ([[feedback_a_fallback_select_must_degrade_per_column]]).
+
+    `mascot` is deliberately NOT a source of names here. Resolving a bare
+    mascot onto a school is what wrote 178 fabricated fixtures into
+    ncaab_game_results ([[feedback_ncaab_game_results_holds_fabricated_fixtures]]).
+    """
     r = requests.get(
-        f'{SB}/rest/v1/ncaab_team_aliases?select=canonical_name,full_name,odds_api_name',
+        f'{SB}/rest/v1/ncaab_team_aliases'
+        '?select=canonical_name,odds_api_name,kenpom_name,bart_name',
         headers=H_READ, timeout=15,
     )
-    if r.status_code != 200: return {}
+    if r.status_code != 200:
+        print(f'  ! alias map read failed {r.status_code}: {r.text[:120]}')
+        return {}
     aliases = {}
     for row in r.json():
         canon = row.get('canonical_name')
-        for field in ('full_name', 'odds_api_name'):
+        if not canon:
+            continue
+        aliases[canon] = canon
+        for field in ('odds_api_name', 'kenpom_name', 'bart_name'):
             n = row.get(field)
-            if n and canon: aliases[n] = canon
+            if n:
+                aliases[str(n)] = canon
+        # alt_names is NOT read: it holds identity names AND bare mascots
+        # in one array ('Mustangs' -> Cal Poly), and a mascot resolved onto a
+        # school is what wrote 178 fabricated fixtures. Identity names only.
+    if not aliases:
+        print('  ! alias map is EMPTY despite a 200 -- refusing to pretend')
     return aliases
 
 
