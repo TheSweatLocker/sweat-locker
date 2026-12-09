@@ -151,6 +151,10 @@ def main() -> int:
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('--force', action='store_true',
                     help='overwrite a payload already owner-curated')
+    ap.add_argument('--narrative', default=None,
+                    help='path to the POTD write-up (markdown)')
+    ap.add_argument('--sharp', action='store_true',
+                    help='also write sharp_card_<date> (The Sharp)')
     a = ap.parse_args()
     key = f'sweat_card_{a.date}'
     top, potd, st = build(a.date, a.potd)
@@ -187,6 +191,13 @@ def main() -> int:
     blob['unified_top_picks'] = top
     if potd:
         blob['potd'] = potd
+    if a.narrative:
+        txt = Path(a.narrative).read_text(encoding='utf-8').strip()
+        if not txt:
+            print('REFUSED: narrative file is empty')
+            return 1
+        blob['potd_narrative'] = txt
+        print(f'  potd_narrative: {len(txt)} chars')
     blob['_owner_curated'] = {
         'n': len(top), 'at': a.date, 'by': 'Andy',
         'note': 'hand-declared; every tuple DB-verified pre-tip by '
@@ -222,6 +233,77 @@ def main() -> int:
         print('  !! WRITE DID NOT STICK')
         return 1
     print('  written and verified by read-back')
+
+    # ══ THE SHARP IS A SEPARATE CACHE KEY WITH A SEPARATE SHAPE ═════════
+    # SHARP_OWNED is ('_owner_curated', 'count', 'items') -- `items`, not
+    # `top_8`. On 12-09 sharp_card_2026-12-09 did not exist AT ALL while
+    # 12 sharp_card receipts did, so the Steam Room had no payload to
+    # render. Writing only the sweat key leaves The Sharp empty.
+    if a.sharp:
+        skey = f'sharp_card_{a.date}'
+        items = []
+        for it in top:
+            items.append({
+                'id': int(it['source_key']),
+                'why': it.get('narrative_hint'),
+                'game': it.get('game'),
+                'line': it.get('line'),
+                'odds': float(it['odds']) if it.get('odds') is not None else None,
+                'pick': it.get('label'),
+                'tier': it.get('tier'),
+                'sport': it.get('sport'),
+                'units': {'TIER1': 1.0, 'TIER2': 0.75,
+                          'TIER3': 0.5}.get(it.get('tier'), 1.0),
+                'manual': True,
+                'market': it.get('market'),
+                'game_id': it.get('game_id'),
+                '_declared_by': 'Andy',
+                'source_table': 'public_receipts',
+                'cell_measured': False,
+            })
+        srows = get('jerry_cache', select='data', cache_key=f'eq.{skey}')
+        sblob = {}
+        if srows:
+            sblob = srows[0]['data']
+            if isinstance(sblob, str):
+                sblob = json.loads(sblob)
+        sblob['items'] = items
+        sblob['count'] = len(items)
+        sblob['_owner_curated'] = dict(blob['_owner_curated'])
+        sblob.setdefault('generated_at',
+                         dt.datetime.now(dt.timezone.utc).isoformat())
+        if srows:
+            rs = requests.patch(
+                f'{SB}/rest/v1/jerry_cache?cache_key=eq.{skey}', headers=HW,
+                data=json.dumps({'data': sblob}), timeout=120)
+        else:
+            # jerry_cache has NOT NULL game_id/sport/narrative -- an
+            # insert of {cache_key, data} alone returns 23502. Shape taken
+            # from the 12-08 row: game_id mirrors cache_key, sport 'ALL'.
+            rs = requests.post(
+                f'{SB}/rest/v1/jerry_cache', headers=HW,
+                data=json.dumps({
+                    'cache_key': skey,
+                    'game_id': skey,
+                    'sport': 'ALL',
+                    'narrative': f'Sharp Card · {a.date} · '
+                                 f'{len(items)} plays (owner-declared)',
+                    'data': sblob}),
+                timeout=120)
+        if rs.status_code not in (200, 201, 204):
+            print(f'  SHARP WRITE FAILED {rs.status_code}: {rs.text[:200]}')
+            return 1
+        sc = get('jerry_cache', select='data', cache_key=f'eq.{skey}')
+        s2 = sc[0]['data']
+        if isinstance(s2, str):
+            s2 = json.loads(s2)
+        okc = len(s2.get('items') or []) == len(items)
+        print(f'  {skey}: items={len(s2.get("items") or [])} '
+              f'count={s2.get("count")} verified={okc} '
+              f'({"created" if not srows else "patched"})')
+        if not okc:
+            print('  !! SHARP WRITE DID NOT STICK')
+            return 1
     return 0
 
 
