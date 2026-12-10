@@ -86,6 +86,10 @@ SLATE_TABLE = 'factor_forward_slates'
 # inverts every row this script writes.
 HANDICAP_SPORTS = {'NCAAB', 'NBA', 'NHL', 'NCAAF'}
 
+#: The same home-court term compute_margin_strength.py fits SRS with
+#: (SPORT_CFG['NCAAB']['hfa']). Zero at a neutral site.
+NCAAB_HFA = 3.0
+
 # walk-forward hit rates over 8,866 NCAAB games, for the factors that could
 # be rebuilt from final scores. None = not testable on history, so the
 # forward series is the only evidence it will have.
@@ -94,6 +98,10 @@ BASELINE = {
     'my rating gap (raw)': 0.4883,
     'my SOS gap': 0.4903,
     'my SOR gap': 0.4893,
+    # see THE SOR GATE IS THE DOG SIDE below: 0.5775 on n=71 is the
+    # registered expectation, but the control is 'BASELINE dog side'
+    # on the SAME nights, not BREAKEVEN.
+    'SOR vs market (gate 12)': 0.5909,
     'my season ATS gap': 0.4875,
     'my venue ATS gap': 0.4858,
     'my win% gap': 0.4904,
@@ -128,6 +136,7 @@ LEAK_PRONE = {
     'turnover edge', 'off-reb edge', 'FT-rate edge',
     'offence rating gap', 'defence rating gap', 'adj_em vs market',
     'feed SOS gap', 'feed SOR gap', 'height edge', 'rest edge',
+    'SOR vs market (gate 12)',
     'stored cover% gap', 'h2h avg margin',
     'my win% gap', 'my season ATS gap', 'my venue ATS gap',
     'my rating vs market', 'my rating gap (raw)', 'my SOS gap', 'my SOR gap',
@@ -274,6 +283,13 @@ def side_factors(g):
     put('my SOS gap', gap('my_home_sos', 'my_away_sos'))
     put('feed SOS gap', gap('home_sos', 'away_sos'))
     put('feed SOR gap', gap('home_sor', 'away_sor'))
+    # RAW, not a vote: the direction is the deviation from tonight's
+    # own median, and the magnitude is the whole claim. RAW_GATE holds
+    # the 12-point threshold. HFA is zero at a neutral site.
+    sorgap = gap('home_sor', 'away_sor')
+    if sorgap is not None and cs is not None:
+        hfa = 0.0 if g.get('is_neutral_site') else NCAAB_HFA
+        v['SOR vs market (gate 12)'] = ('RAW', sorgap + hfa + cs)
     put('own eFG gap', gap('home_efg_o', 'away_efg_o'))
     ed = gap('home_efg_d', 'away_efg_d')
     put('eFG defence (lower better)', None if ed is None else -ed)
@@ -477,6 +493,63 @@ TOTAL_WORD = {1: 'OVER', -1: 'UNDER'}
 #: numbers; below it the raw factors abstain and the build says so.
 MIN_SLATE_FOR_MEDIAN = 6
 
+# ══ 2026-12-10 · THE SOR GATE IS THE DOG SIDE ══════════════════
+# Andy asked for the extreme-SOR-disagreement signal to be
+# pre-registered. Registered below, with its control, because the
+# control is most of the story.
+#
+# The signal: SOR-implied home margin = (home_sor - away_sor) + HFA,
+# where HFA is 3.0 at a home game and ZERO when is_neutral_site -- 283 of
+# 1,728 stored NCAAB games are neutral and adding a home edge to a game
+# with no home team is how a constant offset gets read as an edge
+# ([[feedback_orientation_is_not_a_fact_at_a_neutral_site]],
+# [[feedback_a_constant_offset_was_a_missing_venue_term]]). The market's
+# home margin is -close_spread, so
+#
+#     disagreement = (home_sor - away_sor) + HFA + close_spread
+#
+# demeaned against the MEDIAN OF TONIGHT'S OWN SLATE -- no league constant,
+# and computable before tip -- voting its sign only when |demeaned| >= 12.
+# Measured over the 15 slate dates ncaab_game_context still retains (627
+# graded games -- that is the whole sample, not a window):
+#
+#   gate  0+   312-315  n=627   49.76%  z=-1.31   home-votes 50%
+#   gate  8+    76-63   n=139   54.68%  z=+0.54   home-votes 33%
+#   gate 12+    39-27   n=66    59.09%  z=+1.09   home-votes 17%
+#   gate 14+    26-19   n=45    57.78%  z=+0.72   home-votes 13%
+#
+# The gate was CHOSEN on this sample, so 59.09% is a selected number and
+# z=+1.09 does not clear 2. That alone makes it a candidate, not a finding.
+#
+# The control kills the independence claim. On those same 66 games:
+#
+#   SOR gate 12+ (the signal)   39-27  59.09%  z=+1.09
+#   blind DOG, same games       40-26  60.61%             <-- BETTER
+#
+# and the vote agrees with the dog side on 65 of 66. Splitting on agreement
+# leaves n=1 disagreeing, so there is no residual to measure: the gate is a
+# dog SELECTOR, and the home-vote share falling 50% -> 17% as the gate
+# tightens is that selection, not a view
+# ([[feedback_model_vote_may_be_a_dog_proxy]]).
+#
+# It is still worth a forward series, for exactly one question: does the
+# gate pick BETTER dogs than dogs at large? Dogs at large on this sample are
+# 52.47% (n=627) and 51.09% on |spread| >= 20 (n=92), so the subset is not
+# merely big spreads. The series records 'BASELINE dog side' every night, so
+# that comparison reads straight off the table -- and it is the ONLY
+# comparison that means anything here. Scored against the 52.38% break-even
+# this factor would be credited with the dog bias it inherits.
+#
+# Gate magnitudes, per factor, in points of the demeaned raw value. A
+# RAW factor with no entry votes on any non-zero deviation, as before.
+RAW_GATE = {'SOR vs market (gate 12)': 12.0}
+
+#: factor -> the factor it must BEAT, where the break-even is the wrong
+#: bar. A factor that inherits a known bias has to be scored against
+#: that bias, or the bias is reported as its edge
+#: ([[feedback_a_fade_that_demeaning_reproduces_is_a_bias]]).
+CONTROL = {'SOR vs market (gate 12)': 'BASELINE dog side'}
+
 
 def _median(xs):
     v = sorted(x for x in xs if x is not None)
@@ -502,11 +575,16 @@ def _marker(d):
     return 'VOTE', f(d)
 
 
-def _as_vote(d, ref):
+def _as_vote(d, ref, gate=0.0):
     """Normalise a direction to +1 / -1, or None to abstain.
 
     A RAW value needs a reference; without one it does NOT vote, because
     guessing a direction is how a factor gets a record it never earned.
+
+    `gate` is a minimum deviation from the reference, in the raw value's own
+    units. Below it the factor abstains. A gated factor must therefore carry
+    an n far smaller than the slate size, and that is the point: the gate IS
+    the claim (see RAW_GATE).
     """
     tag, val = _marker(d)
     if val is None:
@@ -515,7 +593,7 @@ def _as_vote(d, ref):
         return 1 if val > 0 else (-1 if val < 0 else None)
     if ref is None:
         return None
-    if abs(val - ref) < 1e-12:
+    if abs(val - ref) < max(gate, 1e-12):
         return None
     return 1 if val > ref else -1
 
@@ -723,12 +801,19 @@ def build(date, sport, factors_json=None):
               or total_factors_for(sport, g))
         rows.append((cs, sr, tr, pre, sv, tv))
 
+    # A RAW factor's reference is the median of the slate's own values.
+    # This pool read _tv ONLY, so a RAW *side* factor could never acquire a
+    # reference and _as_vote abstained on it forever -- silently, with no
+    # row to show it. No side factor was RAW when that was written, so this
+    # is a latent gap being closed, not a behaviour change: every existing
+    # side factor goes through put() and emits a plain +1/-1.
     raw_vals = collections.defaultdict(list)
     for _cs, _sr, _tr, _pre, _sv, _tv in rows:
-        for k, d in (_tv or {}).items():
-            tag, val = _marker(d)
-            if tag == 'RAW' and val is not None:
-                raw_vals[k].append(val)
+        for d_ in (_sv, _tv):
+            for k, d in (d_ or {}).items():
+                tag, val = _marker(d)
+                if tag == 'RAW' and val is not None:
+                    raw_vals[k].append(val)
     refs = {}
     if len(rows) >= MIN_SLATE_FOR_MEDIAN:
         for k, vs in raw_vals.items():
@@ -749,7 +834,7 @@ def build(date, sport, factors_json=None):
                 if k in LEAK_PRONE and not pre:
                     skipped.add(k)
                     continue
-                vote = _as_vote(d, refs.get(k))
+                vote = _as_vote(d, refs.get(k), RAW_GATE.get(k, 0.0))
                 if vote is None:
                     continue
                 counts[(k, 'side', SIDE_WORD[vote])][0 if vote == sr
@@ -761,7 +846,7 @@ def build(date, sport, factors_json=None):
                 if k in LEAK_PRONE and not pre:
                     skipped.add(k)
                     continue
-                vote = _as_vote(d, refs.get(k))
+                vote = _as_vote(d, refs.get(k), RAW_GATE.get(k, 0.0))
                 if vote is None:
                     continue
                 counts[(k, 'total', TOTAL_WORD[vote])][0 if vote == tr
@@ -861,6 +946,34 @@ def report(sport):
     print('  base = the 8,866-game walk-forward hit rate where one exists; '
           '"--" means\n         the column cannot be backtested and this '
           'series is its only evidence.')
+    # A factor with a declared control is scored against THAT, on the same
+    # nights, because its break-even z is inflated by the bias it inherits.
+    for fk, ck in CONTROL.items():
+        for mkt in ('side', 'total'):
+            k, kc = (fk, mkt), (ck, mkt)
+            if k not in agg or kc not in nights:
+                continue
+            w, l = agg[k]
+            n = w + l
+            if not n:
+                continue
+            dates = set(nights[k])
+            cw = sum(a for d, (a, c) in nights[kc].items() if d in dates)
+            cl = sum(c for d, (a, c) in nights[kc].items() if d in dates)
+            cn = cw + cl
+            print(f'\n  CONTROL · {fk} ({mkt})')
+            print(f'    the factor      {w}-{l} n={n:<5} {w / n:6.2%}')
+            if cn:
+                print(f'    {ck[:14]:<14s}  {cw}-{cl} n={cn:<5} '
+                      f'{cw / cn:6.2%}  on the same '
+                      f'{len(dates)} night(s)')
+                d = w / n - cw / cn
+                print(f'    the factor is {d * 100:+.2f} pp vs its control. '
+                      f'Below zero it is\n    picking WORSE than'
+                      f' the bias it '
+                      f'rides, whatever its z says.')
+            else:
+                print(f'    {ck} has no rows on those nights yet')
     return 0
 
 
@@ -898,6 +1011,43 @@ def self_test():
        side_factors({'close_spread': 6.5}).get('BASELINE dog side'), 1)
     ck('home baseline always points HOME',
        side_factors({}).get('BASELINE home side'), 1)
+    # ── the gated SOR factor ───────────────────────────────────────────
+    K = 'SOR vs market (gate 12)'
+    # SOR likes home by 10 + 3 HFA = 13; market says home by 5. +8 to HOME.
+    ck('SOR factor is RAW, not a vote',
+       side_factors({'home_sor': 5.0, 'away_sor': -5.0,
+                     'close_spread': -5.0}).get(K), ('RAW', 8.0))
+    ck('SOR factor drops the HFA at a neutral site',
+       side_factors({'home_sor': 5.0, 'away_sor': -5.0, 'close_spread': -5.0,
+                     'is_neutral_site': True}).get(K), ('RAW', 5.0))
+    ck('SOR factor needs the close to have an opinion',
+       K in side_factors({'home_sor': 5.0, 'away_sor': -5.0}), False)
+    ck('SOR factor needs both ratings',
+       K in side_factors({'home_sor': 5.0, 'close_spread': -5.0}), False)
+    # a RAW value at exactly the slate reference does not vote
+    ck('RAW at the reference abstains', _as_vote(('RAW', 4.0), 4.0), None)
+    # the gate is a MINIMUM deviation: inside it, abstain
+    g12 = RAW_GATE[K]
+    ck('gate abstains inside 12', _as_vote(('RAW', 11.0), 0.0, g12), None)
+    ck('gate votes HOME at +12.5', _as_vote(('RAW', 12.5), 0.0, g12), 1)
+    ck('gate votes AWAY at -12.5', _as_vote(('RAW', -12.5), 0.0, g12), -1)
+    ck('the gate is measured FROM the reference, not from zero',
+       _as_vote(('RAW', 12.5), 10.0, g12), None)
+    ck('an ungated RAW factor still votes on any deviation',
+       _as_vote(('RAW', 0.5), 0.0), 1)
+    ck('no reference means no vote however big the value',
+       _as_vote(('RAW', 99.0), None, g12), None)
+    # the snapshot round-trips the marker through JSON as a LIST, which
+    # is the shape that crashed the NBA path. The gate must hold there.
+    ck('a JSON list marker abstains inside the gate',
+       _as_vote(['RAW', 11.0], 0.0, g12), None)
+    ck('a JSON list marker votes outside the gate',
+       _as_vote(['RAW', 13.0], 0.0, g12), 1)
+    # a RAW factor must never be read off the context row after the games
+    ck('the SOR factor is leak-guarded', K in LEAK_PRONE, True)
+    # the factor is scored against the dog side, not the break-even
+    ck('the SOR factor declares a control',
+       CONTROL.get(K), 'BASELINE dog side')
     # totals
     ck('our total edge over the close points OVER',
        total_factors({'total_edge': 4.0}).get('our total edge'), 1)
