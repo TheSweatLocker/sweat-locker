@@ -120,6 +120,131 @@ MUST_SURVIVE = (
 )
 
 
+
+# ══ 2026-12-09 · CONVICTION IS A PER-SURFACE BAND, NOT A GLOBAL FLOOR ════
+#: (surface) -> ((lo, hi) publishable band, evidence...)
+#:
+#: WHY THIS IS NOT A GLOBAL FLOOR. Pooled over all 14,210 priced wagers a
+#: floor at conviction>=60 looks like the biggest lever in the product: the
+#: dropped side is -4.50% on n=8,119 with both halves within half a point
+#: (-4.25% / -4.76%), worth ~365u. DECOMPOSED BY SURFACE IT INVERTS on every
+#: surface Andy hand-curates:
+#:
+#:   surface      conv 1-59   conv 60-69   conv 70-79   conv 80+
+#:   prop_jerry     -5.35%  CUT  +1.96%      +4.39%      -8.37%  CUT
+#:   game_read      -8.59%  CUT  +0.01%      -8.42%     +18.06%  EDGE
+#:   sharp_card     +9.02%       -17.40%      +1.94%      +0.24%
+#:   sweat_card     +5.26%        -0.01%      -0.62%      -6.57%
+#:   potd           +8.82%        +8.30%      -5.20%      -3.74%
+#:
+#: On sharp_card, sweat_card and potd the 1-59 band is the BEST band, and on
+#: sharp_card 60-69 is the WORST. A global floor at 60 would have cut the
+#: best bucket and kept the worst on all three curated surfaces. That is
+#: rule 4 (the narrowest form of itself) and the same Simpson trap
+#: apply_odds_band_gate.py already records for the MLB -149..-120 price band.
+#: The whole -365u lives on prop_jerry and game_read.
+#:
+#: SO CARDS ARE DELIBERATELY ABSENT from this map. Absence means publishable
+#: at any conviction, which is what the evidence says.
+CONVICTION_BANDS = {
+    'prop_jerry': (
+        (60, 79),
+        {'1-59': (3780, -5.35, 2.95, -6.97, -3.72),
+         '60-69': (2271, +1.96, 3.87, +6.82, -2.90),
+         '70-79': (1177, +4.39, 5.06, +10.14, -1.35),
+         '80+': (632, -8.37, 7.46, -10.41, -6.34)},
+        'BOTH TAILS are cut-qualified and the middle is not: 1-59 is -5.35% '
+        'on n$=3,780 (2SE 2.95, halves -6.97%/-3.72%) and 80+ is -8.37% on '
+        'n$=632 (2SE 7.46, halves -10.41%/-6.34%). Conviction here is a '
+        'BAND, not a ladder -- turning it up past 79 loses money, which is '
+        'why this is not expressed as a floor. Worth ~255u.'),
+    'game_read': (
+        (60, 100),
+        {'1-59': (1496, -8.59, 4.82, -4.34, -12.85),
+         '60-69': (555, +0.01, 6.92, -2.09, +2.10),
+         '70-79': (266, -8.42, 10.12, -5.75, -11.09),
+         '80+': (91, +18.06, 16.76, +22.18, +14.03)},
+        'ONLY the bottom tail is cut: 1-59 is -8.59% on n$=1,496 (2SE 4.82, '
+        'halves -4.34%/-12.85%), worth ~129u. The TOP is the opposite of '
+        'prop_jerry -- 80+ is +18.06% on n$=91 and edge-qualified, both '
+        'halves positive -- so the upper bound is deliberately 100 here. '
+        'Two surfaces, two shapes; they must not be pooled. 70-79 is '
+        '-8.42% but 2SE is 10.12, so it does NOT clear rule 2 and stays '
+        'publishable.'),
+}
+
+#: Measured, negative, and NOT acted on, with the rule each one fails.
+CONVICTION_PENDING = {
+    ('UFC', 'ml', 'dog'): (
+        11, -67.18, 48.97,
+        'Rule 1 (n=11 < 30). UFC ml DOGS are 2-9 at -67.18% with both '
+        'halves negative (-48.00%/-83.17%) and it clears 2SE, but n is a '
+        'third of the bar. Recorded because UFC dogs shipped at PRIME and '
+        'STRONG in both November and December (n$=4 at -74.75%) while UFC '
+        'had no governance of any kind. UFC FAVOURITES are +10.11% on '
+        'n$=38 at 78.9% -- the sport is a favourite-only product on this '
+        'evidence. Revisit at n>=30.'),
+    ('NBA', 'ml', 'dog'): (
+        16, -43.94, 50.34,
+        'Rules 1 and 3 (n=16 < 30, halves -14.12%/-73.75% both negative but '
+        'n per half is 8). Already withdrawn in practice: 15 of 16 carry '
+        'tier COVERAGE.'),
+    ('NCAAB', 'ml', 'dog'): (
+        63, -52.43, 22.65,
+        'Clears rules 1, 2 and 3 (n=63, -52.43%, 2SE 22.65, halves '
+        '-29.61%/-74.53%) but CANNOT BE EXPRESSED HERE: the CUTS key is '
+        '(sport, market, over/under) and carries no fav/dog concept. It is '
+        'already enforced upstream -- 48 of 63 carry tier COVERAGE and the '
+        'ml-dog gate shipped 2026-12-07 in 6b0ffb45. Do not add a second '
+        'enforcement without first checking that one, or the credit for '
+        'someone else\'s fix lands here by accident.'),
+}
+
+
+#: Market spellings that mean the same market. 'fight' is UFC's moneyline.
+_MARKET_ALIASES = {'fight': 'ml', 'moneyline': 'ml', 'puckline': 'rl',
+                   'pl': 'rl', 'runline': 'rl', 'totals': 'total',
+                   'over/under': 'total'}
+
+
+def conviction_verdict(surface, conviction):
+    """-> (publishable: bool, reason: str). Never raises.
+
+    A surface with no declared band is publishable at ANY conviction --
+    absence of a measurement is not evidence of a loss, and the cards are
+    absent on purpose (see CONVICTION_BANDS). A missing or unparseable
+    conviction is also publishable: a gate that fires on a NULL withdraws
+    picks for having no score rather than a bad one.
+    """
+    try:
+        sf = str(surface or '').lower().strip()
+        row = CONVICTION_BANDS.get(sf)
+        if row is None:
+            return True, ''
+        if conviction is None or str(conviction).strip() == '':
+            return True, ''
+        c = float(conviction)
+        # conviction 0 is a WITHDRAWAL, not a low score, and is handled by
+        # whoever set it -- this gate must not re-interpret it as "weak".
+        # feedback_conviction_zero_is_a_withdrawal_not_a_low_score
+        if c == 0:
+            return True, ''
+        (lo, hi), bands, note = row
+        if lo <= c <= hi:
+            return True, ''
+        which = '1-%d' % (lo - 1) if c < lo else '%d+' % (hi + 1)
+        ev = bands.get(which)
+        if ev:
+            n, roi, se2, h1, h2 = ev
+            return False, (f'{sf} conviction {c:.0f} is outside the measured '
+                           f'band {lo}-{hi}: the {which} band is {roi:+.2f}% '
+                           f'on n$={n} at stored odds, 2SE {se2:.2f}, both '
+                           f'halves negative ({h1:+.2f}%/{h2:+.2f}%). {note}')
+        return False, (f'{sf} conviction {c:.0f} is outside the measured '
+                       f'band {lo}-{hi}. {note}')
+    except Exception:                                      # noqa: BLE001
+        return True, ''
+
 def is_anchor(sport, market, direction=None):
     """-> (True, reason) | (False, ''). Never raises.
 
@@ -130,6 +255,12 @@ def is_anchor(sport, market, direction=None):
     try:
         sp = str(sport or '').upper().strip()
         mk = str(market or '').lower().strip()
+        # 2026-12-09 · UFC stores its moneyline as 'fight' on 39 of 54
+        # receipts and 'ml' on the other 15. A rule keyed on 'ml' would have
+        # covered 15 rows and silently skipped 72% of them, which is the
+        # same shape as every other gate here that half-fired on one
+        # writer's spelling. Normalise at the gate, not at each caller.
+        mk = _MARKET_ALIASES.get(mk, mk)
         dr = str(direction or '').lower().strip() or None
         for (c_sp, c_mk, c_dr), ev in CUTS.items():
             if c_sp != sp or c_mk != mk:
@@ -196,6 +327,73 @@ def self_test() -> int:
     # PENDING must never leak into CUTS
     overlap = [k for k in PENDING if (k[0], k[1], k[2]) in CUTS]
     checks.append((not overlap, f'PENDING and CUTS are disjoint ({overlap})'))
+
+    # ── market aliasing: UFC's 'fight' IS its moneyline ──────────────────
+    checks.append((is_anchor('NHL', 'puckline', None)[0] ==
+                   is_anchor('NHL', 'rl', None)[0],
+                   "'puckline' and 'rl' resolve identically"))
+    checks.append((_MARKET_ALIASES.get('fight') == 'ml',
+                   "'fight' normalises to 'ml' so a UFC rule cannot miss "
+                   "the 72% of UFC receipts spelled 'fight'"))
+
+    # ── conviction bands ────────────────────────────────────────────────
+    # the cards are exempt ON PURPOSE -- assert it, do not merely comment it
+    for _sf in ('sharp_card', 'sweat_card', 'potd', 'dawg'):
+        for _c in (10, 45, 59, 65, 75, 85, 95):
+            ok_c, _ = conviction_verdict(_sf, _c)
+            checks.append((ok_c, f'{_sf} conviction {_c} stays publishable '
+                                 f'(its 1-59 band is the BEST band there)'))
+    # prop_jerry: both tails cut, middle publishable
+    for _c, _want in ((30, False), (59, False), (60, True), (70, True),
+                      (79, True), (80, False), (95, False)):
+        got, _why = conviction_verdict('prop_jerry', _c)
+        checks.append((got == _want,
+                       f'prop_jerry conviction {_c} publishable={_want}'))
+    # game_read: ONLY the bottom tail is cut -- its 80+ is edge-qualified
+    for _c, _want in ((30, False), (59, False), (60, True), (85, True),
+                      (99, True)):
+        got, _why = conviction_verdict('game_read', _c)
+        checks.append((got == _want,
+                       f'game_read conviction {_c} publishable={_want}'))
+    checks.append((conviction_verdict('game_read', 95)[0] and
+                   not conviction_verdict('prop_jerry', 95)[0],
+                   'the two surfaces have OPPOSITE top ends and are not '
+                   'pooled (game_read 80+ is +18.06%, prop_jerry 80+ is '
+                   '-8.37%)'))
+    # a NULL or a withdrawal must never be withdrawn FOR having no score
+    for _c in (None, '', 0, 0.0):
+        ok_c, _ = conviction_verdict('prop_jerry', _c)
+        checks.append((ok_c, f'conviction {_c!r} is not withdrawn by this '
+                             f'gate (0 is a withdrawal already, NULL is not '
+                             f'a bad score)'))
+    # an undeclared surface is publishable -- absence is not evidence
+    checks.append((conviction_verdict('some_new_surface', 5)[0],
+                   'an undeclared surface is publishable at any conviction'))
+    # never raises
+    for bad in (None, 0, [], {}, 'x'):
+        try:
+            conviction_verdict(bad, bad)
+            checks.append((True, f'conviction_verdict({bad!r}) does not raise'))
+        except Exception as e:                             # noqa: BLE001
+            checks.append((False, f'conviction_verdict({bad!r}) RAISED {e!r}'))
+    # a refusal must carry its numbers, same standard as is_anchor
+    _ok, _why = conviction_verdict('prop_jerry', 30)
+    checks.append(('n$=3780' in _why and '-5.35%' in _why,
+                   'a conviction refusal states its n and ROI'))
+    # every declared band must itself meet rules 1-3 on the tail it cuts
+    for _sf, (_bd, _bands, _note) in CONVICTION_BANDS.items():
+        _lo, _hi = _bd
+        _tails = ['1-%d' % (_lo - 1)] + (['%d+' % (_hi + 1)] if _hi < 100 else [])
+        for _t in _tails:
+            _n, _roi, _se2, _h1, _h2 = _bands[_t]
+            checks.append((_n >= 30, f'{_sf} {_t} meets rule 1 (n={_n})'))
+            checks.append((_roi < 0 and abs(_roi) > _se2,
+                           f'{_sf} {_t} meets rule 2 (|{_roi}| > {_se2})'))
+            checks.append((_h1 < 0 and _h2 < 0,
+                           f'{_sf} {_t} meets rule 3 (halves {_h1}, {_h2})'))
+    overlap2 = [k for k in CONVICTION_PENDING if k[0] in CONVICTION_BANDS]
+    checks.append((not overlap2,
+                   f'CONVICTION_PENDING declares no enforced surface ({overlap2})'))
 
     bad = [m for ok_, m in checks if not ok_]
     for ok_, m in checks:

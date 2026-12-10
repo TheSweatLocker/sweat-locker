@@ -4132,6 +4132,73 @@ def apply_measured_anchor_gate(pp: dict | None, ctx: dict,
     return pp
 
 
+def apply_conviction_band_gate(pp: dict | None, ctx: dict,
+                               sport: str = 'MLB',
+                               surface: str = 'game_read') -> dict | None:
+    """Withdraw a pick whose CONVICTION is outside the measured band.
+
+    == WHY (2026-12-09) ====================================================
+    Conviction is the engine's own confidence number. Measured on 14,210
+    priced wagers at stored odds it carries information on exactly two
+    surfaces, and the two have OPPOSITE shapes:
+
+        game_read    1-59  -8.59%  n$=1,496  2SE 4.82  halves -4.34/-12.85
+                     60-69 +0.01%
+                     70-79 -8.42%  (does NOT clear 2SE 10.12 -- left alone)
+                     80+  +18.06%  n$=91  edge-qualified, both halves +
+
+        prop_jerry   1-59  -5.35%  and  80+ -8.37%  -- BOTH tails cut
+
+    So this gate cuts only the BOTTOM on game_read. Its 80+ is the best
+    cell on the surface and raising a floor there would have cut it.
+
+    THE LIST IS NOT HERE. anchor_cells.CONVICTION_BANDS declares it with the
+    n, ROI, 2SE and both half-ROIs, same five rules as the (sport, market)
+    cuts beside it. The CARDS are deliberately absent from that map: on
+    sharp_card, sweat_card and potd the 1-59 band is the BEST band
+    (+9.02%, +5.26%, +8.82%) and a global floor at 60 would have cut the
+    best bucket and kept the worst. That is rule 4, and the map's own
+    self-test asserts the card exemption.
+
+    IT WITHDRAWS, IT NEVER FLIPS. tier -> COVERAGE, which is ledger-only;
+    side, label, line and price are untouched
+    (feedback_a_fade_needs_a_negative_correlation).
+
+    conviction 0 is a WITHDRAWAL, not a low score, and a NULL conviction is
+    not a bad one -- conviction_verdict leaves both alone rather than
+    withdrawing a pick for having no score
+    (feedback_conviction_zero_is_a_withdrawal_not_a_low_score,
+     feedback_a_null_never_reaches_a_gate).
+    """
+    if not isinstance(pp, dict):
+        return pp
+    try:
+        from anchor_cells import conviction_verdict
+    except Exception:                                      # noqa: BLE001
+        pp['_conviction_band_gate_unavailable'] = True
+        return pp
+    try:
+        if str(pp.get('tier') or '').upper() == 'COVERAGE':
+            return pp                 # already withdrawn, do not restamp
+        conv = pp.get('conviction')
+        if conv is None:
+            conv = pp.get('conviction_score')
+        ok, why = conviction_verdict(surface, conv)
+        if ok:
+            return pp
+        pp['_conviction_band_cut'] = {'was': pp.get('tier'),
+                                      'conviction': conv,
+                                      'surface': str(surface),
+                                      'reason': why}
+        pp['tier'] = 'COVERAGE'
+        print(f"  [gate] {str(pp.get('label'))[:26]} conviction {conv} "
+              f"outside {surface} band -> COVERAGE")
+    except Exception as ex:                                # noqa: BLE001
+        pp['_conviction_band_gate_error'] = f'{type(ex).__name__}: {str(ex)[:160]}'
+    return pp
+
+
+
 def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') -> dict | None:
     """Apply all defensive gates in the canonical order:
     OC flip → MC dissent → juice-trap → NCAAF large-spread → publish gate.
@@ -4171,6 +4238,14 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     # BOTH passes of this stack for the same reason the dog gates are:
     # apply_ml_lr_override builds a FRESH pick after the first pass.
     pp = apply_measured_anchor_gate(pp, ctx, sport=sport)
+    # 2026-12-09: withdraws a pick whose CONVICTION is outside the band
+    # measured for this surface. game_read cuts only 1-59 (-8.59% on
+    # n$=1,496, both halves negative); its 80+ is +18.06% and is left
+    # alone. The CARDS are exempt on purpose -- their 1-59 band is their
+    # BEST band, so a global floor would have inverted. Same both-passes
+    # placement as the anchor gate above, for the same reason.
+    pp = apply_conviction_band_gate(pp, ctx, sport=sport,
+                                    surface='game_read')
     # 2026-12-06: every opposite-side collision between the Fade and
     # a curated surface is on the SPREAD (11 of 11), and on spreads
     # the Fade is 12-22 points of ROI ahead while BOTH curated
@@ -4248,6 +4323,14 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     # BOTH passes of this stack for the same reason the dog gates are:
     # apply_ml_lr_override builds a FRESH pick after the first pass.
     pp = apply_measured_anchor_gate(pp, ctx, sport=sport)
+    # 2026-12-09: withdraws a pick whose CONVICTION is outside the band
+    # measured for this surface. game_read cuts only 1-59 (-8.59% on
+    # n$=1,496, both halves negative); its 80+ is +18.06% and is left
+    # alone. The CARDS are exempt on purpose -- their 1-59 band is their
+    # BEST band, so a global floor would have inverted. Same both-passes
+    # placement as the anchor gate above, for the same reason.
+    pp = apply_conviction_band_gate(pp, ctx, sport=sport,
+                                    surface='game_read')
     # 2026-12-06: every opposite-side collision between the Fade and
     # a curated surface is on the SPREAD (11 of 11), and on spreads
     # the Fade is 12-22 points of ROI ahead while BOTH curated
