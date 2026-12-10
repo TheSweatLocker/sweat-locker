@@ -61,6 +61,23 @@ ICON = {'NCAAB': '\U0001f3c0', 'NBA': '\U0001f3c0', 'NFL': '\U0001f3c8',
 TIER_CONV = {'TIER1': 70, 'TIER2': 55, 'TIER3': 45}
 
 
+def _norm_tier(v):
+    """Accept both owner_tier spellings. log_owner_card.py wrote TIER1/TIER2
+
+    on 12-08 and switched to T1/T2/T3 from 12-09, while every map in this
+    file keys on the long form. The short form therefore missed TIER_CONV
+    and the sharp `units` map and silently fell through to their defaults:
+    measured on 12-09, all 12 plays went out at conviction 50 and 1.0 units
+    no matter which tier Andy declared, so his 3/4u and 1/2u tiers were
+    published as full units. Normalising here rather than in the writer
+    fixes the already-written 12-09 and 12-10 receipts too.
+    """
+    t = str(v or '').strip().upper()
+    if len(t) == 2 and t[0] == 'T' and t[1].isdigit():
+        t = 'TIER' + t[1]
+    return t if t in TIER_CONV else 'TIER2'
+
+
 def get(table, **params):
     r = requests.get(f'{SB}/rest/v1/{table}', headers=H, params=params,
                      timeout=60)
@@ -92,12 +109,12 @@ def build(date: str, potd_label: str | None):
         except Exception as e:                              # noqa: BLE001
             print(f'  ! {tbl} read failed: {str(e)[:70]}')
     order = {'TIER1': 0, 'TIER2': 1, 'TIER3': 2}
-    own.sort(key=lambda x: (order.get((x['audit'] or {}).get('owner_tier'), 9),
+    own.sort(key=lambda x: (order.get(_norm_tier((x['audit'] or {}).get('owner_tier')), 9),
                             x['id']))
     top, potd = [], None
     for i, x in enumerate(own, start=1):
         a = x.get('audit') or {}
-        tier = a.get('owner_tier') or 'TIER2'
+        tier = _norm_tier(a.get('owner_tier'))
         g = ctx.get(str(x.get('game_id'))) or {}
         item = {
             'game': x.get('matchup'),
@@ -155,6 +172,13 @@ def main() -> int:
                     help='path to the POTD write-up (markdown)')
     ap.add_argument('--sharp', action='store_true',
                     help='also write sharp_card_<date> (The Sharp)')
+    # The Sharp is a 3-5 play slate, not the Sweat Card's 8 -- different
+    # denominator, different discipline (CLAUDE.md; generate_sharp_card.py
+    # enforces SHARP_CARD_TARGET_MIN=3 / SHARP_CARD_ITEM_CAP=5). This script
+    # handed The Sharp every play in `top`, so an 8-play owner card published
+    # an 8-play Sharp. Default stays unlimited so no existing caller changes.
+    ap.add_argument('--sharp-max', type=int, default=None,
+                    help='cap The Sharp at N highest-tier plays (3-5 is spec)')
     a = ap.parse_args()
     key = f'sweat_card_{a.date}'
     top, potd, st = build(a.date, a.potd)
@@ -318,8 +342,12 @@ def main() -> int:
     # render. Writing only the sweat key leaves The Sharp empty.
     if a.sharp:
         skey = f'sharp_card_{a.date}'
+        stop = top if a.sharp_max is None else top[:max(0, a.sharp_max)]
+        if a.sharp_max is not None and len(top) > len(stop):
+            print(f'  Sharp capped at {len(stop)} of {len(top)} '
+                  f'(highest tiers first)')
         items = []
-        for it in top:
+        for it in stop:
             items.append({
                 'id': int(it['source_key']),
                 'why': it.get('narrative_hint'),
