@@ -107,6 +107,8 @@ def _norm_result_or_none(v):
 #: history. Set by main() from --since/--days; see upsert_batch for why the
 #: scheduled run must be bounded.
 _SINCE: str | None = None
+#: see backfill_prop_jerry -- escape hatch, never for a record surface.
+INCLUDE_BOARD_ONLY: bool = False
 
 
 def _et_today_str() -> str:
@@ -400,10 +402,86 @@ def upsert_batch(rows: list[dict], dry_run: bool = False) -> int:
     return 0
 
 
+#: 2026-12-10 · THE VIEW THE APP ACTUALLY RENDERS FROM.
+#:
+#: prop_jerry_reads is a BOARD-WIDE LOOKUP TABLE, not a pick list. The
+#: client proves it: app/index.tsx:9361 fetches this table into a
+#: `jerryMap` keyed game_id|player_name|prop_type|direction and uses it
+#: ONLY to decorate rows that came from v_<sport>_props_publishable --
+#: the coverage pill, the L5/L10 chart, the why-bullets. The LIST of
+#: props a user sees is the view. A read row with no view row is drawn
+#: on no screen.
+#:
+#: generate_prop_jerry_synthesis.py:882 says so in as many words --
+#: "Every prop still lands in prop_jerry_reads so downstream (grader,
+#: refit override, sweat card) sees a uniform table" -- and :894 keeps
+#: every prop precisely so the app always finds a chart. Those rows
+#: exist to be LOOKED UP, not to be bet.
+PUBLISHABLE_PROP_VIEW = {
+    'MLB': 'v_mlb_props_publishable',
+    'NFL': 'v_nfl_props_publishable',
+    'NBA': 'v_nba_props_publishable',
+    'NHL': 'v_nhl_props_publishable',
+}
+
+
+def _publishable_prop_keys(sport: str) -> set:
+    """(game_id, player, prop_type, direction) the app would put on screen.
+
+    == WHY THE VIEW AND NOT A RE-IMPLEMENTATION ======================
+    The gate is six accumulated WHERE rules (tier whitelist, the SKIP+BACK
+    carve-out, the L5/L10 stat requirement, two prop-family bans) spread
+    over twelve migrations. 20260924c warns in its own header that "a view
+    replacement has already silently dropped a prior WHERE clause once"
+    and reproduces every rule byte-for-byte for that reason. A Python copy
+    would be a THIRD definition to keep in step, so this asks the view.
+
+    == FAILS CLOSED ON ERROR, LOUDLY ================================
+    `paged` returns silently on a non-200, so a 400 here would yield an
+    empty key set and look exactly like "nothing is publishable" -- the
+    gate would then drop the whole record without a word. That is the
+    fallback-safe-select trap, so this reads the view itself and RAISES.
+    An unmapped sport also raises rather than guessing a direction:
+    guessing open re-creates the defect, guessing closed silently deletes
+    a surface.
+    """
+    view = PUBLISHABLE_PROP_VIEW.get(sport)
+    if not view:
+        raise SystemExit(
+            f"  ✗ no publishable view mapped for {sport}. Refusing to write "
+            f"prop_jerry receipts: without the view there is no way to tell a "
+            f"prop that reached a user from one that only sat on the board. "
+            f"Add {sport} to PUBLISHABLE_PROP_VIEW (and build the view) first.")
+    keys = set()
+    offset, page = 0, 1000
+    while True:
+        url = (f'{SB}/rest/v1/{view}?select=game_id,game_date,player_name,'
+               f'prop_type,direction&offset={offset}&limit={page}')
+        r = requests.get(url, headers=H_READ, timeout=60)
+        if r.status_code != 200:
+            raise SystemExit(f"  ✗ {view} read failed {r.status_code}: "
+                             f"{r.text[:300]}")
+        rows = r.json()
+        if not rows:
+            break
+        for row in rows:
+            keys.add((str(row.get('game_id')), str(row.get('player_name')),
+                      str(row.get('prop_type')), str(row.get('direction') or '').lower()))
+        if len(rows) < page:
+            break
+        offset += page
+    print(f'  publishable gate: {len(keys)} key(s) from {view}')
+    return keys
+
 # ─── Source: prop_jerry_reads ──────────────────────────────────────
 
 def backfill_prop_jerry(sport: str, dry_run: bool = False) -> int:
-    """Every Prop Jerry synthesized read = a user-visible prop pick."""
+    """A receipt per Prop Jerry read that the app would actually surface.
+
+    Gated on v_<sport>_props_publishable -- see the block in the body. The
+    line this replaced said "Every Prop Jerry synthesized read = a
+    user-visible prop pick", which was the whole bug.
+    """
     print(f'\n=== backfill_prop_jerry · {sport} ===')
     url = (f'{SB}/rest/v1/prop_jerry_reads?sport=eq.{sport}'
            f'&select=id,sport,game_id,game_date,player_name,prop_type,'
@@ -412,8 +490,54 @@ def backfill_prop_jerry(sport: str, dry_run: bool = False) -> int:
     batch = []
     written = 0
     scanned = 0
+    # ══ 2026-12-10 · BOARD-ONLY PROPS ARE NOT THE RECORD ════════════
+    #
+    # Andy: "fix the backfill so board-only props stay out of the record."
+    #
+    # This loop used to write ONE RECEIPT PER ROW of a board-wide lookup
+    # table, on the docstring's claim that "Every Prop Jerry synthesized
+    # read = a user-visible prop pick." It is not. Measured 2026-12-10:
+    # 82,787 prop_jerry receipts exist, of which 58,172 carry tier
+    # COVERAGE and 3,329 SKIP -- 74% that the app's own publishable view
+    # excludes by its tier whitelist. NBA (33,833 receipts) and NHL
+    # (28,536) have NEVER had a single publishable row in their entire
+    # history: NBA because Rule 3 needs signals._stat_last10 and it is
+    # empty on 0 of 41,815 rows, NHL because every tier is COVERAGE or
+    # SKIP. 62,369 receipts for two props boards that have never rendered.
+    #
+    # The cost was not cosmetic. Deduped on the play tuple the whole book
+    # is -2.36% (n=13,181); split by whether a play ever reached a surface,
+    # the PUBLISHED half is n=4,133 / -2.90% / 2SE 3.31 -- which does not
+    # clear -- while 61% of the book's loss sits on plays no user saw.
+    # A record that counts them is not our record.
+    #
+    # The rows are NOT deleted and must not be: the app needs them for the
+    # chart on every card it draws. They simply stop becoming receipts.
+    #
+    # CAVEAT, stated because it bounds what this can claim: the view reads
+    # the props table's CURRENT tier, and a prop that was LEAN on game day
+    # can since have been demoted. So on HISTORY this gate is a lower
+    # bound -- it can exclude a prop that really was on screen that night.
+    # On the forward path it is exact, because the scheduled backfill runs
+    # the same day the view is read. That asymmetry is unavoidable: tier
+    # at publish was never captured (enrich_receipts_with_tier.py says so
+    # in its own docstring), and tier-at-read-time agrees with the
+    # back-stamped SKIP on 0 of 436 rows. A lower bound on a real record
+    # beats an exact count of a board.
+    _pub = None if INCLUDE_BOARD_ONLY else _publishable_prop_keys(sport)
+    if INCLUDE_BOARD_ONLY:
+        print('  ⚠ --include-board-only: writing a receipt for EVERY read '
+              'row, publishable or not. Never use this for a record surface.')
+    board_only = 0
     for row in paged(url):
         scanned += 1
+        if _pub is not None:
+            _k = (str(row.get('game_id')), str(row.get('player_name')),
+                  str(row.get('prop_type')),
+                  str(row.get('direction') or '').lower())
+            if _k not in _pub:
+                board_only += 1
+                continue
         prop_line = row.get('prop_line')
         odds = row.get('book_odds')
         try:
@@ -498,6 +622,9 @@ def backfill_prop_jerry(sport: str, dry_run: bool = False) -> int:
             batch = []
             print(f'  scanned={scanned}  written={written} ...')
     written += upsert_batch(batch, dry_run)
+    if board_only:
+        print(f'  board-only: {board_only} read row(s) skipped — no row in '
+              f'the publishable view, so no user could see them')
     print(f'  scanned={scanned}  written={written}')
     return written
 
@@ -1016,6 +1143,11 @@ def main():
     p.add_argument('--sport', default='MLB', choices=['MLB', 'NFL', 'NCAAF', 'NBA', 'NHL', 'NCAAB', 'UFC'])
     p.add_argument('--source', choices=list(SOURCES.keys()) + ['all'], default='all')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--include-board-only', action='store_true',
+                   help='write a prop_jerry receipt for every read row, '
+                        'including props the publishable view excludes. '
+                        'Diagnostic only — it re-creates the defect that '
+                        'put 61%% of the book\'s loss on unseen plays.')
     p.add_argument('--days', type=int, default=0,
                    help='only reconstruct games in the last N days '
                         '(0 = all history, the default; the scheduled run '
@@ -1025,7 +1157,8 @@ def main():
                         "overrides --days")
     args = p.parse_args()
 
-    global _SINCE
+    global _SINCE, INCLUDE_BOARD_ONLY
+    INCLUDE_BOARD_ONLY = args.include_board_only
     if args.since:
         _SINCE = args.since[:10]
     elif args.days and args.days > 0:
