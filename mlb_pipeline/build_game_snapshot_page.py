@@ -1245,6 +1245,12 @@ CSS_HEAD = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Game-By-Game Snapshot</title>
+<!-- claude:search is REQUIRED by the artifact host and must sit right
+     after <title>. It is emitted here, not pasted into the output each
+     morning, because this page is published daily and a hand step in a
+     daily loop is a step that gets skipped. Names no team, player or
+     slate -- those change every day and the tag must stay true. -->
+<meta name="claude:search" content="A game-by-game betting snapshot for one night's college basketball slate. Each game shows the market line and total, team form and record splits, efficiency ratings, tempo, strength of schedule, rest, money-flow splits where captured, and the engine's own read with its tier. Used to hand-curate the daily card before anything is published. Reads as a dense analyst work-up or a scouting sheet, one section per fixture.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zilla+Slab:wght@500;600;700&family=Source+Sans+3:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
