@@ -2,6 +2,40 @@ name: NHL Pipeline Daily
 
 on:
   schedule:
+    # ══ 2026-12-10 · THE EARLIEST SLOT THAT STILL MEANS "TODAY" ═════
+    #
+    # Andy: "did we ever bump the crons to like 2am eastern so that even
+    # if they run late they can get going in the morning regardless. This
+    # is pivotal in getting data to users and to us for sweat card and
+    # POTD selction"
+    #
+    # Measured today on workflow_heartbeat start events since 11-20,
+    # assigning each run to the latest scheduled occurrence at or before
+    # it (the earlier note's +4.38h DISCARDED lags over 12h, which threw
+    # out the worst days and understated this badly):
+    #
+    #     nhl_pipeline  '5 12 * * *'   n=18  median +9.0h  p90 +14.7h  max +22.6h
+    #
+    # So the nominal 07:05 ET slot lands 16:xx ET at the median -- after
+    # the puck drops it was supposed to precede. It WRAPS PAST MIDNIGHT: the
+    # 12-09 build landed 21:5x ET on 12-09, with the slate already over.
+    #
+    # A cron cannot outrun a 6-13h queue, but it sets the floor, and this
+    # is the lowest floor available: 02:00 ET is the EARLIEST slot that
+    # still resolves to the right day, because an earlier (pre-midnight
+    # ET) cron would have today_et() return YESTERDAY and build the wrong
+    # slate. At the measured median this lands ~11:00 ET instead of 16:xx.
+    #
+    # Safe to add here specifically: this workflow has no clock-derived
+    # run mode at all (no "Detect run mode" step, unlike nfl/ncaab), so a
+    # new slot runs the same full pass as every other one and needs no
+    # case-arm. Its only date derivations are the two
+    # `date -u -d "-4 hours"` loops, which at 07:xx UTC resolve to the
+    # same ET date. daily_card chains off this workflow via workflow_run,
+    # so an earlier landing pulls the Sweat Card and POTD forward too.
+    #
+    # NOT a substitute for fixing the queue -- see docs/daily/2026-12-10.md.
+    - cron: '25 7 * * *'    # 02:25 ET — earliest slot that still means today
     # 2026-08-28 Phase 4 kill #9: dropped from 2x/day to 1x/day pre-season.
     # All steps are silent no-ops until Oct 7 season opener. Restore
     # 20 UTC (post-market) cron once preseason starts ~late Sept.

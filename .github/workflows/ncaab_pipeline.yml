@@ -1656,8 +1656,39 @@ jobs:
           python detect_consensus_fade.py --sport NCAAB
 
       # ────── RESOLVE COMPLETED GAMES (ESPN) ──────
+      # ══ 2026-12-10 · THE RESOLVER MUST NOT BE MODE-GATED ═══════════
+      #
+      # Andy: "priority two ungraded in sweat card recap michigan stats
+      # and duequense. Lets make sure thats tracking and trckin in
+      # recipets as well."
+      #
+      # Both were real, and so was a third (CSUN +2.5). Root cause was
+      # NOT the receipt grader -- it had nothing to grade. 10 of 38
+      # ncaab_game_results rows for 12-09 still had NULL scores 16h after
+      # the games ended, and every other day 12-01..12-08 was 0 NULL.
+      #
+      # Of the 7 crons above, only 3 reach this step: '23 5'/'23 9'
+      # (full) and '23 11' (resolver_only). The other 4 are card_only,
+      # kenpom_only and 2x catchup. On 12-09 the two resolving passes
+      # landed 14:08 ET (before the late tips) and 20:36 ET (mid-slate),
+      # and the next THREE passes were catchup, catchup, card_only.
+      # So the late West Coast slate -- Gonzaga, BYU, Utah, Fresno St.,
+      # Nevada, Saint Mary's, Pepperdine -- plus Duquesne, Maryland and
+      # Boston College had no pass at all until a hand run today.
+      #
+      # The catch-up note at the top of this file says catchup skips the
+      # mode-GATED build steps on purpose: the Panel model, the MC sim,
+      # the 4-lens resolver, splits, trends. That reasoning is about
+      # expensive REBUILDS of a slate. It does not apply here. This step
+      # is an ESPN scoreboard pull that writes only rows it has a final
+      # for, it is idempotent (re-patching an already-scored row rewrites
+      # the same value -- verified, 38/38 matched on the hand run), and
+      # catching up finals is the literal purpose of a catch-up slot.
+      #
+      # Left UNCONDITIONAL rather than widened to a 5-mode list, so a
+      # mode added later cannot silently stop grading the record again.
+      # The receipt grader runs downstream of this and inherits the fix.
       - name: Resolve completed games + refresh outcomes
-        if: steps.effective_mode.outputs.mode == 'full' || steps.effective_mode.outputs.mode == 'resolver_only'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
