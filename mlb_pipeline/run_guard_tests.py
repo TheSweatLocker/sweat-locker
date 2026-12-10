@@ -312,6 +312,15 @@ SUITES = [
     # still releasing older cards so nothing is retroactively blanked.
     ('owner curation lock + default-deny release gate',
      [sys.executable, 'owner_curation_lock.py']),
+    # 2026-12-10. The gate's activation date exists TWICE -- as a Python
+    # constant and as a literal inside get_todays_sweat_card(), because a
+    # SQL function cannot import one. Drift is silent in both directions:
+    # SQL later serves picks the writers call unreleased (unapproved plays
+    # reach users), SQL earlier strips picks the writers call live. The
+    # migration header ASKS a reader to move both together; this makes it a
+    # mechanism. Proven to fail on each direction and on a blocklist.
+    ('release gate: SQL date agrees with the Python constant',
+     [sys.executable, 'test_release_gate_date_matches_sql.py']),
     # 2026-12-07. The football fade is the only candidate edge here that has
     # survived a split-half, and every dead edge in this repo died because
     # nothing was written down in advance. This pins the frozen spec: a
