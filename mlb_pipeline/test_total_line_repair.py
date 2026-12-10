@@ -118,19 +118,39 @@ def main() -> int:
     # Strip comments so an explanatory note cannot satisfy the assertion.
     code = '\n'.join(l for l in w.split('\n')
                      if not l.lstrip().startswith('#'))
-    total_labels = code.count("'label': f'{side} {close_total}'")
-    line_sets = code.count("'line': close_total,")
-    cases.append((f'both total branches set line ({total_labels} labels, '
-                  f'{line_sets} line assignments)',
-                  total_labels == 2 and line_sets == 2))
-
-    # Every dict literal that builds a total pick must also carry a line,
-    # checked structurally rather than by counting. A character class like
-    # [^{}]* cannot do this: the literals hold f-strings whose own braces
-    # ({side}, {close_total}) end the match immediately and it silently
-    # finds zero blocks, which passes an `all()` over an empty list.
-    blocks = []
-    for m in re.finditer(r"primary_play = \{", code):
+    # ══ 2026-12-10 · COUNTING LITERALS WENT STALE, AS COUNTING DOES ═════
+    # This asserted `2 labels and 2 line assignments`, matching the exact
+    # text "'label': f'{side} {close_total}'" and "'line': close_total,".
+    # The writer then grew a THIRD total dict -- the _ensemble_all_markets
+    # alternate -- which carries both a line and the cap but spells its
+    # label "{'Over' if total_edge > 0 else 'Under'} {close_total}". So the
+    # count read 2 labels against 3 lines and failed on a correct writer,
+    # while the structural check below could not see that dict at all
+    # because it only scanned `primary_play = {`. A guard that fails when
+    # the code gets MORE right teaches people to ignore the suite.
+    #
+    # Replaced by the invariant the 12-06 bug actually was: a total pick
+    # whose LABEL carries the number while `line` is unset is stamped
+    # NO_LINE and can neither publish nor grade. So every total literal
+    # must set `line` FROM close_total, and its label must be built from
+    # the same name -- then the two agree by construction, whatever words
+    # the label uses ([[feedback_fix_every_writer_to_the_table]]).
+    #
+    # Every dict literal that builds a pick, checked structurally rather
+    # than by counting. A character class like [^{}]* cannot do this: the
+    # literals hold f-strings whose own braces ({side}, {close_total}) end
+    # the match immediately and it silently finds zero blocks, which passes
+    # an `all()` over an empty list.
+    #
+    # Both assignment targets are matched. `primary_play` is the published
+    # pick; `_alts[...]` is the counterfactual shadow record of the markets
+    # we did NOT pick, which exists so the caps can one day be lifted -- a
+    # shadow record with no line is not a record, so it is held to the line
+    # rule too. Only the published literals must carry `_total_cap`: the
+    # alternates are built AT the cap and never demote a live tier, so
+    # there is no demotion for them to record.
+    found = []
+    for m in re.finditer(r"(primary_play|_alts\[[^\]]+\]) = \{", code):
         i = code.index('{', m.start())
         depth, j = 0, i
         while j < len(code):
@@ -141,13 +161,39 @@ def main() -> int:
                 if depth == 0:
                     break
             j += 1
-        blocks.append(code[i:j + 1])
+        found.append((m.group(1), code[i:j + 1]))
+    blocks = [b for _t, b in found]
+    pub = [b for t, b in found if t == 'primary_play']
     totals = [b for b in blocks if "'type': 'total'" in b]
+    pub_totals = [b for t, b in found
+                  if t == 'primary_play' and "'type': 'total'" in b]
+    shadow_totals = [b for t, b in found
+                     if t != 'primary_play' and "'type': 'total'" in b]
     cases.append((f'brace matcher finds every pick literal '
-                  f'({len(blocks)} total, {len(totals)} of type total)',
-                  len(blocks) >= 5 and len(totals) == 2))
-    cases.append(('every total pick literal carries a line',
+                  f'({len(blocks)} found, {len(pub)} published, '
+                  f'{len(totals)} of type total)',
+                  len(blocks) >= 6 and len(pub) >= 5
+                  and len(pub_totals) >= 2 and len(shadow_totals) >= 1))
+    # Lower bounds, not equalities. A count that pins the number fails the
+    # day a branch is legitimately ADDED -- which is exactly how this suite
+    # broke. The bound's job is only to prove the brace matcher found the
+    # literals at all, because every assertion below is an all() that a
+    # zero-length list would pass silently.
+    cases.append((f'every total pick literal carries a line '
+                  f'({len(totals)} checked)',
                   bool(totals) and all("'line'" in b for b in totals)))
+    # The invariant the 12-06 bug was: the label carried the number and
+    # `line` did not. Both must come from the SAME name, so they cannot
+    # drift apart again and no label spelling can go stale.
+    cases.append((f'every total literal sets line FROM close_total '
+                  f'({len(totals)} checked)',
+                  bool(totals)
+                  and all("'line': close_total," in b for b in totals)))
+    cases.append((f'every total literal builds its label from close_total '
+                  f'({len(totals)} checked)',
+                  bool(totals)
+                  and all(re.search(r"'label':[^,]*close_total", b)
+                          for b in totals)))
     # The ML literals must NOT gain a line - a moneyline has no number.
     mls = [b for b in blocks if "'type': 'ml'" in b]
     cases.append((f'no ml literal carries a line ({len(mls)} found)',
@@ -177,8 +223,13 @@ def main() -> int:
     cases.append(('no total literal sets a bare tier variable',
                   bool(totals)
                   and not any("'tier': tier" in b for b in totals)))
-    cases.append(('every total pick literal records why it was capped',
-                  bool(totals) and all("'_total_cap'" in b for b in totals)))
+    cases.append((f'every PUBLISHED total literal records why it was '
+                  f'capped ({len(pub_totals)} checked)',
+                  bool(pub_totals)
+                  and all("'_total_cap'" in b for b in pub_totals)))
+    # The alternates are built AT the cap, so there is no demotion to
+    # record -- but they must not carry a live tier either, which the
+    # cap assertion above already checks across every total literal.
 
     bad = [n for n, ok in cases if not ok]
     for n, ok in cases:
