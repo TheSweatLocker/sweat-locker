@@ -100,6 +100,28 @@ PENDING = {
         'away the profitable families, which is the documented Simpson trap '
         'apply_odds_band_gate.py already records. And 99.8% of MLB prop '
         'receipts are leak-era, so none of it is enforceable anyway.'),
+    ('NFL', 'prop', 'QB_VOLUME_FAMILY'): (
+        343, -17.03, 10.19,
+        'Clears rules 1, 2 and 3 and is the NARROWEST form that holds '
+        '(rule 4), but CANNOT BE ENFORCED through apply_measured_anchor_gate: '
+        'that gate resolves `direction` to over/under from the pick type and '
+        'label, so a prop_type-scoped key is never matched. Needs either a '
+        'prop-family gate or prop_family_ban.py, and the latter is '
+        'deliberately ENFORCED-empty because Andy did not ask for a ban and '
+        'did not trust the backtest behind it. ANDY MUST CALL THIS ONE. '
+        '  pass_yds + pass_attempts + pass_completions, both directions: '
+        'n$=343, 43.7% hit, -17.03% at stored odds, 2SE 10.19, halves '
+        '-8.97%/-25.04%, -58.42u. It loses BOTH WAYS -- OVER -17.95% '
+        '(n$=139, cut-qualified) and UNDER -16.41% (n$=204) -- which is the '
+        'signature of a projection with no power over QB volume rather than '
+        'a directional bias, and is why fading it is not the answer '
+        '(feedback_a_fade_needs_a_negative_correlation). '
+        '  The contrast is what makes it real: QB EVENT props on the same '
+        'quarterbacks (pass_tds, pass_interceptions) are -0.57% on n$=256, '
+        'and pass_tds_over is +17.72% on n$=61. RECEIVING is -1.69% on '
+        'n$=2,035 (vig on volume) and RUSH -7.73% on n$=553 (does not clear '
+        'its 2SE of 8.05). So the NFL prop anchor is not "props" -- it is '
+        'the three QB volume markets.'),
     ('MLB', 'prop', 'bb_under'): (
         100, -12.54, 17.33,
         'Rules 2, 3 and 5. ANCHOR only on leak-era rows (414 of 415). On '
