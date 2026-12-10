@@ -942,6 +942,7 @@ def _load_registry() -> dict:
     from datetime import datetime, timezone, timedelta
     cutoff = datetime.now(timezone.utc) - timedelta(days=MAX_REGISTRY_AGE_DAYS)
     dropped_stale = 0
+    kept_stale_muted = 0
     collisions = 0
     out: dict = {}
     if _SB:
@@ -963,16 +964,80 @@ def _load_registry() -> dict:
             _sel += ',manual_weight,weight_source,weight_review_at'
         try:
             for row in fetch_all_rows('signal_registry', {'select': _sel}):
-                # Staleness filter
+                # ══ Staleness filter ═════════════════════════════════
+                # 2026-12-09 · STALENESS MAY ONLY LOWER A WEIGHT, NEVER
+                # RAISE IT.
+                #
+                # Dropping a stale row makes it indistinguishable from a
+                # signal that was NEVER measured, and an unmeasured signal
+                # does not score 0 -- it scores UNMEASURED_FLOOR_UNKNOWN
+                # (0.15). So the 14-day cutoff was PROMOTING every signal
+                # measured to be worthless. Measured on the live table:
+                #
+                #   719 of 1,640 rows stale
+                #     340 were PROMOTED by going stale (0.15 > earned)
+                #       324 of those earned EXACTLY 0.0
+                #        63 of those are ANTI_VALIDATED
+                #     372 were demoted (earned > 0.15)
+                #
+                # edge_weight opens with `if tier == 'ANTI_VALIDATED':
+                # return 0.0`, and the cutoff was walking straight around
+                # it: NHL two_sided_price on goals_over is 6.6% on n=76,
+                # ANTI_VALIDATED, and a missed refit handed it a positive
+                # 0.15. NFL proj_unfed anytime_td is 23.3% on n=262, same
+                # story -- 124 of the 340 promotions are NFL, which is why
+                # NFL props have been firing on priors.
+                #
+                # This is the SAME SYMPTOM the fetch_all_rows docstring
+                # records ("a signal measured to be actively wrong got
+                # un-muted", 0.000 -> 0.150) through a second entry point.
+                # That one was the 1000-row truncation and was fixed; this
+                # one is the cutoff and was not. Fixing one and not the
+                # other just moves it.
+                #
+                # THE RULE: keep a stale row when its earned weight is at
+                # or below the floor a MISS would receive, so the row can
+                # express its own 0.0 instead of inheriting 0.15. Drop it
+                # when it earned MORE than the floor -- that is unchanged
+                # from today, and whether aged-out positive evidence should
+                # still carry weight is a separate call for Andy, not a
+                # change to smuggle in here.
+                #
+                # Provably one-directional: edge_weight is monotonically
+                # NON-INCREASING in `baseline` and `breakeven`, and the
+                # runtime call at the scoring site passes both while the
+                # check below passes neither. So earned_at_runtime <=
+                # earned_here, and a row retained because earned_here <=
+                # floor can never score above the floor once scored for
+                # real. The filter therefore cannot raise any weight.
                 ts_str = row.get('last_computed_at') or row.get('updated_at')
                 if ts_str:
                     try:
-                        s = str(ts_str).replace('Z', '+00:00')
-                        ts = datetime.fromisoformat(s)
+                        _s = str(ts_str).replace('Z', '+00:00')
+                        ts = datetime.fromisoformat(_s)
                         if ts.tzinfo is None: ts = ts.replace(tzinfo=timezone.utc)
                         if ts < cutoff:
-                            dropped_stale += 1
-                            continue
+                            _keep = False
+                            try:
+                                _hr = row.get('hit_rate')
+                                _hrf = (float(_hr) / 100.0
+                                        if _hr is not None else None)
+                                _earned = edge_weight(
+                                    _hrf, int(row.get('sample_n') or 0),
+                                    row.get('tier'))
+                                _keep = _earned <= UNMEASURED_FLOOR_UNKNOWN
+                            except Exception:          # noqa: BLE001
+                                # Cannot tell what it earned -> behave as
+                                # before and drop it. A filter that cannot
+                                # evaluate a row must not retain it.
+                                _keep = False
+                            if not _keep:
+                                dropped_stale += 1
+                                continue
+                            # Retained ONLY so it can express its own
+                            # non-positive weight. Flagged for audits.
+                            row['_stale_retained'] = True
+                            kept_stale_muted += 1
                     except (ValueError, TypeError):
                         pass
                 # ══ 2026-11-13 · KEY THE SCOPE TOO, NOT JUST name+sport ══
@@ -1015,13 +1080,38 @@ def _load_registry() -> dict:
                     collisions += 1
                     # Keep whichever scope carries the larger graded sample.
                     # A row with no sample_n loses to one that has any.
-                    if int(row.get('sample_n') or 0) <= int(prior.get('sample_n') or 0):
+                    #
+                    # 2026-12-09 · FRESH OUTRANKS STALE, WHATEVER THE
+                    # SAMPLE. Retaining stale rows above (so they can
+                    # express their own 0.0 instead of inheriting the
+                    # unmeasured floor) let a big OLD sample win this
+                    # tie-break over live evidence and mute it: measured at
+                    # 9 keys, e.g. MLB external:oddscrowd stale n=71 at
+                    # 52.11% (w=0.000) beating fresh n=12 at 58.33%
+                    # (w=0.500). A retained stale row exists ONLY to cap
+                    # itself, never to outrank a row that was actually
+                    # re-measured, so freshness is the first sort key and
+                    # sample size only breaks ties within the same
+                    # freshness. Without this, the staleness fix above
+                    # would trade 340 wrong promotions for 9 wrong
+                    # demotions, and a fix whose blast radius exceeds what
+                    # it guards is not a fix
+                    # ([[feedback_a_guards_blast_radius]]).
+                    _r_fresh = 0 if row.get('_stale_retained') else 1
+                    _p_fresh = 0 if prior.get('_stale_retained') else 1
+                    _r_rank = (_r_fresh, int(row.get('sample_n') or 0))
+                    _p_rank = (_p_fresh, int(prior.get('sample_n') or 0))
+                    if _r_rank <= _p_rank:
                         continue
                 out[key] = row
         except Exception:
             pass
     if dropped_stale > 0:
         print(f'  [ensemble] dropped {dropped_stale} stale registry rows (>{MAX_REGISTRY_AGE_DAYS}d)')
+    if kept_stale_muted > 0:
+        print(f'  [ensemble] kept {kept_stale_muted} stale rows MUTED '
+              f'(earned <= {UNMEASURED_FLOOR_UNKNOWN}); dropping them would '
+              f'have promoted them to the unmeasured floor')
     if collisions > 0:
         print(f'  [ensemble] {collisions} registry rows collided on '
               f'(signal_name, sport); kept the larger graded sample')

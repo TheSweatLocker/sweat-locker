@@ -284,6 +284,17 @@ SUITES = [
      [sys.executable, 'anchor_cells.py', '--self-test']),
     ('anchor gate withdraws, never flips, in both passes',
      [sys.executable, 'test_measured_anchor_gate.py']),
+    # 2026-12-09. The 14-day registry cutoff dropped stale rows, and a
+    # dropped row is indistinguishable from one never measured -- which
+    # scores UNMEASURED_FLOOR_UNKNOWN (0.15), not 0. So the cutoff PROMOTED
+    # every signal measured to be worthless: 340 of 719 stale rows, 324 of
+    # them from exactly 0.0, 63 of them ANTI_VALIDATED, straight past
+    # edge_weight's own `if tier == 'ANTI_VALIDATED': return 0.0`. Pins the
+    # invariant that staleness may only LOWER a weight, and that fresh
+    # outranks stale in the collision tie-break whatever the sample size --
+    # the first cut of the fix muted live evidence on 9 keys.
+    ('staleness may only lower a signal weight, never raise it',
+     [sys.executable, 'test_stale_registry_cannot_promote.py']),
     # 2026-12-07. The football fade is the only candidate edge here that has
     # survived a split-half, and every dead edge in this repo died because
     # nothing was written down in advance. This pins the frozen spec: a
