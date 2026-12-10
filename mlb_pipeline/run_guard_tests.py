@@ -304,6 +304,14 @@ SUITES = [
     # newlines. Invisible on read -- the line looks like its neighbours.
     ('a literal backslash-n is not a line continuation',
      [sys.executable, 'test_workflow_no_literal_backslash_n.py']),
+    # 2026-12-10. The release gate is DEFAULT-DENY, which means a bug here
+    # does not merely show a stale card -- it either blanks the product or,
+    # worse, lets the engine's unapproved pick reach a user. Both directions
+    # are asserted: mark_draft must never downgrade an approved card, and an
+    # absent key must not release on/after RELEASE_GATE_ACTIVE_FROM while
+    # still releasing older cards so nothing is retroactively blanked.
+    ('owner curation lock + default-deny release gate',
+     [sys.executable, 'owner_curation_lock.py']),
     # 2026-12-07. The football fade is the only candidate edge here that has
     # survived a split-half, and every dead edge in this repo died because
     # nothing was written down in advance. This pins the frozen spec: a

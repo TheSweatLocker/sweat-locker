@@ -205,6 +205,14 @@ def main() -> int:
                 'renders by apply_owner_card_to_blob.py',
         'applied_at': dt.datetime.now(dt.timezone.utc).isoformat(),
     }
+    # == 2026-12-10 . SIGN-OFF IS WHAT RELEASES ==========================
+    # Andy: "nothing surfaces until i buy off on those in the morning."
+    # `_owner_curated` says a cron may not REPLACE this; `_release` says a
+    # user may SEE it. This script is the only sign-off path, so it is the
+    # only writer of a live stamp -- the card generators stamp 'draft'
+    # through owner_curation_lock.preserve and can never release.
+    from owner_curation_lock import mark_live, is_released
+    blob = mark_live(blob, 'Andy', len(top))
     print(f'\n  before: potd={before["potd"]!r} top_8={before["top_8"]}')
     print(f'  after : potd={(potd or blob.get("potd") or {}).get("pick")!r} '
           f'top_8={len(top)}')
@@ -227,9 +235,13 @@ def main() -> int:
         b2['_owner_curated'].get('n') == len(top)
     ok_potd = (not potd) or ((b2.get('potd') or {}).get('pick')
                              == potd['pick'])
+    # The release is the whole point of the write now, so it is read back
+    # like every other field: a PostgREST 200 does not prove a jsonb column
+    # moved, and an unreleased card is invisible to users.
+    ok_rel = is_released(b2, a.date)
     print(f'\n  read-back: top_8={len(b2.get("top_8") or [])} ({ok_n}) · '
-          f'_owner_curated={ok_oc} · potd={ok_potd}')
-    if not (ok_n and ok_oc and ok_potd):
+          f'_owner_curated={ok_oc} · potd={ok_potd} · released={ok_rel}')
+    if not (ok_n and ok_oc and ok_potd and ok_rel):
         print('  !! WRITE DID NOT STICK')
         return 1
     print('  written and verified by read-back')
@@ -335,6 +347,9 @@ def main() -> int:
         sblob['items'] = items
         sblob['count'] = len(items)
         sblob['_owner_curated'] = dict(blob['_owner_curated'])
+        # The Sharp is a separate store with its own cron. Without this it
+        # would stay a draft after sign-off and render nothing.
+        sblob = mark_live(sblob, 'Andy', len(items))
         sblob.setdefault('generated_at',
                          dt.datetime.now(dt.timezone.utc).isoformat())
         if srows:

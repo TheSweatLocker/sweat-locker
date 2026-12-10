@@ -44,14 +44,79 @@ already seen does not disappear.
 """
 from __future__ import annotations
 
+import datetime as _dt
+
 #: Fields an owner curation owns outright on the Sweat Card payload.
 SWEAT_OWNED = ('top_8', 'unified_top_picks', 'unified_top_picks_cap',
-               'potd', 'potd_narrative', '_owner_curated')
+               'potd', 'potd_narrative', '_owner_curated', '_release')
 
 #: Same, for the Sharp payload.
-SHARP_OWNED = ('items', 'count', '_owner_curated')
+#:
+#: 2026-12-10: `potd` and `_release` ADDED. `potd` closes a gap CLAUDE.md has
+#: carried as known for days -- "SHARP_OWNED excludes potd, so a Sharp rebuild
+#: carries the engine's POTD there". It is safe to add because preserve()
+#: copies only keys PRESENT in the stored payload, so a Sharp row with no potd
+#: of its own is unaffected; it only bites when the owner actually set one.
+SHARP_OWNED = ('items', 'count', 'potd', '_owner_curated', '_release')
 
 MARKER = '_owner_curated'
+
+#: == 2026-12-10 . THE GATE IS DEFAULT-DENY, AND IT GATES PICKS ONLY ======
+#:
+#: Andy: "Probably need to tweak so nothing surfaces until i buy off on those
+#: in the morning. I want ot control waht is getting put out to users."
+#:
+#: `_owner_curated` answers "may a cron REPLACE this?" -- publish-then-protect.
+#: It cannot answer "may a user SEE this yet?", so the engine's card is live
+#: from the moment it builds. This key answers the second question.
+#:
+#: WHAT IS GATED: forward-looking PICKS only -- best_bet_<date>, the Sweat
+#: Card's top_8/unified_top_picks, the Sharp's items. WHAT IS NEVER GATED:
+#: yesterday's recap, the ledger, the track record, graded receipts, the props
+#: board. Those are historical FACT and need no approval; gating them would
+#: make the app look broken and would hide the receipts the brand runs on.
+RELEASE = '_release'
+
+#: Absence of RELEASE means "written before this gate existed", so it reads as
+#: released for a card dated BEFORE this and as NOT released on/after it. An
+#: explicit date is used instead of plain fallback-open because a gate that
+#: fails open is not a gate (feedback_fallback_select_must_degrade_per_column),
+#: and instead of plain fallback-closed because that would retroactively blank
+#: every card already built. Prospective, auditable, one line to move.
+RELEASE_GATE_ACTIVE_FROM = '2026-12-11'
+
+
+def is_released(data, card_date=None) -> bool:
+    """True when this payload's forward-looking picks may reach a user."""
+    if not isinstance(data, dict):
+        return False
+    r = data.get(RELEASE)
+    if isinstance(r, dict) and r.get('state'):
+        return str(r.get('state')).strip().lower() == 'live'
+    return not (card_date and str(card_date)[:10] >= RELEASE_GATE_ACTIVE_FROM)
+
+
+def mark_live(payload, by: str, n=None) -> dict:
+    """Stamp a payload APPROVED. Only the hand sign-off path calls this."""
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    out[RELEASE] = {'state': 'live', 'by': by, 'n': n,
+                    'at': _dt.datetime.now(_dt.timezone.utc).isoformat()}
+    return out
+
+
+def mark_draft(payload) -> dict:
+    """Stamp a payload NOT YET APPROVED. Never downgrades a live stamp."""
+    if not isinstance(payload, dict):
+        return payload
+    r = payload.get(RELEASE)
+    if isinstance(r, dict) and str(r.get('state')).strip().lower() == 'live':
+        return payload
+    out = dict(payload)
+    out[RELEASE] = {'state': 'draft',
+                    'built_at': _dt.datetime.now(_dt.timezone.utc).isoformat()}
+    return out
 
 
 def is_owner_curated(data) -> bool:
@@ -69,8 +134,12 @@ def preserve(existing, fresh, owned) -> tuple:
     composed. Returns `fresh` untouched when the stored row is not
     owner-curated, so the normal path costs nothing.
     """
+    # 2026-12-10: an ENGINE rebuild is a draft. Stamped here rather than in
+    # each generator because this is the one function both of them call, and
+    # two copies of a rule is the defect this module exists to prevent. A
+    # payload already stamped live is not downgraded (mark_draft guards it).
     if not is_owner_curated(existing):
-        return fresh, None
+        return mark_draft(fresh), None
     if not isinstance(fresh, dict):
         return existing, 'fresh payload was not a dict -- kept the owner card'
     out = dict(fresh)
@@ -132,8 +201,48 @@ def _self_test() -> int:
         'the note names who and how many')
 
     out2, note2 = preserve({'top_8': ['X']}, fresh, SWEAT_OWNED)
-    chk(out2 is fresh and note2 is None,
-        'an uncurated row is returned untouched, with no note')
+    # 2026-12-10: this asserted `out2 is fresh` -- preserve now also stamps
+    # the release state, so identity no longer holds. The INTENT of the check
+    # is that an uncurated row keeps every engine field and gets no lock note,
+    # and that is asserted directly instead.
+    chk(note2 is None, 'an uncurated row gets no lock note')
+    chk(out2['top_8'] == ['ENGINE'] and out2['total_games'] == 55,
+        'an uncurated row keeps every engine field')
+    chk(not is_released(out2, '2026-12-11'),
+        'an ENGINE rebuild is a draft -- it does not reach a user unapproved')
+
+    # ---- the release gate ----
+    chk(is_released({'_release': {'state': 'live'}}, '2026-12-11'),
+        'a live stamp releases')
+    chk(not is_released({'_release': {'state': 'draft'}}, '2026-12-11'),
+        'a draft stamp does NOT release')
+    chk(not is_released({}, '2026-12-11'),
+        'NO key on a card dated on/after the activation date does not release')
+    chk(is_released({}, '2026-12-09'),
+        'NO key on an older card still releases -- no retroactive blanking')
+    chk(not is_released(None, '2026-12-11'), 'None does not release')
+    chk(not is_released('a string', '2026-12-11'),
+        'a string payload does not release, and does not raise')
+    live = mark_live({'top_8': ['A']}, 'Andy', 1)
+    chk(is_released(live, '2026-12-11') and live['_release']['by'] == 'Andy',
+        'mark_live releases and records who')
+    chk(mark_draft(live) is live,
+        'mark_draft NEVER downgrades an approved card')
+    chk(not is_released(mark_draft({'top_8': ['E']}), '2026-12-11'),
+        'mark_draft on a fresh engine card does not release')
+    # sign-off must SURVIVE the next cron rebuild
+    out5, note5 = preserve(dict(live, _owner_curated={'by': 'Andy', 'n': 1}),
+                           {'top_8': ['ENGINE'], 'total_games': 9},
+                           SWEAT_OWNED)
+    chk(is_released(out5, '2026-12-11'),
+        'an APPROVED card stays approved through a rebuild')
+    chk(out5['top_8'] == ['A'], 'and keeps the owner picks')
+    chk(out5['total_games'] == 9, 'while still refreshing computed fields')
+    chk('potd' in SHARP_OWNED,
+        'the Sharp now owns potd -- a rebuild cannot restore the engine POTD')
+    chk(preserve({'items': [1], '_owner_curated': {'by': 'A', 'n': 1}},
+                 {'items': [], 'count': 0}, SHARP_OWNED)[0].get('potd') is None,
+        'and a Sharp row with no potd of its own is unaffected')
 
     sh_ex = {'items': [1, 2, 3], 'count': 3, 'cold_state': 'warm',
              '_owner_curated': {'by': 'Andy', 'n': 3}}
