@@ -295,6 +295,15 @@ SUITES = [
     # the first cut of the fix muted live evidence on 9 keys.
     ('staleness may only lower a signal weight, never raise it',
      [sys.executable, 'test_stale_registry_cannot_promote.py']),
+    # 2026-12-10. 366e3de9 wrapped the pick-gate post-pass in run_step.sh and
+    # wrote the continuation as a LITERAL backslash-n on one physical line in
+    # nfl_pipeline.yml and ncaaf_pipeline.yml. bash reads that as the letter
+    # 'n', so run_step.sh got argv[1]='n' and a command starting with 'n':
+    # exit 2 on every NFL run for 4 days, green each time behind
+    # continue-on-error. The identical step in nba/ncaab/nhl got real
+    # newlines. Invisible on read -- the line looks like its neighbours.
+    ('a literal backslash-n is not a line continuation',
+     [sys.executable, 'test_workflow_no_literal_backslash_n.py']),
     # 2026-12-07. The football fade is the only candidate edge here that has
     # survived a split-half, and every dead edge in this repo died because
     # nothing was written down in advance. This pins the frozen spec: a

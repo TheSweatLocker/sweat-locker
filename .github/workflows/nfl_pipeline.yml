@@ -349,7 +349,9 @@ jobs:
           # means enforce_pick_lock() is not behaving as 20261206b
           # says. run_step.sh records that in the DB so the failure
           # is a query, not a scroll through a log.
-          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \n            --label "apply_pick_gates_post_pass.py (NFL)" \n            python apply_pick_gates_post_pass.py --sport NFL --apply
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+            --label "apply_pick_gates_post_pass.py (NFL)" \
+            python apply_pick_gates_post_pass.py --sport NFL --apply
 
       # Reports which published picks name a number the books never posted.
       # Distinct from a line that MOVED: "BAL -6" traded on 138 captures and
