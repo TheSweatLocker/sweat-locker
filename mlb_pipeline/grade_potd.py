@@ -722,7 +722,18 @@ def grade_potd(date_str: str, dry_run: bool = False) -> str:
     if isinstance(data, str):
         try: data = json.loads(data)
         except (json.JSONDecodeError, TypeError): data = {}
-    if data.get('result') and data.get('result') != 'no-pick':
+    # 2026-12-10: 'Pending' IS NOT A GRADE, and treating it as one made every
+    # owner-declared POTD permanently ungradeable. apply_owner_card_to_blob.py
+    # (added 12-09, a203efa6) writes result='Pending' into the potd blob as a
+    # display sentinel. 'Pending' is truthy and is not 'no-pick', so it entered
+    # the already-graded branch below, then failed the Win/Loss/Push/Void test
+    # and returned 'already' without ever grading. Measured: 12-09 Kennesaw St.
+    # -1.5 WON and sat at Pending for a day, and the Sweat Card recap carried
+    # potd=Pending with it, while 11-01/11-04/12-07/12-08 owner POTDs graded
+    # fine because they predate that writer. Same class as a NULL that never
+    # reaches a gate: the sentinel has to be excluded explicitly.
+    _r = data.get('result')
+    if _r and _r not in ('no-pick', 'Pending', 'pending'):
         # 'no-pick' is a parser-failure marker (e.g. an old grade that
         # couldn't decode a prop-type POTD before this file learned the
         # prop pattern). Re-grade those rows instead of treating them as

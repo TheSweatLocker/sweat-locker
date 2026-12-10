@@ -335,6 +335,70 @@ def main() -> int:
             print('  !! BEST_BET WRITE DID NOT STICK')
             return 1
 
+        # ══ AND THE FIFTH STORE: daily_best_bet_history ════════════════
+        # The comment above already noted that jerry_anchor_potd writes
+        # best_bet_<date> PLUS daily_best_bet_history, and this script wrote
+        # only the first. Measured consequence on 12-09 and 12-10: history
+        # kept the ENGINE's NHL pick (Dallas Stars ML -185, Florida Panthers
+        # ML -174) while Andy's declared POTD sat in jerry_cache. Three
+        # things broke off that one gap:
+        #   * generate_sweat_card.fetch_yesterday_recap OVERLAYS this table
+        #     onto recap.potd ('the graded surface wins on result'), so the
+        #     Sweat Card recap showed sport NHL and odds -185 against the
+        #     label 'Kennesaw St. -1.5'.
+        #   * grade_potd REFUSED to mirror the grade, correctly, because the
+        #     identity did not match -- so the POTD never graded at all.
+        #   * 12-07 and 12-08 look fine precisely because the older writer
+        #     did update this table (Indiana +1.5 Win, Penn St. +8.5 Loss).
+        # Never clobber a terminal result: a graded row for a DIFFERENT pick
+        # is real evidence, so it takes --force rather than a silent
+        # overwrite.
+        hrows = get('daily_best_bet_history', select='id,game,lean,result',
+                    bet_date=f'eq.{a.date}')
+        h_old = hrows[0] if hrows else None
+        h_res = (h_old or {}).get('result')
+        same_pick = bool(h_old) and (h_old.get('lean') == potd['pick'])
+        TERMINAL = ('Win', 'Loss', 'Push', 'Void')
+        if h_old and not same_pick and h_res in TERMINAL:
+            print(f'  daily_best_bet_history {a.date}: holds a GRADED row for '
+                  f'a different pick ({h_old.get("lean")!r} -> {h_res}); '
+                  f'refusing to overwrite a settled record')
+            if not a.force:
+                print('  !! re-run with --force to replace it')
+                return 1
+        hbody = {
+            'bet_date': a.date,
+            'sport': potd['sport'],
+            'game': g.get('matchup'),
+            'lean': potd['pick'],
+            'odds_american': potd.get('odds'),
+            'sweat_score': potd['score']['total'],
+            'narrative': bb.get('narrative'),
+            # Preserve a grade only when it belongs to THIS pick.
+            'result': h_res if (same_pick and h_res in TERMINAL) else 'Pending',
+        }
+        if h_old:
+            rh = requests.patch(
+                f'{SB}/rest/v1/daily_best_bet_history?bet_date=eq.{a.date}',
+                headers=HW, data=json.dumps(hbody), timeout=120)
+        else:
+            rh = requests.post(f'{SB}/rest/v1/daily_best_bet_history',
+                               headers=HW, data=json.dumps(hbody), timeout=120)
+        if rh.status_code not in (200, 201, 204):
+            print(f'  HISTORY WRITE FAILED {rh.status_code}: {rh.text[:200]}')
+            return 1
+        h2 = get('daily_best_bet_history', select='sport,game,lean,result,'
+                 'odds_american', bet_date=f'eq.{a.date}')
+        okh = bool(h2) and h2[0].get('lean') == potd['pick']
+        print(f'  daily_best_bet_history {a.date}: lean='
+              f'{(h2[0] if h2 else {}).get("lean")!r} '
+              f'sport={(h2[0] if h2 else {}).get("sport")!r} '
+              f'odds={(h2[0] if h2 else {}).get("odds_american")!r} '
+              f'verified={okh}')
+        if not okh:
+            print('  !! HISTORY WRITE DID NOT STICK')
+            return 1
+
     # ══ THE SHARP IS A SEPARATE CACHE KEY WITH A SEPARATE SHAPE ═════════
     # SHARP_OWNED is ('_owner_curated', 'count', 'items') -- `items`, not
     # `top_8`. On 12-09 sharp_card_2026-12-09 did not exist AT ALL while
