@@ -179,7 +179,17 @@ CONVICTION_BANDS = {
         'on n$=3,780 (2SE 2.95, halves -6.97%/-3.72%) and 80+ is -8.37% on '
         'n$=632 (2SE 7.46, halves -10.41%/-6.34%). Conviction here is a '
         'BAND, not a ladder -- turning it up past 79 loses money, which is '
-        'why this is not expressed as a floor. Worth ~255u.'),
+        'why this is not expressed as a floor. Worth ~255u. '
+        '2026-12-10 PER-SPORT DECOMPOSITION (rule 4), because the numbers '
+        'above POOL two sports: the band is MLB-measured and NFL-neutral. '
+        'MLB inside 60-79 is +9.62% on n$=1,567 (2SE 4.20) vs -5.67% '
+        'outside on n$=3,120 (2SE 3.22) -- clears, and 70-79 alone is '
+        '+14.13%. NFL inside is -2.97% on n$=1,878 (2SE 4.41) vs -6.04% '
+        'outside (2SE 5.26): NEITHER clears 2SE, so NFL prop_jerry has no '
+        'cut-qualified conviction structure in either direction. The band '
+        'is kept sport-agnostic because it still orders NFL the right way '
+        'and cannot be shown to harm it -- but the evidence for it is MLB. '
+        'Do not quote the pooled cells above as per-sport evidence.'),
     'game_read': (
         (60, 100),
         {'1-59': (1496, -8.59, 4.82, -4.34, -12.85),
