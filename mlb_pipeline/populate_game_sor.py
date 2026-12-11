@@ -48,8 +48,12 @@ Also writes sor_rank (1 = best) when the column exists, because the rank is
 the scale-free form and the raw rating is ridge-compressed.
 
 CLI
-    python populate_game_sor.py --sport NCAAF --dry-run
-    python populate_game_sor.py --sport NCAAF
+    --sport is REQUIRED. It used to default to NCAAF, so a bare run while
+    prepping a basketball slate reported `wrote 40 - VERIFY 40/40` having
+    filled football, with NCAAB still empty.
+
+    python populate_game_sor.py --sport NCAAB --dry-run
+    python populate_game_sor.py --sport NCAAB
 """
 from __future__ import annotations
 
@@ -149,7 +153,22 @@ def today_et():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--sport', default='NCAAF', choices=tuple(sorted(CTX)))
+    # == 2026-12-11 - THE DEFAULT WROTE THE WRONG SPORT, AND SAID 40/40 ==
+    # This defaulted to --sport NCAAF. Run bare while prepping an NCAAB
+    # slate it printed `wrote 40 - VERIFY 40/40 rows now carry a value`
+    # and NCAAB SOR was still 0 of 14 -- it had filled football. Every
+    # line was true; none of them answered the question the operator
+    # actually had. A default that silently picks one of six sports turns
+    # a typo into a clean-looking write against the wrong table
+    # ([[feedback_a_row_is_not_a_read]]).
+    #
+    # Required rather than re-defaulted: there is no sport this script
+    # should assume. The only scheduled caller is
+    # .github/scripts/nightly_cross_sport.sh, which loops all six and
+    # passes --sport explicitly, so nothing scheduled changes.
+    ap.add_argument('--sport', required=True, choices=tuple(sorted(CTX)),
+                    help='REQUIRED. There is no safe default: the six '
+                         'sports write six different tables.')
     ap.add_argument('--dry-run', action='store_true', dest='dry')
     a = ap.parse_args()
     sport = a.sport
@@ -249,7 +268,10 @@ def main():
             failed += 1
             print(f'      ! {g["game_id"]} {r.status_code} {r.text[:120]}')
 
-    print(f'\n  {"would write" if a.dry else "wrote"} {wrote} · '
+    # The sport and the table are named on the result lines, not just on
+    # the header. The header scrolls off; the summary is what gets read.
+    print(f'\n  {sport} · {tbl} · '
+          f'{"would write" if a.dry else "wrote"} {wrote} · '
           f'skipped (no SOR either side) {skipped} · failed {failed}')
     if unmatched:
         print(f'  teams with no SOR row ({len(unmatched)} distinct) — '
@@ -265,8 +287,9 @@ def main():
                      if any(x.get(c) is not None for c in want))
         both = sum(1 for x in chk if x.get('home_sor') is not None
                    and x.get('away_sor') is not None)
-        print(f'\n  VERIFY (re-read): {filled}/{len(chk)} rows now carry a '
-              f'value · {both} have SOR on BOTH sides')
+        print(f'\n  VERIFY (re-read) {sport} on {tbl}: '
+              f'{filled}/{len(chk)} rows now carry a value · {both} '
+              f'have SOR on BOTH sides')
     return 0 if not failed else 1
 
 
