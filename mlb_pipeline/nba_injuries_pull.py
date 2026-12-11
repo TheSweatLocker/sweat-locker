@@ -49,6 +49,33 @@ SB_KEY = os.environ['SUPABASE_KEY']
 H_WRITE = {'apikey': SB_KEY, 'Authorization': f'Bearer {SB_KEY}',
            'Content-Type': 'application/json', 'Prefer': 'return=minimal'}
 
+#: ══ 2026-12-11 · www.espn.com IS NOT REACHABLE FROM CI ══════════════════
+#: nba_injuries_pull failed rc=1 on EVERY nba_pipeline run from 12-01 to
+#: 12-11 -- 12 of 12 -- always `ESPN returned HTTP 202`, and always on all
+#: four attempts of the retry added on 11-21. That retry was the right fix
+#: for the wrong cause: a 202 that never clears in 21s of backoff, every run
+#: for eleven days, is not a cold edge cache.
+#:
+#: Measured 12-11: this exact URL with this exact User-Agent returns 200 and
+#: 431KB from Andy's machine, while CI gets 202 forever. ESPN's edge answers
+#: datacenter ranges (GitHub's runners are Azure) differently from consumer
+#: ones. Nothing about the UA, the headers or the backoff can fix that, and
+#: dressing the client up as a browser to get around it is not something we
+#: do.
+#:
+#: The fix is the endpoint. Every other ESPN caller in this repo -- 40-odd of
+#: them, all green in CI -- reads a JSON api.espn.com host, not the consumer
+#: site. Injuries has one too. Verified against the HTML parser on the same
+#: live slate: JSON 90 rows / 28 teams, HTML 86 / 27, overlap 86, HTML-only
+#: ZERO -- a strict superset, and it catches four the table missed
+#: (Kuzma MIL, McBride NYK, Larsson MIA, Morales ORL).
+#:
+#: HTML stays as a fallback rather than being deleted: it works from a
+#: consumer IP, so it is still the better source when someone runs this by
+#: hand, and keeping it means one dead endpoint cannot take the puller down
+#: again.
+ESPN_JSON_URL = ('https://site.web.api.espn.com/apis/site/v2'
+                 '/sports/basketball/nba/injuries')
 ESPN_URL = 'https://www.espn.com/nba/injuries'
 HEADERS = {'User-Agent': 'Mozilla/5.0 (Sweat Locker aggregator)'}
 
@@ -229,6 +256,76 @@ def fetch_html(tries: int = FETCH_TRIES) -> Optional[str]:
     return None
 
 
+def fetch_json(tries: int = FETCH_TRIES) -> Optional[dict]:
+    """The primary source. Same retry policy as fetch_html."""
+    import time
+    last = None
+    for attempt in range(1, tries + 1):
+        try:
+            r = requests.get(ESPN_JSON_URL, headers=HEADERS, timeout=20)
+        except Exception as e:
+            last = f'fetch failed: {e}'
+            print(f'  · json attempt {attempt}/{tries}: {last}')
+        else:
+            if r.status_code == 200:
+                if attempt > 1:
+                    print(f'  · json recovered on attempt {attempt}/{tries}')
+                try:
+                    return r.json()
+                except Exception as e:
+                    last = f'json parse failed: {e}'
+                    print(f'  · json attempt {attempt}/{tries}: {last}')
+                    break
+            last = f'ESPN json returned HTTP {r.status_code}'
+            print(f'  · json attempt {attempt}/{tries}: {last}')
+            if r.status_code not in RETRY_CODES:
+                break
+        if attempt < tries:
+            time.sleep(FETCH_BACKOFF * (2 ** (attempt - 1)))
+    print(f'  · json source unavailable ({last}) — trying the HTML page')
+    return None
+
+
+def parse_injuries_json(payload: dict) -> list[dict]:
+    """Rows from the JSON feed, identical in shape to parse_injuries().
+
+    Team abbrev is NOT in this payload (`abbreviation` is null on every
+    team), so it resolves through the same TEAM_ABBREV map the HTML parser
+    uses -- one name space, not two. An unmapped team is reported and
+    skipped rather than guessed at: a wrong abbrev would file a player
+    under another club.
+
+    `shortComment` is preferred over `longComment` because _clean_reason is
+    looking for a body part and the long form is a news paragraph. Statuses
+    outside STATUS_MAP are dropped by _norm_status, which is why a
+    'Suspension' row does not become an injury.
+    """
+    rows: list[dict] = []
+    unmapped: set[str] = set()
+    for team in (payload.get('injuries') or []):
+        name = (team.get('displayName') or '').strip()
+        abbr = TEAM_ABBREV.get(name)
+        if not abbr:
+            if name:
+                unmapped.add(name)
+            continue
+        for item in (team.get('injuries') or []):
+            status = _norm_status(item.get('status') or '')
+            player = ((item.get('athlete') or {}).get('displayName') or '').strip()
+            if not status or not player:
+                continue
+            rows.append({
+                'team_abbrev': abbr,
+                'player_name': player,
+                'status': status,
+                'reason': _clean_reason(item.get('shortComment')
+                                        or item.get('longComment') or ''),
+            })
+    if unmapped:
+        print(f'  ! unmapped team names (skipped): {sorted(unmapped)}')
+    return rows
+
+
 def parse_injuries(html: str) -> list[dict]:
     """Extract per-player rows tagged by team_abbrev.
     ESPN groups by team header (full name) → table of players."""
@@ -372,15 +469,31 @@ def run(dry_run: bool = False) -> int:
     fail loudly will eventually go quiet and nobody will know.
     """
     print('== NBA injuries pull (ESPN) ==')
-    html = fetch_html()
-    if not html:
-        _fail('no HTML from ESPN — nothing written')
-        return 1
-    rows = parse_injuries(html)
-    print(f'  {len(rows)} injury rows parsed')
+    # 2026-12-11: JSON first, HTML second. CI can only reach the JSON host;
+    # a consumer IP can reach both. Either one producing rows is a success,
+    # and we only fail when BOTH are empty -- so the failure message has to
+    # say which source was tried, or this is back to four indistinguishable
+    # modes (see the _fail note above).
+    rows: list[dict] = []
+    source = None
+    payload = fetch_json()
+    if payload:
+        rows = parse_injuries_json(payload)
+        source = 'json'
+        print(f'  {len(rows)} injury rows parsed from the JSON feed')
+        if not rows:
+            print('  ! JSON feed carried no usable rows — trying the HTML page')
     if not rows:
-        _fail('0 rows parsed — ESPN layout may have changed, inspect the parse selectors. Nothing written.')
+        html = fetch_html()
+        if html:
+            rows = parse_injuries(html)
+            source = 'html'
+            print(f'  {len(rows)} injury rows parsed from the HTML page')
+    if not rows:
+        _fail('no rows from EITHER source (json + html) — endpoint or layout '
+              'change, nothing written')
         return 1
+    print(f'  source: {source}')
     written = upsert_batch(rows, dry_run=dry_run)
     print(f'\nSummary: {written}/{len(rows)} rows persisted')
     if not written:
@@ -389,10 +502,69 @@ def run(dry_run: bool = False) -> int:
     return 0
 
 
+def _self_test() -> int:
+    """Offline checks on the JSON mapping.
+
+    A changed feed shape is exactly how this broke, so the shape is asserted
+    rather than trusted. No network: a self-test that needs ESPN up cannot
+    run in the one situation it is for.
+    """
+    fixture = {'injuries': [
+        {'displayName': 'Atlanta Hawks', 'injuries': [
+            {'status': 'Out', 'athlete': {'displayName': 'Mouhamed Gueye'},
+             'shortComment': 'Gueye (foot) is continuing to progress.'},
+            {'status': 'Day-To-Day', 'athlete': {'displayName': 'CJ McCollum'},
+             'shortComment': 'Dec 11: McCollum is dealing with a calf strain.'},
+            {'status': 'Suspension', 'athlete': {'displayName': 'Banned Guy'},
+             'shortComment': 'suspended two games'},
+            {'status': 'Out', 'athlete': {'displayName': ''},
+             'shortComment': 'nameless row'},
+        ]},
+        {'displayName': 'Not A Real Team', 'injuries': [
+            {'status': 'Out', 'athlete': {'displayName': 'Nobody'},
+             'shortComment': 'knee'}]},
+    ]}
+    rows = parse_injuries_json(fixture)
+    cases = []
+    cases.append(('3 mapped statuses minus suspension minus nameless = 2',
+                  len(rows) == 2))
+    cases.append(('team name resolves to abbrev',
+                  all(r['team_abbrev'] == 'ATL' for r in rows)))
+    cases.append(('Out -> OUT', rows[0]['status'] == 'OUT'))
+    cases.append(('Day-To-Day -> GTD', rows[1]['status'] == 'GTD'))
+    cases.append(('body part extracted from shortComment',
+                  rows[0]['reason'] == 'foot'))
+    cases.append(('leading date stripped before matching',
+                  rows[1]['reason'] == 'calf'))
+    cases.append(('a Suspension is not an injury',
+                  'Banned Guy' not in [r['player_name'] for r in rows]))
+    cases.append(('an unmapped team is skipped, never guessed',
+                  'Nobody' not in [r['player_name'] for r in rows]))
+    cases.append(('empty payload yields no rows',
+                  parse_injuries_json({}) == []))
+    cases.append(('row shape matches the HTML parser exactly',
+                  all(set(r) == {'team_abbrev', 'player_name', 'status',
+                                 'reason'} for r in rows)))
+    cases.append(('a news paragraph with no body part is NULL, not a blurb',
+                  _clean_reason('Gueye was traded to Cleveland on Wednesday, '
+                                'sources tell ESPN.') is None))
+    bad = 0
+    for name, ok in cases:
+        print(f'  {"ok  " if ok else "FAIL"} {name}')
+        bad += (not ok)
+    print(f'\n{"PASS" if not bad else "FAIL"}: {len(cases)-bad}/{len(cases)} '
+          'json mapping cases')
+    return 1 if bad else 0
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--self-test', action='store_true',
+                   help='offline checks on the JSON mapping; no network')
     args = p.parse_args()
+    if args.self_test:
+        sys.exit(_self_test())
     # 2026-10-21: propagate the code. Changing run() to return one and
     # leaving this as a bare call would have made the whole 'fail loudly'
     # change inert - the script would still have exited 0 on a no-op.

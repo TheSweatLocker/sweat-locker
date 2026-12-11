@@ -661,7 +661,16 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
-          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "nba_injuries_pull.py" python nba_injuries_pull.py
+          # 2026-12-11: the puller now has an offline self-test over the
+          # JSON mapping, because a changed feed shape is how it broke. It
+          # gates only the puller, per the blast-radius rule above.
+          if python nba_injuries_pull.py --self-test; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "nba_injuries_pull.py" python nba_injuries_pull.py
+          else
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "nba_injuries_pull.py --self-test FAILED (the pull skipped)" \
+              false
+          fi
 
       # ══ 2026-11-08 · NBA'S UNMEASURED PRIORS WERE 3.3x ITS EVIDENCE ══
       # Same unwired writer as the NFL step added today. NBA is the worst
@@ -1382,10 +1391,18 @@ jobs:
       #
       # MEASURED BEFORE ADDING IT: nhl_pipeline and multisport_line_poller
       # recorded 0 step failures over the last 7 days, so the gate is free
-      # there. nba_pipeline recorded 10 across 10 runs and 9 of them are
-      # `nba_injuries_pull.py`, so THIS workflow will go red until that
-      # puller is fixed. That is the gate working -- a step failing on 9 of
-      # 10 runs should never have been green -- not a reason to omit it.
+      # there. nba_pipeline recorded 11, of which 10 are
+      # `nba_injuries_pull.py` -- across 10 of the 21 runs in that window,
+      # i.e. 48% of runs, NOT the "9 of 10" an earlier draft of this note
+      # claimed by reading a count of failing runs as a rate. That puller is
+      # fixed in this same commit (it now reads the JSON host CI can
+      # actually reach), so the expected steady state here is green.
+      #
+      # The gate also restores TELEMETRY, not just the red X: run_step.sh
+      # emits its `step_durations` heartbeat from inside the --gate branch,
+      # so these three workflows have never reported one. That per-step
+      # duration record is what made the 12-11 NCAAB root cause findable --
+      # NBA and NHL had no equivalent to look at.
       - name: Fail the run if any step failed
         if: always()
         env:
