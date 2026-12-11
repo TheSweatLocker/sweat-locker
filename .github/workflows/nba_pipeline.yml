@@ -664,8 +664,41 @@ jobs:
           # 2026-12-11: the puller now has an offline self-test over the
           # JSON mapping, because a changed feed shape is how it broke. It
           # gates only the puller, per the blast-radius rule above.
+          #
+          # ══ 2026-12-11 · AN ENRICHMENT FEED MUST NOT RED THE PIPELINE ══
+          # Andy: "fix the nba injuries puller step so it stops going red".
+          #
+          # The endpoint fix lands the normal case (ESPN's JSON host IS
+          # reachable from the runners — PROVEN, not assumed: 478
+          # roster_physicality rows were written from site.web.api.espn.com
+          # at 2026-12-09T01:29:40Z, inside ncaaf_pipeline's 01:20–01:41
+          # window). What remains is ESPN being briefly unavailable, and the
+          # --gate added today would turn that into a red NBA pipeline.
+          #
+          # That is out of proportion. This is ONE ENRICHMENT SOURCE. A
+          # detector that cries wolf gets muted
+          # ([[feedback_measure_a_detectors_tests_before_trusting_severity]]),
+          # and an injuries blip is not a reason to mark a run that built the
+          # slate, scored the engine and published the card as a failure.
+          #
+          # --detector does NOT undo the 10-21 "fail loudly" fix in that
+          # script, for two reasons that are both new as of today:
+          #   1. a detector finding now POSTS to workflow_heartbeat as
+          #      `detector_finding`, so it is queryable. Before today
+          #      --detector meant invisible, which is why it would have been
+          #      the wrong choice here yesterday.
+          #   2. staleness is guarded INDEPENDENTLY of this exit code:
+          #      assert_slate_freshness._FEEDS holds ('nba_injuries',
+          #      'updated_at', 40, 'NBA'). A feed that genuinely stops still
+          #      fails the run 40h later, which is the case the 10-21 note
+          #      was actually about (seven days stale, nobody knew).
+          #
+          # So: a blip is recorded and queryable, a real outage is still
+          # fatal, and the pipeline is not red over an injury table.
           if python nba_injuries_pull.py --self-test; then
-            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "nba_injuries_pull.py" python nba_injuries_pull.py
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --detector --label "nba_injuries_pull.py" \
+              python nba_injuries_pull.py
           else
             bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
               --label "nba_injuries_pull.py --self-test FAILED (the pull skipped)" \
