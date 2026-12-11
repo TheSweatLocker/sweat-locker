@@ -1735,12 +1735,34 @@ def _juice_gate_self_test() -> int:
         ("in-band home fav -250 IS ml", ctx(ml_home=-250), True),
         ("boundary: exactly -300 IS ml", ctx(ml_home=-300), True),
         ("just past: -301 is NOT ml", ctx(ml_home=-301), False),
-        # Unknown price. A favourite past 20 points has no posted ML because
-        # no book writes it; a short favourite may simply not be fetched yet.
+        # Unknown price. A favourite past _UNKNOWN_PRICE_FAV_SPREAD has no
+        # posted ML because no book writes it; a shorter favourite may simply
+        # not have been fetched yet.
+        #
+        # == 2026-12-11 . THIS CASE HARDCODED A THRESHOLD THAT WAS REMEASURED
+        # It read "past 20 points" and asserted that a favourite laying 13.5
+        # IS an ml -- true only while the threshold was 20.0. d9a9cd3f
+        # lowered it to 7.0 on n=2,780 games (100% of favourites past 7.5
+        # carry an ML priced past -300, so a NULL there is a sentinel) and
+        # did NOT move this case. 13.5 became a correctly-blocked favourite,
+        # the case failed, and because this self-test runs as the first
+        # command of the "Build NCAAB game context" step it took the whole
+        # slate down with it: 53 later steps skipped on every run from
+        # 12-08T18:06Z, so NCAAB got no reads, no MC, no panel and no
+        # resolver for three days. The gate was right; the test was stale.
+        #
+        # Stated against the constant now, with a pair that straddles it, so
+        # the next re-measurement moves the cases with the rule instead of
+        # failing the build. Edge is held at 4.5 on both so the ml branch
+        # claims them rather than the >= 2.0 dog-side spread rule.
         ("unknown price, fav laying 35.5, NOT ml",
          ctx(ml_home=None, spread=-35.5, proj=30.0), False),
-        ("unknown price, fav laying 13.5, IS ml",
-         ctx(ml_home=None, spread=-13.5, proj=18.0), True),
+        ("unknown price, short fav inside the gate, IS ml",
+         ctx(ml_home=None, spread=-(_UNKNOWN_PRICE_FAV_SPREAD - 3.5),
+             proj=_UNKNOWN_PRICE_FAV_SPREAD + 1.0), True),
+        ("unknown price, fav just past the gate, NOT ml",
+         ctx(ml_home=None, spread=-(_UNKNOWN_PRICE_FAV_SPREAD + 0.5),
+             proj=_UNKNOWN_PRICE_FAV_SPREAD + 5.0), False),
         # A DOG with no price is a feed gap, not a sentinel: still allowed.
         # Built carefully: close_spread -25.5 means HOME lays 25.5, and a
         # NEGATIVE projected_spread makes the model prefer AWAY, so the pick
