@@ -301,6 +301,58 @@ if [ "$DETECTOR" = "1" ]; then
     mkdir -p "$(dirname "$FINDINGS")"
     printf '%s\n' "$msg" >> "$FINDINGS"
     _summary "- 🔎 \`${LABEL}\` findings (${dur}s)"
+    # ══ 2026-12-11 · A DETECTOR FINDING WAS NOT QUERYABLE ════════════════
+    # Until now this branch wrote a ::notice::, a line in the step summary
+    # and a tally-free exit 0 — all of which live on the runner or in a
+    # collapsed log and die with the job. NOTHING reached
+    # workflow_heartbeat. So `ncaab_daily_watchdog.py` could report three
+    # FAILs and leave no trace a query could find, which is exactly what
+    # happened 12-09..12-11 while NCAAB produced zero game reads: the
+    # watchdog ran every day as a detector, and the DB knew nothing.
+    #
+    # Same defect as the 09-28 note below, which fixed it for real failures
+    # only: telemetry that reports nothing while looking like it works.
+    # A detector that no one can query is a detector that did not fire
+    # ([[feedback_read_step_failures_from_the_db]]).
+    #
+    # Deliberately a DISTINCT event, not step_failed: a finding must stay
+    # out of the tally so it cannot red the run, and must not be counted
+    # in failure dashboards. Query it with
+    #   select fired_at, workflow, meta->>'label', meta->>'stderr_tail'
+    #   from workflow_heartbeat where event = 'detector_finding';
+    # Best-effort and silent, like every other write in this file.
+    if [ -n "${SUPABASE_URL:-}" ] && [ -n "${SUPABASE_KEY:-}" ]; then
+      _dhb="$(mktemp)"
+      STEP_LABEL="$LABEL" STEP_RC="$rc" STEP_DUR="$dur" \
+      python3 - "$_out" <<'PYDET' > "$_dhb" 2>/dev/null || true
+import json, os, sys
+tail = ''
+try:
+    with open(sys.argv[1], encoding='utf-8', errors='replace') as fh:
+        tail = fh.read()[-1200:]
+except Exception:
+    pass
+print(json.dumps({
+    'workflow': os.environ.get('WF_SLUG') or os.environ.get('GITHUB_WORKFLOW', 'unknown'),
+    'event': 'detector_finding',
+    'run_id': os.environ.get('GITHUB_RUN_ID', 'local'),
+    'meta': {'workflow_display': os.environ.get('WF_DISPLAY', ''),
+             'label': os.environ.get('STEP_LABEL', ''),
+             'rc': int(os.environ.get('STEP_RC') or 0),
+             'duration_s': int(os.environ.get('STEP_DUR') or 0),
+             'stderr_tail': tail},
+}))
+PYDET
+      if [ -s "$_dhb" ]; then
+        curl -sf -m 10 -X POST "${SUPABASE_URL}/rest/v1/workflow_heartbeat" \
+          -H "apikey: ${SUPABASE_KEY}" \
+          -H "Authorization: Bearer ${SUPABASE_KEY}" \
+          -H "Content-Type: application/json" \
+          -H "Prefer: return=minimal" \
+          --data-binary @"$_dhb" >/dev/null 2>&1 || true
+      fi
+      rm -f "$_dhb"
+    fi
     rm -f "$_out"
     exit 0
   fi

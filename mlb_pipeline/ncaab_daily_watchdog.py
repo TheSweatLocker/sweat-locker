@@ -106,6 +106,53 @@ SPORTS = ['NCAAB', 'NBA', 'NHL', 'NFL', 'NCAAF', 'MLB']
 
 LOOKBACK_DAYS = 14          # the window each thing is judged against
 STALE_LINE_HOURS = 6.0      # a price older than this at tip is stale
+
+#: Reads-per-game bars. Measured 11-10..12-11 over 89 good sport-days in
+#: NCAAB/NBA/NHL: min 0.920, p5 0.968, median 1.000. Both bars fire on 0 of
+#: those 89 and FAIL fires on all 3 of the broken days. Stated as constants
+#: and asserted in --self-test AGAINST the constants, so a re-measurement
+#: moves the tests with the rule instead of going stale -- which is the
+#: exact failure that caused the outage this check exists to catch.
+READS_COV_FAIL = 0.50
+READS_COV_WARN = 0.85
+#: A 0-priced day is only meaningful above a floor: NBA 12-04 priced 0 of 2
+#: legitimately, and it is the only 0-priced day in the window.
+READS_PRICED_FLOOR = 5
+
+
+def reads_verdict(n_reads, n_games, n_priced):
+    """Pure decision for the reads checks → list of (level, check, detail).
+
+    Split out of run_sport so the bars can be tested without a slate, a
+    network call or a particular day's data.
+    """
+    out = []
+    cov = (n_reads / n_games) if n_games else 0.0
+    if n_games == 0:
+        return out
+    if n_reads == 0:
+        out.append(('FAIL', 'reads coverage',
+                    f'0 reads for {n_games} games — the read generator did '
+                    f'not run. This is the 12-09..12-11 outage: three days, '
+                    f'no reads, and nothing said so'))
+    elif cov < READS_COV_FAIL:
+        out.append(('FAIL', 'reads coverage',
+                    f'{n_reads} reads for {n_games} games ({cov:.0%}) — the '
+                    f'generator stopped part way; normal is 92-100%'))
+    elif cov < READS_COV_WARN:
+        out.append(('WARN', 'reads coverage',
+                    f'{n_reads} reads for {n_games} games ({cov:.0%}) — '
+                    f'below the 92% floor measured over 14 days'))
+    else:
+        out.append(('OK', 'reads coverage',
+                    f'{n_reads} reads for {n_games} games ({cov:.0%})'))
+    # A read with no price cannot be graded at a number anyone could have
+    # taken ([[feedback_an_unpriced_moneyline_rate_is_not_a_record]]).
+    if n_reads >= READS_PRICED_FLOOR and n_priced == 0:
+        out.append(('FAIL', 'reads priced',
+                    f'{n_reads} reads and NOT ONE carries a price — the '
+                    f'pricing step did not run; these cannot be graded'))
+    return out
 RESULTS = []
 
 
@@ -372,7 +419,44 @@ def run_sport(sport, gd, quiet):
         else:
             say('OK', 'external leakage', f'0 of {tot_today} after tip')
 
-    # ── 6. did the ENGINE score before tip?  NCAAB only ──
+    # ── 6. did the READ GENERATOR run?  (every sport) ────────────
+    # == 2026-12-11 . THE WATCHDOG NEVER LOOKED AT THE READS ==========
+    # NCAAB produced ZERO game reads on 12-09, 12-10 and 12-11 -- three
+    # consecutive days, 38/15/14-game slates -- and this watchdog reported
+    # nothing, because `jerry_reads` appeared nowhere in it. It checked the
+    # slate, the lines, the column fill, the external sources and the
+    # engine score. The reads are the thing the whole pipeline exists to
+    # produce and they were the one surface with no check at all.
+    #
+    # Cause of the outage was upstream (a stale self-test in the context
+    # builder skipped 53 steps), but a silence watchdog that cannot see
+    # silence on its primary output is the defect this file was written
+    # to prevent ([[feedback_a_detector_can_be_the_defect]]).
+    #
+    # MEASURED BEFORE CHOOSING THE BARS, because a detector that cries
+    # wolf gets muted. Over 11-10..12-11, 89 good sport-days across
+    # NCAAB/NBA/NHL, reads-per-game ran min 0.920, p5 0.968, median 1.000
+    # -- the generator writes one read per game, so COVERAGE is the right
+    # statistic and it is independent of slate size, which swings 10 to
+    # 113. At these bars both FAIL and WARN fire on 0 of those 89 days and
+    # FAIL fires on all 3 broken ones (0/38, 0/15, 0/14). A median-of-
+    # counts test would have been far weaker: the count alone cannot tell
+    # a 14-game Friday from an outage.
+    try:
+        rd = page('jerry_reads', 'game_date,price_american',
+                  {'sport': f'eq.{sport}', 'game_date': f'gte.{since}'})
+    except SystemExit as ex:
+        say('WARN', 'reads', f'cannot read jerry_reads ({ex})')
+        rd = None
+    if rd is not None:
+        n_today = sum(1 for x in rd if str(x.get('game_date'))[:10] == gd)
+        n_priced = sum(1 for x in rd
+                       if str(x.get('game_date'))[:10] == gd
+                       and x.get('price_american') is not None)
+        for lvl, chk, det in reads_verdict(n_today, len(today), n_priced):
+            say(lvl, chk, det)
+
+    # ── 7. did the ENGINE score before tip?  NCAAB only ──
     if sport != 'NCAAB':
         return report(quiet)
     # ── (NCAAB) ──────────────────────
@@ -426,13 +510,68 @@ def report(quiet):
     return 1 if n_fail else 0
 
 
+def _self_test():
+    """Offline checks on the reads bars. No network, no slate.
+
+    Every case is stated AGAINST the constants rather than against 0.50 and
+    0.85 written out again, so a re-measurement of the bars moves these
+    with the rule. A case that hardcodes the threshold it is testing is how
+    ncaab_game_context.py --self-test went stale on 12-08 and took the
+    NCAAB slate down for three days.
+    """
+    def lv(*a):
+        return [x[0] for x in reads_verdict(*a)]
+
+    cases = [
+        # the outage this check exists for
+        ('0 reads on a real slate is a FAIL', lv(0, 14, 0)[0] == 'FAIL'),
+        ('0 reads on a 38-game slate is a FAIL', lv(0, 38, 0)[0] == 'FAIL'),
+        # the measured good range must stay silent
+        ('the measured floor 0.920 is not a WARN', lv(92, 100, 50)[0] == 'OK'),
+        ('full coverage is OK', lv(43, 43, 11)[0] == 'OK'),
+        # bars, expressed against the constants
+        ('just under the WARN bar warns',
+         lv(int(100 * READS_COV_WARN) - 1, 100, 10)[0] == 'WARN'),
+        ('exactly at the WARN bar is OK',
+         lv(int(100 * READS_COV_WARN), 100, 10)[0] == 'OK'),
+        ('just under the FAIL bar fails',
+         lv(int(100 * READS_COV_FAIL) - 1, 100, 10)[0] == 'FAIL'),
+        ('exactly at the FAIL bar warns, not fails',
+         lv(int(100 * READS_COV_FAIL), 100, 10)[0] == 'WARN'),
+        ('the bars are ordered', READS_COV_FAIL < READS_COV_WARN),
+        # no slate is not an outage
+        ('no games yields no findings', reads_verdict(0, 0, 0) == []),
+        # pricing
+        ('0 priced above the floor is a FAIL',
+         'reads priced' in [x[1] for x in
+                            reads_verdict(READS_PRICED_FLOOR, 10, 0)]),
+        ('0 priced BELOW the floor is not (NBA 12-04 priced 0 of 2)',
+         'reads priced' not in [x[1] for x in
+                                reads_verdict(READS_PRICED_FLOOR - 1,
+                                              READS_PRICED_FLOOR - 1, 0)]),
+        ('some priced is not a pricing failure',
+         'reads priced' not in [x[1] for x in reads_verdict(43, 43, 11)]),
+    ]
+    bad = 0
+    for name, ok in cases:
+        print(f'  {"ok  " if ok else "FAIL"} {name}')
+        bad += (not ok)
+    print(f'\n{"PASS" if not bad else "FAIL"}: {len(cases) - bad}/{len(cases)}'
+          ' reads-bar cases')
+    return 1 if bad else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--sport', default='NCAAB',
                     help="one sport, or ALL")
     ap.add_argument('--game-date', default=None)
     ap.add_argument('--quiet', action='store_true')
+    ap.add_argument('--self-test', action='store_true',
+                    help='offline checks on the reads bars; no network')
     a = ap.parse_args()
+    if a.self_test:
+        return _self_test()
     gd = a.game_date
     if not gd:
         try:
