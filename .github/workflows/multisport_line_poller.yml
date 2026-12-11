@@ -160,8 +160,23 @@ jobs:
         continue-on-error: true
         run: |
           cd mlb_pipeline
-          python revalidate_total_plays.py --self-test
-          python revalidate_total_plays.py --apply
+          # == 2026-12-11 . A BARE SELF-TEST FAILS INVISIBLY ==================
+          # This self-test ran bare. GitHub runs `run:` under `bash -e`, so a
+          # failing case ABORTS THE REST OF THIS BLOCK -- silently skipping the
+          # writer below it -- and `continue-on-error: true` keeps the run green.
+          # A bare command never reaches run_step.sh either, so nothing lands in
+          # workflow_heartbeat. On 12-11 the same shape (minus continue-on-error)
+          # cost NCAAB three days of reads: `ncaab_game_context.py --self-test`
+          # went stale on 12-08 and skipped 53 steps with no step_failed row.
+          # Same skip-the-writer behaviour as before, but RECORDED now, and the
+          # end-of-job --gate turns the run red instead of leaving it green.
+          if python revalidate_total_plays.py --self-test; then
+            python revalidate_total_plays.py --apply
+          else
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "revalidate_total_plays.py --self-test FAILED (the --apply re-point skipped)" \
+              false
+          fi
 
 
       # Detect movement immediately after the snapshot, so the flag exists
@@ -209,3 +224,18 @@ jobs:
         run: |
           cd mlb_pipeline
           python prune_line_history.py --days 14 --apply
+
+      # ══ 2026-12-11 · THIS WORKFLOW HAD NO END GATE ══════════════════════
+      # run_step.sh records a failed step and exits 0 so the job carries on;
+      # a `--gate` step at the end is what reads the tally and turns the run
+      # red. This workflow never had one, so every step failure it recorded
+      # was invisible -- the heartbeat held the row and the run still showed
+      # a green check. That is the "continued QUIETLY and then claimed
+      # success" failure run_step.sh exists to end, and it is what made
+      # wrapping the bare self-test above worth doing here.
+      - name: Fail the run if any step failed
+        if: always()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --gate

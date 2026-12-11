@@ -263,9 +263,26 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: |
           cd mlb_pipeline
-          python ncaab_slate_readiness.py --self-test
-          python ncaab_slate_readiness.py | tee /tmp/readiness.out
-          grep -E '^escalate=' /tmp/readiness.out >> $GITHUB_OUTPUT || true
+          # == 2026-12-11 . A BARE SELF-TEST FAILS INVISIBLY ==================
+          # This self-test ran bare. GitHub runs `run:` under `bash -e`, so a
+          # failing case ABORTS THE REST OF THIS BLOCK -- silently skipping the
+          # writer below it -- and `continue-on-error: true` keeps the run green.
+          # A bare command never reaches run_step.sh either, so nothing lands in
+          # workflow_heartbeat. On 12-11 the same shape (minus continue-on-error)
+          # cost NCAAB three days of reads: `ncaab_game_context.py --self-test`
+          # went stale on 12-08 and skipped 53 steps with no step_failed row.
+          # Same skip-the-writer behaviour as before, but RECORDED now, and the
+          # end-of-job --gate turns the run red instead of leaving it green.
+          if python ncaab_slate_readiness.py --self-test; then
+            python ncaab_slate_readiness.py | tee /tmp/readiness.out
+            grep -E '^escalate=' /tmp/readiness.out >> $GITHUB_OUTPUT || true
+          else
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "ncaab_slate_readiness.py --self-test FAILED (the readiness read skipped)" \
+              false
+            echo "escalate=true" >> $GITHUB_OUTPUT
+            echo "reason=readiness self-test failed" >> $GITHUB_OUTPUT
+          fi
 
       - name: Apply escalation
         id: effective_mode
@@ -664,8 +681,23 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
-          python enrich_ncaab_result_venue.py --self-test
-          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "enrich_ncaab_result_venue.py" python enrich_ncaab_result_venue.py --apply
+          # == 2026-12-11 . A BARE SELF-TEST FAILS INVISIBLY ==================
+          # This self-test ran bare. GitHub runs `run:` under `bash -e`, so a
+          # failing case ABORTS THE REST OF THIS BLOCK -- silently skipping the
+          # writer below it -- and `continue-on-error: true` keeps the run green.
+          # A bare command never reaches run_step.sh either, so nothing lands in
+          # workflow_heartbeat. On 12-11 the same shape (minus continue-on-error)
+          # cost NCAAB three days of reads: `ncaab_game_context.py --self-test`
+          # went stale on 12-08 and skipped 53 steps with no step_failed row.
+          # Same skip-the-writer behaviour as before, but RECORDED now, and the
+          # end-of-job --gate turns the run red instead of leaving it green.
+          if python enrich_ncaab_result_venue.py --self-test; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "enrich_ncaab_result_venue.py" python enrich_ncaab_result_venue.py --apply
+          else
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "enrich_ncaab_result_venue.py --self-test FAILED (the venue carry skipped)" \
+              false
+          fi
 
       # ══ 2026-11-29 · SHADOW THE SPREAD SIGNAL — PUBLISHES NOTHING ═══════
       # Fading our own corrected projection measured 59.3% / +13.25% ROI at
@@ -698,8 +730,23 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
-          python ncaab_fade_shadow.py --self-test
-          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "ncaab_fade_shadow.py" python ncaab_fade_shadow.py --days 1
+          # == 2026-12-11 . A BARE SELF-TEST FAILS INVISIBLY ==================
+          # This self-test ran bare. GitHub runs `run:` under `bash -e`, so a
+          # failing case ABORTS THE REST OF THIS BLOCK -- silently skipping the
+          # writer below it -- and `continue-on-error: true` keeps the run green.
+          # A bare command never reaches run_step.sh either, so nothing lands in
+          # workflow_heartbeat. On 12-11 the same shape (minus continue-on-error)
+          # cost NCAAB three days of reads: `ncaab_game_context.py --self-test`
+          # went stale on 12-08 and skipped 53 steps with no step_failed row.
+          # Same skip-the-writer behaviour as before, but RECORDED now, and the
+          # end-of-job --gate turns the run red instead of leaving it green.
+          if python ncaab_fade_shadow.py --self-test; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "ncaab_fade_shadow.py" python ncaab_fade_shadow.py --days 1
+          else
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "ncaab_fade_shadow.py --self-test FAILED (the shadow skipped)" \
+              false
+          fi
 
       # == 2026-11-12 . NCAAB's TOTAL PROJECTION IS SIX POINTS LOW ==========
       # projected_total vs the real total, games with a POSTABLE close only:
@@ -854,8 +901,23 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
-          python write_context_spread_juice.py --self-test
-          python write_context_spread_juice.py --sport NCAAB --apply
+          # == 2026-12-11 . A BARE SELF-TEST FAILS INVISIBLY ==================
+          # This self-test ran bare. GitHub runs `run:` under `bash -e`, so a
+          # failing case ABORTS THE REST OF THIS BLOCK -- silently skipping the
+          # writer below it -- and `continue-on-error: true` keeps the run green.
+          # A bare command never reaches run_step.sh either, so nothing lands in
+          # workflow_heartbeat. On 12-11 the same shape (minus continue-on-error)
+          # cost NCAAB three days of reads: `ncaab_game_context.py --self-test`
+          # went stale on 12-08 and skipped 53 steps with no step_failed row.
+          # Same skip-the-writer behaviour as before, but RECORDED now, and the
+          # end-of-job --gate turns the run red instead of leaving it green.
+          if python write_context_spread_juice.py --self-test; then
+            python write_context_spread_juice.py --sport NCAAB --apply
+          else
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "write_context_spread_juice.py --self-test FAILED (the juice promotion skipped)" \
+              false
+          fi
 
       # 2026-09-07: no mode gate — parity with NCAAF fix. Aggregator is
       # a lightweight no-op if no source rows landed since last run.
@@ -1353,10 +1415,25 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
-          python defensive_gates.py --self-test
-          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
-            --label "apply_pick_gates_post_pass.py (NCAAB)" \
-            python apply_pick_gates_post_pass.py --sport NCAAB --apply
+          # == 2026-12-11 . A BARE SELF-TEST FAILS INVISIBLY ==================
+          # This self-test ran bare. GitHub runs `run:` under `bash -e`, so a
+          # failing case ABORTS THE REST OF THIS BLOCK -- silently skipping the
+          # writer below it -- and `continue-on-error: true` keeps the run green.
+          # A bare command never reaches run_step.sh either, so nothing lands in
+          # workflow_heartbeat. On 12-11 the same shape (minus continue-on-error)
+          # cost NCAAB three days of reads: `ncaab_game_context.py --self-test`
+          # went stale on 12-08 and skipped 53 steps with no step_failed row.
+          # Same skip-the-writer behaviour as before, but RECORDED now, and the
+          # end-of-job --gate turns the run red instead of leaving it green.
+          if python defensive_gates.py --self-test; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "apply_pick_gates_post_pass.py (NCAAB)" \
+              python apply_pick_gates_post_pass.py --sport NCAAB --apply
+          else
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "defensive_gates.py --self-test FAILED (the pick-gate post-pass skipped)" \
+              false
+          fi
 
       # == 2026-12-06 . NCAAB WAS THE ONLY SPORT WITHOUT THIS STEP ==
       # repair_spread_labels.py has run nightly for NBA, NCAAF, NFL and NHL

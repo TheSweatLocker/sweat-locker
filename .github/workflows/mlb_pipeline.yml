@@ -2698,8 +2698,23 @@ jobs:
           # detector's own arithmetic is broken its verdict on the data is
           # worthless, and a detector that cannot fail is worse than none
           # because it is reported as a pass.
-          python audit_situational_records.py --self-test
-          python audit_situational_records.py
+          # == 2026-12-11 . A BARE SELF-TEST FAILS INVISIBLY ==================
+          # This self-test ran bare. GitHub runs `run:` under `bash -e`, so a
+          # failing case ABORTS THE REST OF THIS BLOCK -- silently skipping the
+          # writer below it -- and `continue-on-error: true` keeps the run green.
+          # A bare command never reaches run_step.sh either, so nothing lands in
+          # workflow_heartbeat. On 12-11 the same shape (minus continue-on-error)
+          # cost NCAAB three days of reads: `ncaab_game_context.py --self-test`
+          # went stale on 12-08 and skipped 53 steps with no step_failed row.
+          # Same skip-the-writer behaviour as before, but RECORDED now, and the
+          # end-of-job --gate turns the run red instead of leaving it green.
+          if python audit_situational_records.py --self-test; then
+            python audit_situational_records.py
+          else
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "audit_situational_records.py --self-test FAILED (the audit skipped)" \
+              false
+          fi
 
       # 2026-09-09 PIPELINE SMOKE TEST — read-only sanity that every
       # user-visible surface has data. Runs AFTER consistency_watchdog

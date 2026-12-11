@@ -207,9 +207,24 @@ jobs:
           # Self-test first — no pytest in this repo, so the module's own
           # cases are the only unit test that runs. The one that matters
           # guards against a moneyline price being written in as a line.
-          python backfill_nhl_puckline_from_ctx.py --self-test
-          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "backfill_nhl_puckline_from_ctx.py" python backfill_nhl_puckline_from_ctx.py --since 2026-09-01
-          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "backfill_game_grades.py --sport NHL" python backfill_game_grades.py --sport NHL
+          # == 2026-12-11 . A BARE SELF-TEST FAILS INVISIBLY ==================
+          # This self-test ran bare. GitHub runs `run:` under `bash -e`, so a
+          # failing case ABORTS THE REST OF THIS BLOCK -- silently skipping the
+          # writer below it -- and `continue-on-error: true` keeps the run green.
+          # A bare command never reaches run_step.sh either, so nothing lands in
+          # workflow_heartbeat. On 12-11 the same shape (minus continue-on-error)
+          # cost NCAAB three days of reads: `ncaab_game_context.py --self-test`
+          # went stale on 12-08 and skipped 53 steps with no step_failed row.
+          # Same skip-the-writer behaviour as before, but RECORDED now, and the
+          # end-of-job --gate turns the run red instead of leaving it green.
+          if python backfill_nhl_puckline_from_ctx.py --self-test; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "backfill_nhl_puckline_from_ctx.py" python backfill_nhl_puckline_from_ctx.py --since 2026-09-01
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "backfill_game_grades.py --sport NHL" python backfill_game_grades.py --sport NHL
+          else
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "backfill_nhl_puckline_from_ctx.py --self-test FAILED (the puck-line fill + grades skipped)" \
+              false
+          fi
 
       # ══ 2026-10-02 · NHL PROPS WERE NEVER GRADED ══
       # nhl_generate_props (step below) had written 7,587 rows since 09-29 and
@@ -1280,3 +1295,18 @@ jobs:
         run: |
           cd mlb_pipeline
           python assert_publish_invariant.py --sport NHL --fail-on side
+
+      # ══ 2026-12-11 · THIS WORKFLOW HAD NO END GATE ══════════════════════
+      # run_step.sh records a failed step and exits 0 so the job carries on;
+      # a `--gate` step at the end is what reads the tally and turns the run
+      # red. This workflow never had one, so every step failure it recorded
+      # was invisible -- the heartbeat held the row and the run still showed
+      # a green check. That is the "continued QUIETLY and then claimed
+      # success" failure run_step.sh exists to end, and it is what made
+      # wrapping the bare self-test above worth doing here.
+      - name: Fail the run if any step failed
+        if: always()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --gate
