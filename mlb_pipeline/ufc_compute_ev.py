@@ -231,9 +231,54 @@ DEAD_BAND = (2.0, 2.6)   # decimal odds; our picks here lose in both halves
 # t=+0.26), and blind-betting every market dog in the same 2.6-3.6 band
 # returned +18.62% without any model at all.
 #
-# TO TURN PUBLISHING BACK ON, you need an honest AUC from a model trained
-# only on the 26 non-leaked features, and it has to beat 0.50 by more than
-# its own CI. Do not flip this because a slate looks good.
+# THE CLEAN RETRAIN IS DONE, AND IT DOES NOT CHANGE THE ANSWER.
+# ufc_train_clean.py, 2026-12-12: 5,030-fight ledger, sides randomised
+# (label mean 0.510, so the 89.4%-'a' bias in ufc_fight_results is gone),
+# trained on 2,981 fights with only the 26 honest features.
+#
+#   train  AUC 0.751 [0.734,0.767]  acc 68.2%  n=2981
+#   val    AUC 0.657 [0.564,0.744]  acc 63.5%  n=137
+#   test   AUC 0.574 [0.511,0.638]  acc 57.5%  n=332   (>= 2026-02-01)
+#
+# So dropping 24 leaked features cost NOTHING real: clean test 0.574 lands
+# where the leaked model's LIVE performance already was (0.580). The whole
+# 0.708 was the leak. Top gain is now form_diff, b_recent_form, a_wins,
+# reach_diff — all legitimately pre-fight.
+#
+# AN EARLIER VERSION OF THIS COMMENT SET THE WRONG BAR. It said to turn
+# publishing back on when an honest model "beats 0.50 by more than its own
+# CI". The clean model TECHNICALLY CLEARS THAT (lower bound 0.511 > 0.50)
+# and it must not be published, because beating a coin flip earns nothing
+# when the market sits at 0.697. The bar is whether the model adds
+# information the market does not ALREADY price.
+#
+# That is the test, on the 138 live priced rows:
+#
+#   market               AUC 0.697 [0.605,0.783]  acc 72.5%  logloss 0.616
+#   clean v3             AUC 0.621 [0.528,0.716]  acc 60.9%  logloss 0.676
+#   leaked v2 (shipped)  AUC 0.604 [0.507,0.697]  acc 55.8%  logloss 0.676
+#
+#   logistic(outcome ~ logit(market) + logit(v3)):
+#     logit(market)   coef +0.9166  se 0.2598  z +3.53
+#     logit(v3)       coef +0.2808  se 0.3560  z +0.79   <- NOT significant
+#
+# The market coefficient near 1.0 says the price is essentially correctly
+# calibrated, with no systematic bias to fade. The model's increment
+# cannot be distinguished from zero. Note the power limit honestly: at
+# n=138 a small real edge would be invisible, and the point estimate IS
+# positive (+0.28) — that is a reason to keep measuring, not to bet.
+#
+# CONDITION TO TURN THIS BACK ON (the corrected bar): the incremental
+# coefficient on logit(model), with market in the same regression, must
+# reach z >= 2 on a stated out-of-sample n. Not AUC > 0.50. Not a good
+# week. Not a slate that looks juicy.
+#
+# The work most likely to get there is NOT another retrain on these 26
+# features — it is backfilling the four empty per-fight stat columns in
+# ufc_fighter_history (sig_strikes_landed/attempted, takedowns_landed/
+# attempted, 0 of 7,401) from UFCStats fight-detail pages, then rebuilding
+# str_acc/td_avg and friends as as-of-date aggregates. That restores the
+# signal the leak was faking, honestly.
 PUBLISH_ENABLED = False
 
 

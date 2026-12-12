@@ -1,0 +1,122 @@
+{
+ "name": "winner",
+ "version": "v3_clean",
+ "leak_free": true,
+ "feature_names": [
+  "a_wins",
+  "b_wins",
+  "a_losses",
+  "b_losses",
+  "a_total_fights",
+  "b_total_fights",
+  "a_finishing_rate",
+  "b_finishing_rate",
+  "a_ko_wins",
+  "b_ko_wins",
+  "a_sub_wins",
+  "b_sub_wins",
+  "a_dec_wins",
+  "b_dec_wins",
+  "a_recent_form",
+  "b_recent_form",
+  "finishing_rate_diff",
+  "experience_diff",
+  "form_diff",
+  "reach_diff",
+  "height_diff",
+  "age_diff",
+  "stance_southpaw_a",
+  "stance_southpaw_b",
+  "stance_mismatch",
+  "is_5_round"
+ ],
+ "excluded_leaked_features": 24,
+ "trained_by": "ufc_train_clean.py",
+ "trained_at": "2026-12-12",
+ "hyperparams": {
+  "max_depth": 3,
+  "learning_rate": 0.03,
+  "min_child_weight": 3,
+  "subsample": 0.7,
+  "colsample_bytree": 0.75,
+  "reg_lambda": 5.0
+ },
+ "n_train": 2981,
+ "n_val": 137,
+ "n_test": 332,
+ "split_boundaries": {
+  "train_end": "2025-10-01",
+  "val_end": "2026-02-01"
+ },
+ "metrics": {
+  "train": {
+   "auc": 0.751,
+   "ci": [
+    0.734,
+    0.767
+   ],
+   "acc": 0.682,
+   "n": 2981
+  },
+  "val": {
+   "auc": 0.657,
+   "ci": [
+    0.564,
+    0.744
+   ],
+   "acc": 0.635,
+   "n": 137
+  },
+  "test": {
+   "auc": 0.574,
+   "ci": [
+    0.511,
+    0.638
+   ],
+   "acc": 0.575,
+   "n": 332
+  }
+ },
+ "live_window_head_to_head": {
+  "n": 138,
+  "market": {
+   "auc": 0.697,
+   "ci": [
+    0.605,
+    0.783
+   ],
+   "acc": 0.725,
+   "logloss": 0.616
+  },
+  "v3_clean": {
+   "auc": 0.621,
+   "ci": [
+    0.528,
+    0.716
+   ],
+   "acc": 0.609,
+   "logloss": 0.676
+  },
+  "v2_leaked": {
+   "auc": 0.604,
+   "ci": [
+    0.507,
+    0.697
+   ],
+   "acc": 0.558,
+   "logloss": 0.676
+  }
+ },
+ "incremental_over_market": {
+  "method": "logistic(outcome ~ logit(market) + logit(model))",
+  "market_coef": 0.9166,
+  "market_se": 0.2598,
+  "market_z": 3.53,
+  "model_coef": 0.2808,
+  "model_se": 0.356,
+  "model_z": 0.79,
+  "verdict": "model adds nothing the market does not already price; z=0.79 < 2"
+ },
+ "publishable": false,
+ "note": "Trained WITHOUT the ufc_fighter_stats rate columns (slpm, str_acc, sapm, str_def, td_avg, td_acc, td_def, sub_avg), which have no as-of-date and leaked into every v1/v2 training row. Static height/reach/dob/stance retained: they do not change with outcomes. NOT wired into ufc_predict \u2014 it is a measurement, not a shipped model."
+}
