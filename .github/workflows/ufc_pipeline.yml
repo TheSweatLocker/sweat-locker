@@ -47,7 +47,9 @@ on:
 jobs:
   ufc-pipeline:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # 2026-12-12: 20 -> 30 for the weekly ufc_fighter_stats full refresh
+    # below, which its own docstring puts at ~10 min.
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repo
@@ -206,6 +208,40 @@ jobs:
         run: |
           cd mlb_pipeline
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "ufc_resolve_fights.py" python ufc_resolve_fights.py
+
+      # ══ 2026-12-12 · B30 · --today KEPT THE HEAD FRESH AND LET THE TABLE ROT ══
+      #
+      # The step below runs `--today`, which by design touches only the
+      # ~22-30 fighters on that week's card. `--backfill-all` — the full
+      # rebuild, ~10 min per its own docstring — was scheduled NOWHERE, so
+      # the table decayed to whenever a human last ran it by hand.
+      #
+      # Measured 2026-12-12: 4,144 of 4,478 rows (92.5%) last written
+      # 2026-04. 311 fighters had fought since their row was written, for
+      # 347 unrecorded fights, and 101 of the 301 fighters carded since
+      # 2026-08-01 showed a WRONG W-L record in the app — Israel Adesanya
+      # displayed 24-6 while he was 0-1 since 2026-12-04. ufc_fighter_stats
+      # is read by app/index.tsx, UfcFightDetail.tsx, ensemble_scorer.py
+      # (SLpM / str_def / td_acc) and the fighter_stats block handed to
+      # Jerry synthesis, so stale rows reached users AND the narratives.
+      #
+      # Sunday only. The Sunday slot is resolver_only, the lightest of the
+      # four, and once a week is ample for a table that took eight months
+      # to drift this far. Matched on `github.event.schedule` rather than
+      # the run-time clock for the reason given in "Detect run mode" above:
+      # this repo runs 7-10h late, so the hour at run time is not the cron
+      # that fired. assert_slate_freshness.check_snapshot_coverage now
+      # fails the run if over 25% of the table is more than 45 days old,
+      # which is the detector that was missing.
+      - name: Full ESPN refresh of ufc_fighter_stats (weekly, Sunday)
+        if: github.event.schedule == '37 14 * * 0'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          cd mlb_pipeline
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "ufc_espn_enrich.py --backfill-all" python ufc_espn_enrich.py --backfill-all
 
       # 2026-08-08 ESPN fighter enrichment.
       # ufcstats.com scraper broken (JS anti-scraper), left 940/1000 rows

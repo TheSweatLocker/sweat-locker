@@ -773,6 +773,76 @@ _FEEDS = [
 ]
 
 
+# ══ 2026-12-12 · B30 · A ROLLING REFRESH HIDES A ROTTING TABLE ══
+#
+# check_feed_recency below reads `order={col}.desc&limit=1` — the NEWEST
+# row. That is the right question for an append feed, and the WRONG one for
+# a per-entity snapshot table that is refreshed a slice at a time.
+#
+# ufc_fighter_stats is one row per fighter. ufc_pipeline.yml only ever ran
+# `ufc_espn_enrich.py --today`, which by design touches the ~22-30 fighters
+# on that week's card, and `--backfill-all` was scheduled nowhere. Result,
+# measured 2026-12-12: 4,144 of 4,478 rows (92.5%) last written 2026-04,
+# 311 fighters with 347 unrecorded fights, and 101 of the 301 fighters
+# carded since 2026-08-01 showing a WRONG W-L record in the app — it had
+# Israel Adesanya at 24-6 while he was 0-1 since 2026-12-04.
+#
+# A max-age check on the newest row would have passed every single week,
+# because the weekly --today run kept that one row fresh. So this asks
+# about the OLDEST end instead: what FRACTION of the table is stale.
+#
+# Same family as the note in _FEEDS about the money-flow scrapers never
+# being listed. Population is not freshness, and freshness at the head is
+# not freshness.
+_SNAPSHOTS = [
+    # (table, ts col, stale after N days, max fraction allowed stale, sport)
+    # sport=None so it is checked year-round: UFC has no off-season.
+    ('ufc_fighter_stats', 'updated_at', 45, 0.25, None),
+]
+
+
+def check_snapshot_coverage(in_season: list) -> tuple:
+    """Per-entity snapshot tables: how much of the table is stale.
+
+    A table refreshed one slice at a time can look current at the head for
+    months while most rows rot. Measures the stale FRACTION, not the newest
+    write. See the _SNAPSHOTS comment for the B30 measurements.
+    """
+    now = dt.datetime.now(dt.timezone.utc)
+    fails, notes = [], []
+    for table, col, days, max_frac, sport in _SNAPSHOTS:
+        if sport and sport not in in_season:
+            continue
+        cutoff = (now - dt.timedelta(days=days)).isoformat()
+        hh = {**H, 'Prefer': 'count=exact'}
+        tot = requests.get(f'{SB}/rest/v1/{table}', headers=hh,
+                           params={'select': 'count', 'limit': '1'}, timeout=30)
+        old = requests.get(f'{SB}/rest/v1/{table}', headers=hh,
+                           params={'select': 'count', 'limit': '1',
+                                   col: f'lt.{cutoff}'}, timeout=30)
+        if tot.status_code not in (200, 206) or old.status_code not in (200, 206):
+            notes.append(f'    {table:<20} HTTP {tot.status_code}/'
+                         f'{old.status_code} — cannot check, fix _SNAPSHOTS')
+            continue
+
+        def _n(resp):
+            return int((resp.headers.get('content-range') or '0-0/0').split('/')[-1])
+        n_tot, n_old = _n(tot), _n(old)
+        if n_tot == 0:
+            notes.append(f'    {table:<20} empty')
+            continue
+        frac = n_old / n_tot
+        mark = 'ok  ' if frac <= max_frac else 'STALE'
+        notes.append(f'    {table:<20} {100*frac:5.1f}% older than {days}d '
+                     f'({n_old}/{n_tot}, limit {100*max_frac:.0f}%)  {mark}')
+        if frac > max_frac:
+            fails.append(f'{table}: {100*frac:.1f}% of rows ({n_old}/{n_tot}) '
+                         f'last written over {days}d ago, limit '
+                         f'{100*max_frac:.0f}% — the full-refresh step is not '
+                         f'running (B30: --backfill-all had no cron)')
+    return fails, notes
+
+
 def check_feed_recency(in_season: list) -> tuple:
     """Has each feed table been WRITTEN recently enough to be trusted.
 
@@ -870,6 +940,14 @@ def main() -> int:
     for line in _fnotes:
         print(line)
     all_fails += _ffails
+    print()
+
+    # Snapshots: and this proves the whole table moved, not just its head.
+    print('snapshot coverage')
+    _sfails, _snotes = check_snapshot_coverage(sports)
+    for line in _snotes:
+        print(line)
+    all_fails += _sfails
     print()
 
     if all_fails:
