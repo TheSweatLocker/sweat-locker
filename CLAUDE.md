@@ -47,14 +47,47 @@ Compliance / ToS.
 
 ### Data fills DURING the day — never report a column empty from a morning read
 
-**The splits cron runs around midday ET.** A board or audit built in the
-morning reads `0/24` on money flow and on all four close-price columns; by
-afternoon the same slate reads `23/24` and `24/24`. On 2026-12-03 the first
-capture landed 12:24 PM ET and a board built at 08:31 showed nothing.
+**Splits are a rolling poller, not one midday cron.** Measured 2026-12-12:
+17 distinct captures, hourly-ish from 02z to 19z (that is 9 PM ET the night
+before, through 2 PM ET). A board built in the ET morning reads `0/24` on
+money flow and on all four close-price columns; by afternoon the same slate
+reads `23/24` and `24/24`. On 2026-12-03 the first capture landed 12:24 PM
+ET and a board built at 08:31 showed nothing. The practical rule is
+unchanged — **never call a column empty from a morning read** — but the
+cause is "more captures are still coming", so say WHICH capture you read.
 
-- **There is ALWAYS money flow data**, on **all three markets — ML, spread
-  and total**. An empty read means the reader or the clock is wrong, never
-  the data.
+- **Money flow is near-total on spread and total, and genuinely SPARSE on
+  NCAAB moneyline.** An empty read is almost always the reader or the
+  clock — but NCAAB ML is a real exception, so do not hunt a bug there.
+  Final ScoresAndOdds coverage on completed slates, measured 2026-12-12:
+
+  | slate | games | any market | ML | spread | total |
+  |-------|-------|-----------|-----|--------|-------|
+  | 12-11 | 14 | 100% | **14.3%** | 92.9% | 100% |
+  | 12-10 | 15 | 100% | **46.7%** | 100% | 100% |
+  | 12-09 | 38 | 92.1% | **18.4%** | 57.9% | 68.4% |
+  | 12-06 | 34 | 100% | **11.8%** | 97.1% | 61.8% |
+  | 12-05 | 113 | 98.2% | **29.2%** | 83.2% | 89.4% |
+
+  So: **any-market 92-100% and spread 58-100% — an empty read on those IS
+  the clock.** NCAAB ML sits at a ~20% median and ScoresAndOdds simply
+  does not publish it for most college games; on 12-12 the 22% ML read at
+  10:40 ET was ALREADY its final value. NBA and NCAAF do carry all three
+  (24/24 and 3/3 market-games on 12-12), so this is NCAAB-specific.
+  This line used to read "There is ALWAYS money flow data, on all three
+  markets" — true enough for the sport it was written about, and it would
+  send you chasing a source gap that nothing can fix.
+- **`align_status` only sees the captures that existed when it ran.**
+  Captures land 02z through at least 19z. If the compute ran before the
+  last capture, stored money is stale and NOT missing — on 12-12 it ran
+  14:13 UTC and stored 17/17/51 while 20/22/66 was already available.
+  **Re-run `compute_align_status_<sport>.py` alone; never re-scrape.**
+- **`no_data` in `align_status` no longer means "no money".** Since
+  2026-12-12 the verdict distinguishes `no_data` (nothing),
+  `no_money_data` (touts only), `no_ext_data` (money only — read the
+  `money_pct`/`div` here, it is often the strongest signal on the board)
+  and `split` (money vs touts, under 3 touts). If you see `no_data` on a
+  game whose `oddscrowd_snapshot` holds money, that is a REGRESSION.
 - **The source is ScoresAndOdds, NOT OddsCrowd — every `oc`/`oddscrowd`
   name in this pipeline is a misnomer.** Measured 2026-12-11: of 33,469
   `line_snapshot` rows stamped `source='oddscrowd'`, 13,560 declared
