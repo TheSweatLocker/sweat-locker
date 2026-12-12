@@ -57,7 +57,28 @@ SUPPORTED_SPORTS = ['MLB', 'NFL', 'NCAAF', 'NCAAB', 'NBA', 'NHL', 'UFC']
 
 
 def latest_oc(sport: str, since_hrs: int = 6) -> dict:
-    """Return {(game_id, market, side): row} latest OC snapshot per key."""
+    """Return {(game_id, market, side): row} latest money-flow snapshot per key.
+
+    == 2026-12-11 . THE oc_* COLUMNS ARE NOT ODDSCROWD ==================
+    This reader fills oc_money_pct / oc_bets_pct / oc_divergence, and the
+    name has been wrong for months. write_line_snapshot.py stamped
+    'oddscrowd' on every segment it exploded out of the generic
+    <sport>_game_context.oddscrowd_snapshot column; measured 2026-12-11,
+    13,560 of those 33,469 rows declare raw.source='so' (ScoresAndOdds)
+    and NOT ONE declares 'oc'. Every live segment in all four in-season
+    sports is ScoresAndOdds.
+
+    OddsCrowd itself went behind a Cloudflare managed challenge on
+    2026-12-08 (403 on every path, /robots.txt included) and its scraper
+    is now a documented stub in all six pullers.
+
+    The writer now stamps the real producer, so this filter takes BOTH
+    labels on purpose. Narrowing it to 'oddscrowd' would read ~0 rows and
+    silently empty a column eight files consume -- the present-but-empty
+    failure ([[feedback_a_present_but_empty_column_fails_silently]]).
+    Renaming oc_* -> so_* needs a migration plus those eight readers; it is
+    staged in supabase/migrations/ and deliberately NOT applied here.
+    """
     since = (datetime.now(timezone.utc) - timedelta(hours=since_hrs)).isoformat().replace('+', '%2B')
     # 2026-08-28: paginate — server caps 3000 client hint at 1000. With
     # order=snapshot_ts.desc + first-seen-wins the LATEST rows are the
@@ -68,7 +89,8 @@ def latest_oc(sport: str, since_hrs: int = 6) -> dict:
     for off in range(0, 20000, 1000):
         r = requests.get(
             f'{SB}/rest/v1/line_snapshot'
-            f'?sport=eq.{sport}&source=eq.oddscrowd&snapshot_ts=gte.{since}'
+            f'?sport=eq.{sport}&source=in.(oddscrowd,scoresandodds)'
+            f'&snapshot_ts=gte.{since}'
             f'&select=game_id,market,pick_side,money_pct,bets_pct,divergence,line,snapshot_ts'
             f'&order=snapshot_ts.desc&limit=1000&offset={off}',
             headers=H_READ, timeout=30)

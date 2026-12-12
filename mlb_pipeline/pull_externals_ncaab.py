@@ -614,7 +614,11 @@ def fetch_covers(slate: list, game_date: str, aliases: dict) -> tuple:
 #: ZERO-EXTRACTION note below is suppressed for them. Keep this set next to
 #: the stubs it names — a stub that starts working must leave the set in the
 #: same edit, or the real failure would then be suppressed too.
-_DELIBERATE_STUBS = {'vsin', 'bettingpros'}
+# 'oddscrowd' retired 2026-12-08 (Cloudflare managed challenge, 403 on
+# every path). The single source of truth is pull_status.RETIRED_SOURCES;
+# it is named here too so the ZERO-EXTRACTION note stops firing on a
+# source we switched off on purpose.
+_DELIBERATE_STUBS = {'oddscrowd', 'vsin', 'bettingpros'}
 
 
 def fetch_vsin(slate: list, game_date: str, aliases: dict) -> tuple:

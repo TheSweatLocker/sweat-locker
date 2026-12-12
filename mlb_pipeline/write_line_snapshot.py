@@ -88,6 +88,43 @@ CTX_TABLE = {
 }
 
 
+# ══ 2026-12-11 · THIS WRITER STAMPED ONE SOURCE'S NAME ON EVERY FEED ══
+# Line 193 used to hardcode `'source': 'oddscrowd'` for every segment it
+# exploded out of <sport>_game_context.oddscrowd_snapshot. That column
+# stopped being OddsCrowd-only long ago — it is the generic money-flow
+# snapshot, and each market segment already carries its real producer in
+# `seg['source']`. The hardcode threw that away.
+#
+# Measured today over the whole table: 33,469 rows carry source='oddscrowd',
+# 13,560 of them declare raw.source='so' (ScoresAndOdds) and ZERO declare
+# 'oc'. Every live segment in all four in-season sports is 'so'. So the five
+# readers that filter source=eq.oddscrowd — archive_public_splits.latest_oc,
+# align_status_common, audit_sharp_source_calibration, classify_line_moves,
+# measure_nhl_external_remedy — have been reading ScoresAndOdds under
+# OddsCrowd's name. It put "OC NBA ml 7d n=22 68.18% edge +15.78pp" in
+# sharp_source_calibration for a feed that returns 403.
+#
+# EVIDENCE-BASED, NOT A BLANKET RENAME. A segment is relabelled only where
+# it DECLARES its producer. The 19,909 rows with no source key keep
+# 'oddscrowd': NFL's 1,228 are 1,228-of-1,228 keyless and date from when
+# OddsCrowd genuinely answered, and a blanket oc->so would have discarded a
+# real source (feedback_a_guards_blast_radius).
+_SEG_SOURCE = {
+    'so': 'scoresandodds', 'oc': 'oddscrowd', 'fr': 'fadereport',
+    'ftp': 'fadethepublic', 'cz': 'cleatz',
+}
+
+
+def seg_source(seg: dict) -> str:
+    """The segment's real producer. 'oddscrowd' only when it declares nothing."""
+    if not isinstance(seg, dict):
+        return 'oddscrowd'
+    raw = str(seg.get('source') or '').strip().lower()
+    if not raw:
+        return 'oddscrowd'
+    return _SEG_SOURCE.get(raw, raw)
+
+
 def _parse_snap(s):
     if not s: return {}
     if isinstance(s, str):
@@ -190,7 +227,7 @@ def run(sport: str = 'MLB', game_date: str | None = None,
                 'divergence': seg.get('div'),
                 'line': line,
                 'odds_pick': odds,
-                'source': 'oddscrowd',
+                'source': seg_source(seg),
                 'raw': seg,
             })
 

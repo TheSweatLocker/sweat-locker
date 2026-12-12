@@ -69,6 +69,40 @@ def fetch_oddscrowd_generic(
       pick_line, odds_american, confidence, raw_text, source_url, fade_flag,
       money_pct, bets_pct, divergence_pp   (extras for downstream analytics)
     """
+    # ══ 2026-12-08 · RETIRED — CLOUDFLARE MANAGED CHALLENGE ════════════
+    # oddscrowd.com now serves a Cloudflare MANAGED challenge ("Just a
+    # moment...", cType:'managed', interactive JS + cookie) on every path.
+    # Measured 2026-12-11 with our own aggregator UA:
+    #
+    #     GET /robots.txt               403, challenge HTML
+    #     GET /games/upcoming/ncaab     403, 5,263 bytes of challenge
+    #
+    # Even robots.txt is gated, so there is no stated crawl policy left to
+    # honour — the site is refusing automated clients outright. Clearing
+    # that gate would mean defeating an anti-bot control the operator put up
+    # deliberately, which we do not do. So we stop asking rather than retry
+    # 403s twenty times a day.
+    #
+    # external_pull_log shows the break cleanly: NCAAF 12-09T01:31 was the
+    # first 403, and every run since across all six sports fails in 60-600ms
+    # on the first request where a healthy run took 20-30s.
+    #
+    # NOT A BIG LOSS, measured rather than assumed. In its last healthy week
+    # it returned 2-4 picks per run against 15-24 game slates, and it has
+    # NEVER been the money-flow source the docs credited it as: of 33,469
+    # line_snapshot rows stamped 'oddscrowd', 13,560 declare ScoresAndOdds
+    # and ZERO declare OddsCrowd (see write_line_snapshot.seg_source).
+    #
+    # TO REVIVE: drop 'oddscrowd' from pull_status.RETIRED_SOURCES and from
+    # each puller's _DELIBERATE_STUBS, and delete this guard. Everything
+    # below is untouched and still correct for the pre-challenge markup.
+    import pull_status as _ps
+    if 'oddscrowd' in getattr(_ps, 'RETIRED_SOURCES', ()):
+        print('  oddscrowd %s: RETIRED 2026-12-08 '
+              '(Cloudflare managed challenge) - no request made'
+              % sport_code)
+        return [], 200
+
     # ══ 2026-10-07 · ?hide_leagues=1 SUPPRESSES THE WHOLE GAME LIST ══
     # Andy: "https://oddscrowd.com/games/upcoming/ncaaf this has all data and
     # there is an nfl tab too" — and he is right. I had concluded oddscrowd

@@ -61,6 +61,32 @@ _KEY = (os.environ.get('SUPABASE_KEY')
 #: genuinely retired rather than broken.
 DARK_LOOKBACK_DAYS = 30
 
+#: Sources we have DELIBERATELY stopped pulling. A retired source is
+#: dormant by declaration, not dark by measurement.
+#:
+#: Without this, the 30-day window above does exactly the wrong thing to a
+#: source we just switched off: it was alive last week, so every run keeps
+#: logging `failed`. OddsCrowd produced 60 such rows in three days, and a
+#: detector that cries for 30 days over a decision we made on purpose is
+#: how a real failure gets missed in the noise
+#: ([[feedback_a_detector_can_be_the_defect]]).
+#:
+#: Removing a name from here is how a source is REVIVED -- the fetcher body
+#: stays in place, so a revival is one line in two files, never a rewrite.
+RETIRED_SOURCES = {
+    # 2026-12-08: oddscrowd.com moved behind a Cloudflare MANAGED challenge
+    # (interactive JS + cookie) on every path, /robots.txt included. HTTP
+    # 403 on all six sports; runs that used to take 20-30s now fail in
+    # 60-600ms on the first request. Getting past it means defeating an
+    # anti-bot gate the site put up on purpose, so we stop asking.
+    #
+    # It was already the weakest source we had: in its last healthy week it
+    # returned 2-4 picks per run against 15-24 game slates, and its name
+    # was on another feed's data everywhere else in the pipeline (see
+    # write_line_snapshot.seg_source).
+    'oddscrowd',
+}
+
 #: A 0-pick run is only a defect if there was something to pull. Checked
 #: against the sport's own context table rather than a season calendar,
 #: because a hardcoded "MLB ends in October" is the thing that rots
@@ -160,6 +186,9 @@ def effective_status(pull_id, status: str, picks: int,
         return status, notes
     row = _row_of(pull_id)
     src, sport = row.get('source'), row.get('sport')
+    if src in RETIRED_SOURCES:
+        return status, (f'{notes} | RETIRED: deliberately not pulled'
+                        if notes else 'RETIRED: deliberately not pulled')
     if not src or not _recently_alive(src):
         return status, notes
     if not _has_slate(sport):

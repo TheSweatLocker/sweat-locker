@@ -52,9 +52,23 @@ morning reads `0/24` on money flow and on all four close-price columns; by
 afternoon the same slate reads `23/24` and `24/24`. On 2026-12-03 the first
 capture landed 12:24 PM ET and a board built at 08:31 showed nothing.
 
-- **There is ALWAYS money flow data.** OddsCrowd carries public% and money%
-  for every NCAAB game, on **all three markets — ML, spread and total**.
-  An empty read means the reader or the clock is wrong, never the data.
+- **There is ALWAYS money flow data**, on **all three markets — ML, spread
+  and total**. An empty read means the reader or the clock is wrong, never
+  the data.
+- **The source is ScoresAndOdds, NOT OddsCrowd — every `oc`/`oddscrowd`
+  name in this pipeline is a misnomer.** Measured 2026-12-11: of 33,469
+  `line_snapshot` rows stamped `source='oddscrowd'`, 13,560 declared
+  ScoresAndOdds in their own payload and **zero** declared OddsCrowd, and
+  every live segment in all four in-season sports was ScoresAndOdds. Those
+  13,560 are now correctly stamped `scoresandodds`.
+- **OddsCrowd itself is RETIRED.** It went behind a Cloudflare managed
+  challenge on 2026-12-08 (403 on every path, `/robots.txt` included) and
+  is a declared stub in `pull_status.RETIRED_SOURCES`, so no request is
+  made. Do not try to revive it by getting past the challenge.
+- Two names stay misleading on purpose, because renaming them needs a
+  migration plus eight readers: `<sport>_game_context.oddscrowd_snapshot`
+  (it is the generic money-flow snapshot — the real producer is in each
+  market segment's own `source` key) and `public_splits_archive.oc_*`.
 - It lives in **two** stores: `ncaab_game_context.oddscrowd_snapshot` (JSON,
   written by the cron) and `public_splits_archive` (one row per game **per
   market**: `market`, `pick_side`, `oc_money_pct`, `oc_bets_pct`,
@@ -63,7 +77,8 @@ capture landed 12:24 PM ET and a board built at 08:31 showed nothing.
 - **Money% is in a different column depending on the day.** Season-wide on
   pre-tip captures `oc_money_pct` is 18.0% filled and `fr_handle_pct` 82.2%;
   on 12-03 it was the reverse. Always fall back oc -> fr. They correlate only
-  +0.527, so they are two sources, not two copies.
+  +0.527, so they really are two sources (ScoresAndOdds and FadeReport),
+  not two copies — only the `oc` label is wrong, not the independence.
 - `game_time_et` **stores UTC** — compare `captured_at` to it RAW. 51.8% of
   NCAAB spread captures land after tip, so filter pre-tip before measuring.
 - **Re-pull before saying a column is empty, and never invent a cause for the

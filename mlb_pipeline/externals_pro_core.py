@@ -651,6 +651,24 @@ class SportPuller:
             except Exception:
                 _diag = None
             zero_note = None
+            # 2026-12-11: a DELIBERATELY RETIRED source is dormant, not
+            # dark. The four module pullers each carry their own
+            # _DELIBERATE_STUBS set; this path had no equivalent, so the
+            # oddscrowd retirement still printed "Treat as DARK" on every
+            # NBA and NHL run. One decision, read from the one place that
+            # holds it, rather than a sixth copy of the list
+            # ([[feedback_fix_every_writer_to_the_table]]).
+            try:
+                from pull_status import RETIRED_SOURCES as _retired
+            except Exception:
+                _retired = ()
+            if name in _retired:
+                complete_pull_log(pull_id, 'success', picks=n, games=games,
+                                  ms=ms,
+                                  notes='RETIRED: deliberately not pulled')
+                print(f'  - {name}: retired, not pulled ({ms}ms)')
+                ok += 1
+                continue
             if status == 200 and n == 0 and slate:
                 zero_note = (f'ZERO-EXTRACTION: http 200 over {len(slate)} '
                              f'slate game(s) but 0 picks parsed'

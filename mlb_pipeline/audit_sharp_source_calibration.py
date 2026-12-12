@@ -18,6 +18,7 @@ CLI:
 """
 from __future__ import annotations
 import argparse, os, re, sys, json
+import urllib.parse
 from collections import defaultdict, Counter
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
@@ -57,20 +58,77 @@ SPORT_TABLES = {
 }
 
 
+#: Columns _grade() can use. Requested only where the table HAS them.
+_WANT_COLS = ['game_id', 'home_score', 'away_score', 'close_spread',
+              'close_total']
+_COLS_CACHE: dict = {}
+
+
+def _available_cols(tbl: str) -> list[str]:
+    """Intersect _WANT_COLS with the columns the table actually has.
+
+    == 2026-12-11 . ONE ABSENT COLUMN BLANKED A WHOLE SPORT =============
+    The select below asked for close_spread unconditionally.
+    nhl_game_results HAS NO close_spread (NHL prices a fixed +/-1.5
+    puckline, so the column was never added), so PostgREST answered 400
+    "column nhl_game_results.close_spread does not exist", `b` came back a
+    dict, `isinstance(b, list)` was False, and the loop BROKE on the first
+    page and returned []. Every NHL run printed "games in 365d: 0" and
+    wrote nothing -- for the life of the file -- while 1,000+ settled NHL
+    games sat in the table.
+
+    A 0-row read on a healthy table is a wiring error, not an absence
+    ([[feedback_a_fallback_select_must_degrade_per_column]]). Degrading
+    PER COLUMN rather than per query is the point: NHL now grades ml and
+    total, and rl simply returns None from _grade() because there is no
+    line to grade at -- it does NOT invent the standard -1.5
+    ([[feedback_grade_at_the_published_line]]).
+    """
+    if tbl in _COLS_CACHE:
+        return _COLS_CACHE[tbl]
+    cols = list(_WANT_COLS)
+    try:
+        r = requests.get(f'{SB}/rest/v1/{tbl}?select=*&limit=1',
+                         headers=H_READ, timeout=20)
+        if r.status_code == 200:
+            rows = r.json() or []
+            if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                have = set(rows[0].keys())
+                cols = [c for c in _WANT_COLS if c in have]
+                missing = [c for c in _WANT_COLS if c not in have]
+                if missing:
+                    print(f'  note: {tbl} lacks {missing} - those markets '
+                          f'stay ungraded rather than guessed')
+    except Exception as e:
+        print(f'  ! column probe failed on {tbl}: {e} - using full select')
+    _COLS_CACHE[tbl] = cols
+    return cols
+
+
 def _fetch_results(sport: str, days: int) -> list[dict]:
     """Grab finalized games in the window."""
     tbl = SPORT_TABLES.get(sport, (None, None))[0]
     if not tbl:
         return []
+    cols = _available_cols(tbl)
+    if 'home_score' not in cols or 'away_score' not in cols:
+        print(f'  ! {tbl} has no score columns - cannot grade {sport}')
+        return []
+    sel = ','.join(cols)
     cutoff = (date.today() - timedelta(days=days)).isoformat()
     out = []
     for off in range(0, 6000, 1000):
         r = requests.get(f'{SB}/rest/v1/{tbl}'
                          f'?game_date=gte.{cutoff}&home_score=not.is.null'
-                         f'&select=game_id,home_score,away_score,close_spread,close_total'
+                         f'&select={sel}'
                          f'&limit=1000&offset={off}',
                          headers=H_READ, timeout=25)
-        b = r.json() if r.status_code == 200 else []
+        if r.status_code != 200:
+            # Never swallow it: a non-200 here used to look like an empty
+            # season.
+            print(f'  ! HTTP {r.status_code} on {tbl} :: {r.text[:160]}')
+            break
+        b = r.json()
         if not isinstance(b, list) or not b:
             break
         out.extend(b)
@@ -79,14 +137,77 @@ def _fetch_results(sport: str, days: int) -> list[dict]:
     return out
 
 
+#: Budget for the `game_id=in.(...)` list, in characters BEFORE
+#: percent-encoding. Chunking by COUNT is what broke this function.
+_IN_LIST_BUDGET = 1800
+
+
+def _chunk_by_length(gids: list[str], budget: int = _IN_LIST_BUDGET) -> list:
+    """Split ids so no single `in.(...)` list outgrows the server's URL limit.
+
+    == 2026-12-11 . A FIXED CHUNK OF 200 BLANKED THE LONG-ID SPORTS ======
+    This used to be `range(0, len(gids), 200)`. That is safe for NBA
+    ('401909456') and NHL ('2026020510') and fatal for NCAAF, whose ids
+    look like 'ncaaf_20261205_Wake Forest_Miami' -- 35 chars, two SPACES
+    that become %20, so 200 of them build a ~9KB URL the server refuses.
+    The old line then did `rows = r.json() if r.status_code == 200 else []`
+    and dropped the refusal on the floor.
+
+    MEASURED on NCAAF, same ids, same filter, one minute apart:
+
+        5 game_ids   ->  8 snapshots
+      992 game_ids   ->  0 snapshots
+
+    So NCAAF and MLB calibration read 0 from EVERY source while the rows
+    were right there -- and "0 from all four sources at once" is the shape
+    that should always be read as a wiring error rather than an absence
+    ([[feedback_zero_rows_is_a_wiring_error]]).
+    """
+    out, cur, cur_len = [], [], 0
+    for g in gids:
+        item = len(str(g)) + 3          # quotes + comma
+        if cur and cur_len + item > budget:
+            out.append(cur)
+            cur, cur_len = [], 0
+        cur.append(g)
+        cur_len += item
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _in_list(gids) -> str:
+    """Build a PostgREST `in.(...)` value list with each id percent-encoded.
+
+    == 2026-12-11 . TEXAS A&M BROKE NCAAF'S WHOLE CALIBRATION ===========
+    ncaaf game_ids are composed from team names, so 18 of the 992 settled
+    2026 games are ids like 'ncaaf_20261127_Texas_Texas A&M'. Embedded raw
+    in a query string, that `&` ENDS THE QUERY PARAMETER -- the filter
+    arrives truncated and PostgREST answers
+    PGRST100 "unexpected end of input expecting "," or ")"".
+
+    It did not just lose the A&M games. One poisoned id killed its whole
+    chunk, so 45 innocent games went with it, and with a 200-id chunk
+    almost every chunk held one. Proven against the live API, same three
+    ids, one minute apart:
+
+        raw     -> HTTP 400 PGRST100
+        quoted  -> HTTP 200, 6 rows
+
+    Quotes stay OUTSIDE the encoding: they are PostgREST's syntax for a
+    value containing a comma or a space, and the server percent-decodes
+    the value inside them.
+    """
+    return ','.join('"%s"' % urllib.parse.quote(str(g), safe='') for g in gids)
+
+
 def _fetch_source_snaps(gids: list[str], table: str, source_filter: str | None = None) -> dict:
     """Latest snapshot per (game_id, market) from source table."""
     if not gids:
         return {}
     out = {}
-    for i in range(0, len(gids), 200):
-        chunk = gids[i:i + 200]
-        ids = ','.join(f'"{g}"' for g in chunk)
+    for chunk in _chunk_by_length(gids):
+        ids = _in_list(chunk)
         url = f'{SB}/rest/v1/{table}?game_id=in.({ids})&limit=1000'
         if source_filter:
             url += f'&source=eq.{source_filter}'
@@ -99,7 +220,13 @@ def _fetch_source_snaps(gids: list[str], table: str, source_filter: str | None =
             sort_col = 'fetched_at'
         url += f'&order={sort_col}.desc'
         r = requests.get(url, headers=H_READ, timeout=25)
-        rows = r.json() if r.status_code == 200 else []
+        if r.status_code != 200:
+            # Name it. Swallowing this is what hid the bug above.
+            print(f'  ! HTTP {r.status_code} on {table} '
+                  f'({len(chunk)} ids, url {len(url)} chars) '
+                  f':: {r.text[:140]}')
+            continue
+        rows = r.json()
         if not isinstance(rows, list):
             continue
         for row in rows:
@@ -211,6 +338,24 @@ def run_sport(sport: str, dry_run: bool = False) -> None:
     gid_to_result = {g['game_id']: g for g in games}
     gids = list(gid_to_result.keys())
 
+    # == 2026-12-11 . THIS ROW WAS SCORESANDODDS WEARING ODDSCROWD'S NAME ==
+    # The filter is unchanged and is now CORRECT, because the writer was
+    # fixed: write_line_snapshot.py used to stamp 'oddscrowd' on every
+    # money-flow segment, so this line fed the OC calibration row with
+    # ScoresAndOdds data while the `so` slot below read ScoresAndOdds
+    # again from external_picks -- one feed, measured twice, reported as
+    # two independent sources agreeing.
+    #
+    # It published "OC NBA ml 7d n=22 68.18% hit, edge +15.78pp" on
+    # 2026-12-12 for a feed that had returned HTTP 403 for three days.
+    # Nothing weights off this table yet (only verify_rls.py reads it), so
+    # it was a reporting defect, not a live pick defect -- but it is
+    # exactly the surface that would be trusted to weight sources later.
+    #
+    # The 13,560 provably-'so' rows were relabelled by
+    # relabel_line_snapshot_source.py, so 'oddscrowd' here now means the
+    # 19,909 rows that never declared a producer -- NFL's 1,228 and MLB's
+    # 15,731, from when OddsCrowd genuinely answered.
     oc = _fetch_source_snaps(gids, 'line_snapshot', source_filter='oddscrowd')
     fr = _fetch_source_snaps(gids, 'fadereport_signals')
     cz = _fetch_source_snaps(gids, 'cleatz_signals')
@@ -246,12 +391,15 @@ def run_sport(sport: str, dry_run: bool = False) -> None:
     # Re-fetch with dates so we can window
     date_map = {}
     tbl = SPORT_TABLES[sport][0]
-    for i in range(0, len(gids), 200):
-        chunk = gids[i:i + 200]
-        ids = ','.join(f'"{g}"' for g in chunk)
+    for chunk in _chunk_by_length(gids):
+        ids = _in_list(chunk)
         r = requests.get(f'{SB}/rest/v1/{tbl}?game_id=in.({ids})&select=game_id,game_date',
-                         headers=H_READ, timeout=15)
-        for row in (r.json() if r.status_code == 200 else []):
+                         headers=H_READ, timeout=20)
+        if r.status_code != 200:
+            print(f'  ! HTTP {r.status_code} on {tbl} date re-fetch '
+                  f':: {r.text[:140]}')
+            continue
+        for row in (r.json() or []):
             if isinstance(row, dict):
                 date_map[row['game_id']] = row.get('game_date')
 

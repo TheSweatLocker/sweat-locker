@@ -137,11 +137,19 @@ def _fresh_enough(row: dict | None, ts_field: str, ref_iso: str | None = None) -
 
 
 def _fetch_oddscrowd_split(game_id: str, market: str, ref_iso: str | None = None) -> dict | None:
-    """Return latest oddscrowd snapshot for (game, market), if still fresh."""
+    """Return the latest money-flow snapshot for (game, market), if fresh.
+
+    2026-12-11: takes source in (oddscrowd, scoresandodds). The snapshot
+    writer used to stamp 'oddscrowd' on every producer; it now stamps the
+    real one, and ScoresAndOdds is the only live producer. Leaving this on
+    'oddscrowd' alone would have darkened line-move classification the day
+    the stamp was corrected.
+    """
     for gid in _sibling_ids(game_id):
         r = _SESSION.get(
             f'{SB}/rest/v1/line_snapshot'
-            f'?game_id=eq.{gid}&market=eq.{market}&source=eq.oddscrowd'
+            f'?game_id=eq.{gid}&market=eq.{market}'
+            f'&source=in.(oddscrowd,scoresandodds)'
             f'&order=snapshot_ts.desc&limit=1',
             headers=H_READ, timeout=15)
         if r.status_code != 200:

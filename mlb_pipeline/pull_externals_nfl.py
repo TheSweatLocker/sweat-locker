@@ -390,7 +390,11 @@ def load_nfl_alias_map() -> dict:
 #: fetchers in THIS file on 2026-11-16; a stub that starts working
 #: must leave this set in the same edit, or its real failures would
 #: be suppressed too.
-_DELIBERATE_STUBS = {'bettingpros', 'vsin'}
+# 'oddscrowd' retired 2026-12-08 (Cloudflare managed challenge, 403 on
+# every path). The single source of truth is pull_status.RETIRED_SOURCES;
+# it is named here too so the ZERO-EXTRACTION note stops firing on a
+# source we switched off on purpose.
+_DELIBERATE_STUBS = {'oddscrowd', 'bettingpros', 'vsin'}
 
 
 def fetch_dimers(slate: list, game_date: str, aliases: dict) -> tuple:
