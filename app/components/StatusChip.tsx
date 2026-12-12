@@ -20,6 +20,14 @@ import { THEME, TIER_COLOR, OUTCOME_COLOR, Tier, Outcome } from '../theme';
 type Variant = 'tier' | 'outcome' | 'alignment' | 'score' | 'custom';
 
 type Alignment = 'aligned_strong' | 'aligned' | 'aligned_soft' | 'split'
+                // 2026-12-12: `disagreement` is emitted by
+                // align_status_common._verdict whenever 3+ externals lean
+                // against the money, and it was MISSING from this union and
+                // from ALIGN_CFG below. buildConfig does `if (!cfg) return
+                // null`, so the strongest contrarian state the backend can
+                // report rendered as no chip at all. The NCAAB slate on
+                // 2026-12-12 held 7 of them before the verdict fix.
+                | 'disagreement'
                 | 'no_data' | 'no_ext_data' | 'no_money_data'
                 // 2026-09-15 v1.0.1 #14 (2nd pass): companion Model chip
                 // paired with the Market chip so users see BOTH sides.
@@ -75,8 +83,14 @@ const ALIGN_CFG: Record<Alignment, {color: string; label: string; icon: string}>
   aligned:         {color: THEME.win,       label: 'Market aligned',   icon: '●●○'},
   aligned_soft:    {color: THEME.aligned,   label: 'Market soft',      icon: '●○○'},
   split:           {color: THEME.warn,      label: 'Market split',     icon: '◐'},
+  disagreement:    {color: THEME.loss,      label: 'Market against',   icon: '◑'},
   no_data:         {color: THEME.textMuted, label: 'No market data',   icon: '·'},
-  no_ext_data:     {color: THEME.textMuted, label: 'No externals',     icon: '·'},
+  // 2026-12-12: this chip went 3 months without ever being emitted, so
+  // its muted grey + "No externals" was written for an empty state. It is
+  // now the MONEY-ONLY state: the splits feed has a side and the touts
+  // have no consensus. Kansas City at 88% money / 22% bets is not an
+  // absence of information, so it no longer reads like one.
+  no_ext_data:     {color: THEME.aligned,   label: 'Money only',      icon: '●○○'},
   no_money_data:   {color: THEME.textMuted, label: 'No money data',    icon: '·'},
   // 2026-09-15 v1.0.1 #14 (2nd pass): Model chip config. Uses ▲/△ triangles
   // to distinguish from Market chip's ● circles at a glance — same color

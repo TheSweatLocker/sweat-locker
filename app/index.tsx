@@ -16674,7 +16674,16 @@ setJerryHistory(prev => {
     chips.push(<StatusChip key="pp" variant="tier" tier={derivedTier as any}
                             label={jr.call_text} />);
   }
-  if (isPro !== false && alML?.verdict && alML.verdict !== 'no_data') {
+  // 2026-12-12: suppress the two ABSENCE verdicts, not the informative
+  // ones. align_status_common._verdict used to answer 'no_data' for three
+  // different states, so this single test also hid every game where the
+  // money was present but the touts had no consensus -- 8 ml market-games
+  // on the 12-12 NCAAB slate, including Kansas City at 88% money / 22%
+  // bets (div +66) and Colgate@Iona at div +28. Those now report
+  // 'no_ext_data' and DO render.
+  const _ALIGN_ABSENT = ['no_data', 'no_money_data'];
+  if (isPro !== false && alML?.verdict
+      && !_ALIGN_ABSENT.includes(alML.verdict)) {
     chips.push(<StatusChip key="al" variant="alignment" alignment={alML.verdict} />);
     // 2026-09-15 v1.0.1 #14 (2nd pass): companion Model chip. Market
     // chip above reflects books + externals + money — server-computed

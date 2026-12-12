@@ -37,6 +37,32 @@ def _side_from_margin(m):
     return 'H' if m > 0 else ('A' if m < 0 else None)
 
 
+# ══ 2026-12-12 · THE MONEY FEED WAS VOTING IN ITS OWN ALIGNMENT CHECK ══
+# `build_alignment` gated the money parse on `source == 'oddscrowd'`. That
+# literal matches ZERO rows: OddsCrowd went behind Cloudflare on 12-08 and
+# is a declared stub in pull_status.RETIRED_SOURCES, and the rows that
+# carry its old payload were re-stamped `scoresandodds` on 12-11.
+#
+# Measured on the 2026-12-12 NCAAB slate (91 games, 371 external_picks):
+#   source='oddscrowd'                       0 rows
+#   source='scoresandodds'                  90 rows
+#   of those 90, matching _parse_oc's regex  90   <- 100%
+#
+# So every one of the 90 money rows was discarded as money AND then
+# counted as an ordinary tout vote in ext_by_surface. That is the worse
+# half: a splits feed has no opinion, it reports where the money is, so
+# counting it as a handicapper both double-counts the money and
+# manufactures 1-1 ties. Colgate@Iona ml and Kansas City@SE Missouri ml
+# both read ext_total=2 / ext_lead=None for exactly that reason, which
+# drove `aligned=None` and a no_data verdict over money at div +28 and
+# +66 respectively.
+#
+# Recognise the feed by its PAYLOAD (does _parse_oc match?) and not only
+# by its label, so the next re-stamp does not silence it again.
+# [[feedback_a_hardcoded_label_discards_provenance]]
+MONEY_SOURCES = {'oddscrowd', 'scoresandodds', 'so', 'oc'}
+
+
 def _parse_oc(ext_row: dict) -> Optional[dict]:
     conf = ext_row.get('confidence') or ''
     m = re.search(r'money (\d+)%.*?bets (\d+)%.*?div ([+-]?\d+)', conf)
@@ -51,18 +77,44 @@ def _parse_oc(ext_row: dict) -> Optional[dict]:
     }
 
 
-def _verdict(aligned, ext_count, oc_div):
+def _verdict(aligned, ext_count, oc_div, money_side=None, ext_lead=None):
+    """Market verdict. 'no_data' means NOTHING WAS FOUND -- never use it
+    for a state we have data about.
+
+    ══ 2026-12-12 · 'no_data' WAS THREE DIFFERENT ANSWERS ══
+    This returned 'no_data' for all of:
+      1. nothing at all              (truly no data)
+      2. money present, no tout consensus   -> aligned is None
+      3. money + touts that DISAGREE, with ext_count < 3
+         (fell off the end of the function to the final `return`)
+    On the 12-12 NCAAB slate that was 21 market-games (8 ml, 4 rl, 9
+    total) reporting "no data" while holding the strongest money on the
+    board -- Kansas City ml at 88% money / 22% bets, div +66, and
+    Colgate@Iona ml at 76/48, div +28. Andy reads that column to size a
+    play; absence and conflict are opposite instructions.
+
+    The four names below are NOT new vocabulary. app/components/
+    StatusChip.tsx has styled `no_ext_data` ("No externals"),
+    `no_money_data` ("No money data") and `split` ("Market split") since
+    2026-09-12 and NOTHING HAS EVER EMITTED THEM -- three dead chips
+    waiting on this function.
+    [[feedback_a_present_but_empty_column_fails_silently]]
+    """
     if aligned is None:
-        return 'no_data'
-    if not aligned and ext_count >= 3:
-        return 'disagreement'
-    if aligned:
-        if ext_count >= 4 and oc_div is not None and oc_div >= 5:
-            return 'aligned_strong'
-        if ext_count >= 3:
-            return 'aligned'
-        return 'aligned_soft'
-    return 'no_data'
+        if money_side and not ext_lead:
+            return 'no_ext_data'    # money is here; no tout consensus
+        if ext_lead and not money_side:
+            return 'no_money_data'  # touts are here; no money yet
+        return 'no_data'            # genuinely nothing
+    if not aligned:
+        # A disagreement is a disagreement at any depth. Below 3 touts it
+        # is a weak one -- 'split' -- not an absence of data.
+        return 'disagreement' if ext_count >= 3 else 'split'
+    if ext_count >= 4 and oc_div is not None and oc_div >= 5:
+        return 'aligned_strong'
+    if ext_count >= 3:
+        return 'aligned'
+    return 'aligned_soft'
 
 
 def load_contexts(sb_url: str, sb_key: str, context_table: str,
@@ -310,15 +362,22 @@ def build_alignment(c: dict, ext_rows: list, lens_fields: dict,
     latest_oc_pulled = None
     for e in ext_rows:
         surf = e.get('surface')
-        if e.get('source') == 'oddscrowd':
-            parsed = _parse_oc(e)
-            if parsed and surf in ('ml', 'rl', 'total'):
+        # 2026-12-12: recognise the money feed by label OR payload shape.
+        # See MONEY_SOURCES above -- the old `== 'oddscrowd'` test matched
+        # 0 of 371 rows and sent 90 money rows into ext_by_surface.
+        parsed = _parse_oc(e)   # matches only a money payload, any label
+        if parsed is not None:
+            if surf in ('ml', 'rl', 'total'):
                 oc_by_surface[surf] = parsed
                 if e.get('pulled_at') and (not latest_oc_pulled or e['pulled_at'] > latest_oc_pulled):
                     latest_oc_pulled = e['pulled_at']
-        else:
-            if surf in ('ml', 'rl', 'total'):
-                ext_by_surface[surf].append(e)
+            # NOT appended to ext_by_surface: a splits feed reports where
+            # the money is, it does not hold an opinion to count as a vote.
+            continue
+        if e.get('source') in MONEY_SOURCES:
+            continue                # money feed whose payload did not parse
+        if surf in ('ml', 'rl', 'total'):
+            ext_by_surface[surf].append(e)
 
     # 2026-08-26: fall back to ScoresAndOdds public splits for sports
     # OddsCrowd doesn't cover (NCAAF). Preserves same snapshot shape so
@@ -450,7 +509,9 @@ def build_alignment(c: dict, ext_rows: list, lens_fields: dict,
             'div': oc['div'] if oc else None,
             'lens_side': lens_lead, 'lens_count': lens_ct, 'lens_total': lens_total,
             'aligned': aligned,
-            'verdict': _verdict(aligned, ext_count, oc.get('div') if oc else None),
+            'verdict': _verdict(aligned, ext_count,
+                                oc.get('div') if oc else None,
+                                money_side=oc_side, ext_lead=ext_lead),
             # 2026-08-06: reverse line movement (line moved opposite to public $)
             'rlm': rlm_info['rlm'],
             'sharp_side': rlm_info['sharp_side'],
