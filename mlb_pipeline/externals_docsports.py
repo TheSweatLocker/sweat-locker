@@ -65,6 +65,89 @@ Defence 2 alone would have dropped 128 of the 132 rows; defence 1 drops
 all 132. A sport with no total market (UFC) has no band and refuses
 totals outright ([[feedback_a_juice_band_cannot_catch_a_market_error]]).
 
+== WHY (2026-12-11) — THE DATE WAS THE RUN DATE, NOT THE GAME'S =====
+Andy: "Pick dawgz, doc sports, cbs, and other picks should be flowing
+for all sports thats the standard." Doc's was NOT flowing for NFL or
+NCAAF, and where it did flow it was mis-dating a third of its rows.
+
+Measured on the stored rows, article date parsed back out of
+`source_url` and compared to `game_date`:
+
+    NBA     77 rows   31 MIS-DATED  40.3%
+    NHL     94 rows   31 MIS-DATED  33.0%
+    NCAAB   45 rows    0
+    MLB    777 rows    0
+
+`make_pick_fn(..., game_date=game_date)` stamped the RUN date on every
+pick. The accepted window is `lookahead_days=1`, so a article for
+TOMORROW is admitted and then recorded as TODAY. NBA and NHL show it
+because `externals_pro_core` builds a +/-7d slate, so tomorrow's fixture
+resolves; NCAAB and MLB happened to resolve same-day only and hid it.
+The pick now takes the ARTICLE's own date, which `_ART_RE` already
+captures ([[feedback_a_phantom_row_fakes_a_redate]]).
+
+And that is why football was empty. On 2026-12-11 Doc's NFL landing page
+carried 15 articles: 26 dated 12-13, 2 dated 12-10, 2 dated 12-14 — and
+NOT ONE dated 12-11 or 12-12, the only two days a 1-day lookahead
+accepts. NFL and NCAAF play on fixed days and Doc's publishes those
+articles most of a week ahead, so a daily-sport window can only ever see
+them on the eve. `LOOKAHEAD_DAYS` is now per sport: 7 for the weekly
+sports, 1 for the daily ones. Widening it was only safe AFTER the date
+stamp was fixed — before, it would have piled a whole week of picks onto
+the run date ([[feedback_a_rolling_window_outlives_the_season]]).
+
+== WHY (2026-12-11b) — FOOTBALL POSTS AN UNPRICED SPREAD ============
+With the lookahead widened, NFL produced 14 candidates that all
+resolved onto the slate and then parsed to NOTHING. The football
+articles use a shape none of the four patterns could read:
+
+    "Pick: Take the Vikings -4.5 Get $60 worth of FREE premium ..."
+    "Pick: Take the Steelers +6.5 Get $60 worth of FREE premium ..."
+
+Three gaps in one line. `_PICK_SPREAD` required a trailing "(-110)"
+and football posts no price. Every pattern required the team name to
+start the capture, and here it is preceded by a lowercase "the". And
+the name is a MASCOT, not a city -- that part already worked, because
+`_side_for` substring-matches "vikings" inside "Minnesota Vikings".
+
+So the odds group is now optional, "the " is optional everywhere, and
+an unpriced spread is stored as surface `rl` with `pick_line` set and
+`odds_american` left NULL -- which is honest, and the record computation
+already withholds a rate for an unpriced surface rather than assuming
+-110 ([[feedback_a_flat_price_assumption_inverts_a_record]]).
+
+Also `_slug_to_name` used `str.title()`, which turns "49ers" into
+"49Ers" and broke the ONE fixture whose mascot starts with digits
+(Rams @ 49ers resolved to None while the other 13 resolved).
+
+== WHY (2026-12-11c) — A NEUTRAL SITE HAS NO AWAY TEAM ==============
+NCAAF then had exactly one candidate in the window and still stored
+nothing. It parsed fine:
+
+    slug   navy-midshipmen-VS-army-black-knights
+    pick   "Pick: Take the Midshipmen +1.5"  ->  rl +1.5
+    slate  2026-12-12  Army @ Navy
+
+Doc's writes the Army-Navy game the other way round, because it is at a
+neutral site and neither team is the host. `find_game_id_fn` requires
+home->home and away->away, so it returned None and the row was dropped.
+That refusal is correct -- storing it as-is would have recorded Navy as
+the AWAY side, a flipped pick ([[feedback_orientation_is_not_a_fact_at_a_neutral_site]]).
+
+So the fixture is now looked up a second time with the hints reversed,
+and when THAT matches, the names are swapped before `parse_pick` so the
+returned HOME/AWAY is in OUR slate's orientation, not the slug's. Navy
++1.5 becomes HOME +1.5, which is what the slate says.
+
+Bounded to NFL and NCAAF by `NEUTRAL_RETRY_SPORTS`. In a weekly sport
+two teams cannot meet twice inside the accepted window, so a reversed
+match is necessarily the SAME fixture. In a daily sport it might be a
+different one -- an NHL back-to-back pair inside 7 days is real -- and
+guessing there would attach a pick to the wrong game, which is worse
+than losing it ([[feedback_join_on_resolved_names_not_a_composed_key]]).
+It matters most in bowl season, when every fixture is neutral-site and
+the slug order carries no information at all.
+
 == WHAT IT REFUSES TO DO ============================================
 `find_game_id_fn` returns None when a matchup does not resolve onto our
 slate, and that row is skipped. A near-match is never substituted: a pick
@@ -96,6 +179,22 @@ LEAGUE_SLUG = {
 }
 
 BASE = 'https://www.docsports.com/free-picks'
+
+#: How many days past the run date to accept an article for, per sport.
+#: The weekly sports publish most of a week ahead (NFL on 2026-12-11:
+#: 26 articles for 12-13, none for 12-11 or 12-12), the daily ones
+#: publish tonight and tomorrow. Safe only because the pick is stamped
+#: with the ARTICLE's date, not the run date.
+LOOKAHEAD_DAYS = {
+    'NFL': 7, 'NCAAF': 7, 'UFC': 7,
+    'MLB': 1, 'NBA': 1, 'NCAAB': 1, 'NHL': 1,
+}
+DEFAULT_LOOKAHEAD = 1
+
+#: Sports where a reversed fixture match is safe to accept, because two
+#: teams cannot meet twice inside the accepted window. See WHY
+#: 2026-12-11c. Do NOT add a daily sport.
+NEUTRAL_RETRY_SPORTS = {'NFL', 'NCAAF'}
 UA = {'User-Agent': 'Mozilla/5.0 (compatible; sports-data-client/1.0)'}
 
 #: "...-vs-...-prediction-11-30-2026-..." / UFC uses "-pick-11-21-2026-"
@@ -137,11 +236,19 @@ TOTAL_LINE_BAND = {
 #: leaves room for a long school name without reaching the next block.
 _PICK_WINDOW = 240
 
-_PICK_TEAM = re.compile(
-    r"Pick:\s+(?:Take\s+)?([A-Z][A-Za-z.'&\s]+?)\s*\(([+-]\d+)\)")
+#: "Take " and "the " are both optional: football posts
+#: "Pick: Take the Vikings -4.5", baseball "Pick: Take New York (+114)".
+_LEAD = r"Pick:\s+(?:Take\s+)?(?:the\s+)?"
+_TEAM = r"([A-Z0-9][A-Za-z0-9.'&\s]+?)"
+
+_PICK_TEAM = re.compile(_LEAD + _TEAM + r"\s*\(([+-]\d+)\)")
+
+#: The odds group is OPTIONAL. Football's free tier posts a spread with
+#: no price at all, and requiring "(-110)" dropped every NFL and NCAAF
+#: article (WHY 2026-12-11b).
 _PICK_SPREAD = re.compile(
-    r"Pick:\s+(?:Take\s+)?([A-Z][A-Za-z.'&\s]+?)\s*([+-]\d+(?:\.\d+)?)"
-    r"\s*\(([+-]\d+)\)")
+    _LEAD + _TEAM + r"\s*([+-]\d+(?:\.\d+)?)"
+    r"(?:\s*\(([+-]\d+)\))?")
 _PICK_TOTAL = re.compile(
     r"Pick:\s+(?:Take\s+)?(Under|Over)\s+([\d.]+)", re.I)
 
@@ -150,25 +257,56 @@ _PICK_TOTAL = re.compile(
 #: its patterns required a trailing "(+150)", so a bare side was dropped.
 #: Stops at the marketing copy that follows ("Get $60 worth of FREE...").
 _PICK_BARE = re.compile(
-    r"Pick:\s+Take\s+([A-Z][A-Za-z.'&\- ]{2,40}?)"
+    r"Pick:\s+Take\s+(?:the\s+)?([A-Z0-9][A-Za-z0-9.'&\- ]{2,40}?)"
     r"(?=\s+(?:Get|Sign|Join|Claim|Our|Doc|\d|$)|\s*[.!]|\s*$)")
 
 
 def _slug_to_name(s: str) -> str:
-    return s.replace('-', ' ').strip().title()
+    """"green-bay-packers" -> "Green Bay Packers".
+
+    `str.title()` alone turns "49ers" into "49Ers", which missed the
+    one NFL fixture with a numeric mascot. The sub puts a letter that
+    follows a digit back to lower case.
+    """
+    out = s.replace('-', ' ').strip().title()
+    return re.sub(r'(?<=\d)([A-Z])', lambda m: m.group(1).lower(), out)
+
+
+def article_date(mo, dy, yr) -> str:
+    """The article URL's M-D-YYYY as an ISO date.
+
+    The URL carries no zero padding ("...-12-5-2026-..."), so this is
+    not a slice.
+    """
+    return '%04d-%02d-%02d' % (int(yr), int(mo), int(dy))
 
 
 def _article_body(text: str) -> str:
     """The page text up to the cross-sport promo block.
 
-    Returns the text unchanged when no marker is present — a template
+    ══ 2026-12-11d · THE FIRST CUT ATE THE ARTICLE ════════════════════
+    This used to cut at the earliest marker anywhere in the page. On
+    NCAAB that deleted everything: "More Free Picks" is a link in the
+    TOP NAV at offset 1,578, while the article's pick sits at 6,989. So
+    the body came back 1,578 chars long, held no `Pick:` at all, and
+    docsports NCAAB went from 45 rows to zero — a guard with a blast
+    radius bigger than the thing it guards
+    ([[feedback_a_guards_blast_radius]]). It was verified on NBA and NHL
+    only, and those two share a nav that NCAAB does not.
+
+    A marker is therefore only a boundary if it comes AFTER the first
+    `Pick:` marker. The promo block always does; the nav never can.
+
+    Returns the text unchanged when no marker qualifies — a template
     change must not silently empty the body and read as "no picks
     today" ([[feedback_a_synthesized_failure_carries_no_tail]]). The
     total band is the backstop for that case.
     """
+    first = text.find('Pick:')
+    start = first + 1 if first != -1 else 0
     cut = len(text)
     for mark in _PROMO_MARKS:
-        i = text.find(mark)
+        i = text.find(mark, start)
         if i != -1:
             cut = min(cut, i)
     return text[:cut]
@@ -197,7 +335,7 @@ def fetch_docsports_generic(
     find_game_id_fn: Callable,
     make_pick_fn: Callable,
     *,
-    lookahead_days: int = 1,
+    lookahead_days: Optional[int] = None,
     max_articles: int = 25,
     pace_secs: float = 0.4,
     timeout: int = 15,
@@ -210,6 +348,9 @@ def fetch_docsports_generic(
     slug = LEAGUE_SLUG.get(str(sport).upper())
     if not slug:
         return [], 0
+    if lookahead_days is None:
+        lookahead_days = LOOKAHEAD_DAYS.get(str(sport).upper(),
+                                            DEFAULT_LOOKAHEAD)
 
     url = f'{BASE}/{slug}/'
     try:
@@ -236,13 +377,14 @@ def fetch_docsports_generic(
         if path in seen:
             continue
         seen.add(path)
-        candidates.append((path, away_s, home_s))
+        candidates.append((path, away_s, home_s,
+                           article_date(mo, dy, yr)))
 
     if not candidates:
         return [], 200
 
-    picks, errors = [], 0
-    for path, away_s, home_s in candidates[:max_articles]:
+    picks, errors, reversed_hits = [], 0, 0
+    for path, away_s, home_s, art_date in candidates[:max_articles]:
         art_url = ('https://www.docsports.com' + path
                    if path.startswith('/') else path)
         try:
@@ -255,12 +397,24 @@ def fetch_docsports_generic(
             away_name, home_name = _slug_to_name(away_s), _slug_to_name(home_s)
             gid = find_game_id_fn(slate, home_hint=home_name,
                                   away_hint=away_name)
+            # Orientation. At a neutral site the slug order is arbitrary
+            # (WHY 2026-12-11c), so retry reversed and then express the
+            # side in OUR slate's orientation, not the slug's.
+            h_for_side, a_for_side = home_name, away_name
+            if not gid and str(sport).upper() in NEUTRAL_RETRY_SPORTS:
+                gid = find_game_id_fn(slate, home_hint=away_name,
+                                      away_hint=home_name)
+                if gid:
+                    h_for_side, a_for_side = away_name, home_name
+                    reversed_hits += 1
             if not gid:
                 continue
-            kw = parse_pick(text, sport, home_name, away_name)
+            kw = parse_pick(text, sport, h_for_side, a_for_side)
             if kw:
+                # art_date, NOT game_date: the run date mis-stamped 40%
+                # of NBA rows and 33% of NHL rows (WHY 2026-12-11).
                 picks.append(make_pick_fn(
-                    game_id=gid, sport=sport, game_date=game_date,
+                    game_id=gid, sport=sport, game_date=art_date,
                     source='docsports', source_url=art_url, **kw))
             time.sleep(pace_secs)
         except Exception:                                      # noqa: BLE001
@@ -270,6 +424,9 @@ def fetch_docsports_generic(
             errors += 1
             continue
 
+    if reversed_hits:
+        print(f"    docsports {sport}: {reversed_hits} fixture(s) matched "
+              f"with reversed orientation (neutral site)")
     if not picks and errors and errors >= len(candidates[:max_articles]):
         return [], 599
     return picks, 200
@@ -323,14 +480,19 @@ def parse_pick(text: str, sport: str, home_name: str,
 
         sp = _PICK_SPREAD.search(win)
         if sp:
-            team, line, odds = (sp.group(1).strip(), float(sp.group(2)),
-                                int(sp.group(3)))
+            team, line = sp.group(1).strip(), float(sp.group(2))
+            odds = int(sp.group(3)) if sp.group(3) else None
             side = _side_for(team, home_name, away_name)
             if side:
-                return dict(surface='rl', pick_side=side, pick_line=line,
-                            odds_american=odds,
-                            raw_text=f"Doc's Sports: {team} {line:+g} "
-                                     f"({odds:+d})")
+                shown = (f'{line:+g} ({odds:+d})' if odds is not None
+                         else f'{line:+g} (no price posted)')
+                out = dict(surface='rl', pick_side=side, pick_line=line,
+                           raw_text=f"Doc's Sports: {team} {shown}")
+                # Only send odds_american when there IS one. A NULL is
+                # honest; -110 would be invented.
+                if odds is not None:
+                    out['odds_american'] = odds
+                return out
             continue
 
         ml = _PICK_TEAM.search(win)
@@ -446,14 +608,111 @@ def _self_test() -> int:
 
     # 10. _article_body cuts at the EARLIEST marker and leaves a page
     #     with no marker whole.
-    ck('cut at earliest marker',
-       _article_body('body More Free Picks x Additional Resources y'),
-       'body ')
+    ck('cut at earliest marker AFTER the pick',
+       _article_body('Pick: Take X More Free Picks y Additional Resources z'),
+       'Pick: Take X ')
     ck('no marker keeps all', _article_body('body only'), 'body only')
+    # A nav marker BEFORE the pick must not truncate the article. This
+    # is the NCAAB shape that the first version of the cut destroyed.
+    _nav = ('Home More Free Picks College Basketball ' + 'x' * 200 +
+            " Tony Sink's Pick: Take Purdue Get $60 worth of FREE "
+            'premium member picks. Additional Resources: Twitter '
+            'More Free Picks DUKE @ UNC Pick: OVER 36.5 Start: Dec 13')
+    ck('nav marker does not truncate',
+       parse_pick(_nav, 'NCAAB', 'Purdue', 'Tennessee'),
+       {'surface': 'ml', 'pick_side': 'HOME',
+        'raw_text': "Doc's Sports: Purdue (no price posted)"})
+    # ...and the promo total AFTER the pick is still excluded.
+    ck('promo still excluded after nav',
+       'OVER' in str(parse_pick(_nav, 'NCAAB', 'Purdue', 'Tennessee')),
+       False)
 
     # 11. No Pick: marker at all → None, not a crash.
     ck('no pick marker', parse_pick('Preview with no pick.', 'NBA',
                                     'H', 'A'), None)
+
+    # 11b. THE FOOTBALL SHAPE. Unpriced spread, lowercase "the", and a
+    #      mascot rather than a city — verbatim from four NFL articles.
+    for away_mascot, line, want in (('Vikings', -4.5, 'AWAY'),
+                                    ('Steelers', 6.5, 'AWAY'),
+                                    ('Giants', 7.5, 'AWAY'),
+                                    ('Buccaneers', 2.5, 'AWAY')):
+        txt = (f'Pick: Take the {away_mascot} {line:+g} Get $60 worth of '
+               f'FREE premium member picks. No Obligation.')
+        got = parse_pick(txt, 'NFL', 'New England Patriots',
+                         f'Minnesota {away_mascot}')
+        ck(f'{away_mascot} surface', (got or {}).get('surface'), 'rl')
+        ck(f'{away_mascot} side', (got or {}).get('pick_side'), want)
+        ck(f'{away_mascot} line', (got or {}).get('pick_line'), line)
+        # No price posted means NO odds key, not an invented -110.
+        ck(f'{away_mascot} no invented price',
+           'odds_american' in (got or {}), False)
+
+    # 11c. A PRICED spread still keeps its price.
+    got = parse_pick('Pick: Take the Chiefs -3.5 (-115) Get $60 worth.',
+                     'NFL', 'Bengals', 'Kansas City Chiefs')
+    ck('priced spread odds', (got or {}).get('odds_american'), -115)
+    ck('priced spread line', (got or {}).get('pick_line'), -3.5)
+
+    # 11d. A numeric mascot: str.title() made "49ers" into "49Ers" and
+    #      lost the one fixture that has one.
+    ck('49ers slug', _slug_to_name('san-francisco-49ers'),
+       'San Francisco 49ers')
+    ck('plain slug', _slug_to_name('green-bay-packers'),
+       'Green Bay Packers')
+    got = parse_pick('Pick: Take the 49ers -3.5 Get $60 worth.', 'NFL',
+                     _slug_to_name('san-francisco-49ers'),
+                     'Los Angeles Rams')
+    ck('49ers side', (got or {}).get('pick_side'), 'HOME')
+
+    # 12. The article date, which is now what the row is stamped with.
+    #     The URL has no zero padding.
+    ck('padded date', article_date('12', '5', '2026'), '2026-12-05')
+    ck('single digit month', article_date('1', '2', '2027'), '2027-01-02')
+    ck('ints accepted', article_date(11, 30, 2026), '2026-11-30')
+    # The regex must hand back exactly the pieces article_date wants.
+    _u = ('/free-picks/nfl/2026/minnesota-vikings-vs-new-england-patriots'
+          '-prediction-12-10-2026-nfl-picks-best-bets-odds-week-14.html')
+    _m = _ART_RE.search(_u)
+    ck('url parses', bool(_m), True)
+    if _m:
+        ck('url away', _m.group(2), 'minnesota-vikings')
+        ck('url home', _m.group(3), 'new-england-patriots')
+        ck('url date', article_date(*_m.groups()[3:6]), '2026-12-10')
+
+    # 12b. ORIENTATION. The Army-Navy case: our slate says Army @ Navy,
+    #      the slug says navy-vs-army, the pick is "the Midshipmen".
+    #      Expressed in OUR orientation, Navy +1.5 is HOME.
+    _an = ('Pick: Take the Midshipmen +1.5 Get $60 worth of FREE '
+           'premium member picks.')
+    got = parse_pick(_an, 'NCAAF', 'Navy Midshipmen', 'Army Black Knights')
+    ck('reversed side becomes HOME', (got or {}).get('pick_side'), 'HOME')
+    ck('reversed line kept', (got or {}).get('pick_line'), 1.5)
+    # Read with the slug's own orientation it is AWAY — which is the
+    # flipped pick the retry exists to avoid storing.
+    got = parse_pick(_an, 'NCAAF', 'Army Black Knights', 'Navy Midshipmen')
+    ck('slug orientation is AWAY', (got or {}).get('pick_side'), 'AWAY')
+    # The retry must NOT be enabled for a daily sport.
+    ck('retry is weekly-only', sorted(NEUTRAL_RETRY_SPORTS),
+       ['NCAAF', 'NFL'])
+    for sp in ('NBA', 'NHL', 'NCAAB', 'MLB'):
+        ck(f'{sp} no neutral retry', sp in NEUTRAL_RETRY_SPORTS, False)
+
+    # 13. The weekly sports need a week; the daily ones must NOT get it,
+    #     or a whole week of picks lands on one slate.
+    ck('NFL lookahead', LOOKAHEAD_DAYS['NFL'], 7)
+    ck('NCAAF lookahead', LOOKAHEAD_DAYS['NCAAF'], 7)
+    for sp in ('NBA', 'NHL', 'NCAAB', 'MLB'):
+        ck(f'{sp} lookahead', LOOKAHEAD_DAYS[sp], 1)
+    ck('unknown sport falls back', DEFAULT_LOOKAHEAD, 1)
+    # Every sport with a slug must have a lookahead, or it silently
+    # inherits the default ([[feedback_absent_key_makes_a_gate_dead]]).
+    ck('every slug has a lookahead',
+       sorted(LEAGUE_SLUG) == sorted(LOOKAHEAD_DAYS), True)
+    # Every sport with a slug must also have a total band or explicitly
+    # refuse totals. UFC is the one that refuses.
+    ck('UFC is the only slug without a band',
+       sorted(set(LEAGUE_SLUG) - set(TOTAL_LINE_BAND)), ['UFC'])
 
     for f in fails:
         print('FAIL', f)
