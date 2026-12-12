@@ -338,6 +338,53 @@ VERIFY: `rg -n "fetch_fighter_career_stats" mlb_pipeline/ufc_features.py`
 FIX: snapshot fighter stats per fight date, or rebuild the career rates
 from `ufc_fighter_history` rows strictly before the fight. Retrain after.
 
+**2026-12-12 — ACTIONED, and the measurements are worse than this entry
+said.** Leaked share is 24 of 50 features and **82.4% of top-15 gain**
+(this entry said 5 of 8). Live AUC is **0.580 [0.495, 0.663]** vs the
+market's 0.697 and 72.5% accuracy on the same 138 rows. Direct proof the
+snapshot is post-hoc: on each fighter's last recorded fight, `total_wins`
+minus strictly-prior wins is +11.03 if they won (n=260) and +9.82 if they
+lost (n=453) — gap **+1.204**, the fight itself.
+
+The prescribed rebuild-from-history fix **could not be done as written**:
+`sig_strikes_landed/attempted` and `takedowns_landed/attempted` are
+**0 of 7,401 populated**. `ufc_backfill_fight_stats.py` now fills them
+from ESPN (ufcstats.com is behind a JS proof-of-work gate as of
+2026-12-12 and is not being bypassed).
+
+`ufc_train_clean.py` retrained on the 26 honest features: test AUC
+**0.574 [0.511, 0.638]**, i.e. exactly where live already was — so the
+leaked features added **nothing real**. It still fails the bar that
+matters: `logistic(outcome ~ logit(market) + logit(model))` gives the
+model z=**+0.79** (market z=+3.53), so it adds nothing the price does not
+already carry. `ufc_compute_ev.PUBLISH_ENABLED = False` until incremental
+z >= 2.
+
+### B30 · `ufc_fighter_stats` is 8 months stale, and the app renders it
+`ufc_pipeline.yml` only ever runs `ufc_espn_enrich.py --today`, which
+touches the ~22-30 fighters on that week's card. `--backfill-all` (the
+full rebuild, ~10 min per its own docstring) is **scheduled nowhere** —
+the April date on most rows is the last time someone ran it by hand.
+
+Measured 2026-12-12: **4,144 of 4,478 rows (92.5%) last written
+2026-04**. 311 fighters have fought since their row was written, for
+**347 unrecorded fights**. Of the 301 fighters carded since 2026-08-01,
+**101 (33.6%) show a stale W-L record in the app** — it displays Israel
+Adesanya at 24-6 when he is 0-1 since 2026-12-04, and Anthony Hernandez
+at 15-3 when he is 2-1 since 2026-08-21.
+
+Consumers: `app/index.tsx` (several reads), `UfcFightDetail.tsx`,
+`ensemble_scorer.py:2446` (SLpM / str_def / td_acc for UFC scoring), and
+the `fighter_stats` block handed to Jerry synthesis — so wrong records
+reach users AND the narratives.
+
+`assert_slate_freshness.py --sport UFC` cannot catch it: that gate fires
+on a DARK column (0 populated of N) and these columns are populated, just
+old. Staleness needs an `updated_at` age check, not a null check.
+FIX: schedule `ufc_espn_enrich.py --backfill-all` weekly (the Sunday
+resolver slot is the light one; `timeout-minutes: 20` likely needs a
+bump), and add a max-age assertion so this cannot rot silently again.
+
 > **⚠ 2026-09-22 LATE — B30 / B33 / B34 / B35 BELOW ARE WRONG IN PART.**
 > I tested the wrong population. Every "props have no edge" conclusion
 > was computed across ALL tiers and ALL odds. The product publishes
