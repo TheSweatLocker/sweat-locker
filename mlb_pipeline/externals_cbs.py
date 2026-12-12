@@ -77,6 +77,50 @@ _ML_RE = re.compile(r'^([A-Z]{2,4})\s*ML$', re.I)
 _TEAM_HREF_RE = re.compile(r'/teams/([A-Za-z0-9]+)/')
 
 
+#: The expert-picks GRID layout, used by NFL. Different template from
+#: div.picks-tbody (NBA/NHL): one row per game, one column per expert.
+_GRID_TABLE = 'TableExpertPicks'
+_GRID_ROW = 'TableBase-bodyTr'
+_GRID_CELL = 'TableBase-bodyTd'
+_GRID_PICK = 'TableExpertPicks-pick'
+_GRID_MATCHUP = 'GameMatchup'
+_GRID_TEAM = 'GameMatchup-team'
+_GRID_ABBR = 'GameMatchup-teamAbbr'
+_GRID_STATUS = 'GameMatchup-gameStatus--status'
+
+#: "CLE -4.5" possibly followed by UI chrome ("Remove").
+_GRID_PICK_RE = re.compile(r'^([A-Z]{2,4})\s*([+-]\d+(?:\.\d+)?)')
+
+
+def home_away(side: str, home: str, away: str) -> Optional[str]:
+    """A team code -> HOME / AWAY, or None when it matches neither.
+
+    ══ 2026-12-11 · cbs WAS THE ONLY SOURCE NOT USING HOME/AWAY ═══════
+    `pick_side` held the team CODE ('MIN', 'BOS'), while all fourteen
+    other sources store 'HOME' or 'AWAY'. `resolve_externals` grades a
+    side with `if side == 'HOME' ... elif side == 'AWAY' ... else
+    return invalid_pick_side_ml`, so EVERY cbs side pick fell through
+    and was never graded: 0 of 409 ml+rl rows carry a result, against
+    413 of 418 totals, which grade on OVER/UNDER and so never cared
+    about the convention. The resolver note was not persisted either,
+    so 409 rows sat ungraded with nothing saying why
+    ([[feedback_one_column_two_side_conventions]]).
+
+    Returns None rather than guessing, so a code that matches neither
+    team drops the row instead of attributing it to a side.
+    """
+    s = (side or '').upper().strip()
+    h = (home or '').upper().strip()
+    a = (away or '').upper().strip()
+    if not s:
+        return None
+    if s == h and s != a:
+        return 'HOME'
+    if s == a and s != h:
+        return 'AWAY'
+    return None
+
+
 def _abbrev_from_team_div(div) -> Optional[str]:
     """Team code from the href path, falling back to the link text."""
     a = div.find('a', href=True)
@@ -111,17 +155,33 @@ def fetch_cbs_generic(sport: str, slate: list, game_date: str,
         print(f'  cbs {sport}: fetch failed {type(e).__name__}: {e}')
         return [], 0
     if r.status_code != 200:
+        # Say it. CBS 404s /college-football/expert-picks/ outright
+        # between the end of the regular season and the bowls, and a
+        # bare `return` made that indistinguishable from a quiet day
+        # ([[feedback_a_row_is_not_a_read]]).
+        print(f'  cbs {sport}: {url} returned {r.status_code} — no picks '
+              f'page for this sport right now')
         return [], r.status_code
 
     soup = BeautifulSoup(r.text, 'html.parser')
     body = soup.find('div', class_='picks-tbody')
     if not body:
+        # CBS serves TWO templates. NBA and NHL use div.picks-tbody, one
+        # consensus row per game. NFL uses an expert GRID -- one row per
+        # game, seven expert columns -- and this function used to give up
+        # on it, which is why cbs had 0 NFL rows while the page carried
+        # 15 games (WHY 2026-12-11 in _parse_expert_grid).
+        grid = soup.find(class_=_GRID_TABLE)
+        if grid is not None:
+            return _parse_expert_grid(grid, sport, slate, game_date,
+                                      find_game_id_fn, make_pick_fn, url)
         # Loud, not silent: a layout change here must not look like a
         # quiet day with no picks.
-        print(f'  cbs {sport}: no div.picks-tbody — layout changed?')
+        print(f'  cbs {sport}: neither div.picks-tbody nor .{_GRID_TABLE} '
+              f'— layout changed?')
         return [], 200
 
-    picks, skipped_final, unmatched = [], 0, 0
+    picks, skipped_final, unmatched, unattributable = [], 0, 0, 0
     for tr in body.find_all('div', class_='picks-tr'):
         teams = tr.find_all('div', class_='game-info-team')
         if len(teams) < 2:
@@ -200,11 +260,205 @@ def fetch_cbs_generic(sport: str, slate: list, game_date: str,
                     side, surface = m.group(1).upper(), 'ml'
             if side is None:
                 continue        # a button we do not understand is not a pick
+            # A side must be HOME/AWAY or the grader cannot read it
+            # (see home_away). OVER/UNDER passes through untouched.
+            if surface in ('ml', 'rl'):
+                resolved = home_away(side, home, away)
+                if not resolved:
+                    unattributable += 1
+                    continue
+                side = resolved
             picks.append(make_pick_fn(
                 game_id=gid, sport=str(sport).upper(), game_date=game_date,
                 source='cbs', surface=surface, pick_side=side,
                 pick_line=line, raw_text=txt, source_url=url))
 
     print(f'  cbs {sport}: {len(picks)} picks · skipped {skipped_final} '
-          f'finished · {unmatched} row(s) matched no slate game')
+          f'finished · {unmatched} row(s) matched no slate game'
+          + (f' · {unattributable} side(s) matched neither team'
+             if unattributable else ''))
     return picks, 200
+
+
+def grid_consensus(expert_picks: list, home: str, away: str):
+    """Majority side across the expert columns, or None.
+
+    `expert_picks` is the raw cell text per expert, e.g.
+    ["CLE -4.5 Remove", "ATL +4.5 Remove", ...].
+
+    Returns (pick_side, pick_line, n_for, n_against) with pick_side in
+    HOME/AWAY and pick_line signed from THAT side's perspective, which
+    is how the existing cbs rl rows read ("UTA +8.5").
+
+    None when nothing parses, when no code matches either team, or on a
+    dead tie -- a tie is not a consensus, and inventing one would make a
+    pick the page does not carry
+    ([[feedback_market_agreement_is_not_accuracy]]).
+    """
+    tally: dict = {}
+    for raw in expert_picks:
+        txt = ' '.join((raw or '').split())
+        m = _GRID_PICK_RE.match(txt)
+        if not m:
+            continue
+        ha = home_away(m.group(1), home, away)
+        if not ha:
+            continue
+        tally.setdefault(ha, []).append(float(m.group(2)))
+    if not tally:
+        return None
+    ranked = sorted(tally.items(), key=lambda kv: -len(kv[1]))
+    if len(ranked) > 1 and len(ranked[0][1]) == len(ranked[1][1]):
+        return None                                   # tie, not consensus
+    side, lines = ranked[0]
+    n_for = len(lines)
+    n_against = sum(len(v) for k, v in tally.items() if k != side)
+    # Every expert on a side quotes the same number; take the mode-ish
+    # first rather than averaging, so the stored line is one the page
+    # actually printed.
+    return side, lines[0], n_for, n_against
+
+
+def _parse_expert_grid(grid, sport, slate, game_date, find_game_id_fn,
+                       make_pick_fn, url):
+    """CBS's expert-GRID template -> one consensus pick per game.
+
+    ══ 2026-12-11 · cbs HAD 0 NFL ROWS ON A 15-GAME PAGE ══════════════
+    Andy: "Pick dawgz, doc sports, cbs, and other picks should be
+    flowing for all sports thats the standard."
+
+    `fetch_cbs_generic` looked for div.picks-tbody and gave up when it
+    was absent, printing "layout changed?". It had not changed: CBS
+    simply serves a DIFFERENT template per sport, verified live --
+
+        NBA    picks-tbody present,  8 rows
+        NHL    picks-tbody present, 13 rows
+        NFL    picks-tbody ABSENT,  TableExpertPicks with 15 games
+        NCAAB  page shell only, no rows today (works when populated)
+        NCAAF  404 on every expert-picks path (no page this week)
+
+    so NFL needed a parser, not a retry. The grid gives seven experts
+    per game; this stores their CONSENSUS as one row, which fits the
+    (source, game_id, surface, game_date, pick_side) unique key. Seven
+    rows per game could not be stored under it anyway -- the two sides
+    would collapse to two rows and the split would be lost.
+
+    A game whose status is FINAL is skipped, as in the other template.
+    """
+    picks, skipped_final, unmatched, no_consensus = [], 0, 0, 0
+    for tr in grid.find_all(class_=_GRID_ROW):
+        matchup = tr.find(class_=_GRID_MATCHUP)
+        if matchup is None:
+            continue                       # the in-table ad row
+        abbrs = []
+        for t in matchup.find_all(class_=_GRID_TEAM):
+            a = t.find(class_=_GRID_ABBR)
+            abbrs.append(a.get_text(strip=True).upper() if a else None)
+        if len(abbrs) < 2 or not all(abbrs[:2]):
+            continue
+        away, home = abbrs[0], abbrs[1]
+
+        st = matchup.find(class_=_GRID_STATUS)
+        status = (st.get_text(' ', strip=True).lower() if st else '')
+        if any(m in status for m in _FINAL_MARKERS):
+            skipped_final += 1
+            continue
+
+        gid = find_game_id_fn(slate, home_hint=home, away_hint=away)
+        if not gid:
+            unmatched += 1
+            continue
+
+        cells = []
+        for td in tr.find_all(class_=_GRID_CELL):
+            if td.find(class_=_GRID_MATCHUP):
+                continue                   # the matchup column itself
+            p = td.find(class_=_GRID_PICK)
+            cells.append((p or td).get_text(' ', strip=True))
+        con = grid_consensus(cells, home, away)
+        if not con:
+            no_consensus += 1
+            continue
+        side, line, n_for, n_against = con
+        shown = home if side == 'HOME' else away
+        picks.append(make_pick_fn(
+            game_id=gid, sport=str(sport).upper(), game_date=game_date,
+            source='cbs', surface='rl', pick_side=side, pick_line=line,
+            raw_text=f'CBS experts {n_for}-{n_against} {shown} {line:+g}',
+            source_url=url))
+
+    print(f'  cbs {sport}: {len(picks)} consensus picks from the expert '
+          f'grid · skipped {skipped_final} finished · {unmatched} matched '
+          f'no slate game · {no_consensus} without a majority')
+    return picks, 200
+
+
+def _self_test() -> int:
+    """Offline cases built from the live pages on 2026-12-11."""
+    fails = []
+
+    def ck(name, got, want):
+        if got != want:
+            fails.append(f'{name}: got {got!r} want {want!r}')
+
+    # ── home_away: the convention that stopped 409 rows grading ──
+    ck('home code', home_away('CLE', 'CLE', 'ATL'), 'HOME')
+    ck('away code', home_away('ATL', 'CLE', 'ATL'), 'AWAY')
+    ck('lowercase in', home_away('cle', 'CLE', 'ATL'), 'HOME')
+    # Neither team -> None, never a guess.
+    ck('third team', home_away('MIN', 'CLE', 'ATL'), None)
+    ck('empty', home_away('', 'CLE', 'ATL'), None)
+    ck('none', home_away(None, 'CLE', 'ATL'), None)
+    # Degenerate: the same code on both sides cannot be attributed.
+    ck('both sides same', home_away('CLE', 'CLE', 'CLE'), None)
+
+    # ── grid_consensus, verbatim cell text from the NFL page ──
+    # ATL @ CLE: six experts CLE -4.5, one ATL +4.5.
+    cle = ['CLE -4.5 Remove'] * 6 + ['ATL +4.5 Remove']
+    ck('cle consensus', grid_consensus(cle, 'CLE', 'ATL'),
+       ('HOME', -4.5, 6, 1))
+    # DEN @ NYJ: four DEN -3, three NYJ +3 -> the AWAY side wins.
+    nyj = ['DEN -3 Remove'] * 4 + ['NYJ +3 Remove'] * 3
+    ck('den consensus', grid_consensus(nyj, 'NYJ', 'DEN'),
+       ('AWAY', -3.0, 4, 3))
+    # Unanimous.
+    ck('unanimous', grid_consensus(['CHI -17 Remove'] * 7, 'MIA', 'CHI'),
+       ('AWAY', -17.0, 7, 0))
+    # A DEAD TIE is not a consensus.
+    ck('tie refused',
+       grid_consensus(['CLE -4.5'] * 3 + ['ATL +4.5'] * 3, 'CLE', 'ATL'),
+       None)
+    # Cells that parse to nothing.
+    ck('empty cells', grid_consensus(['', '  ', None], 'CLE', 'ATL'), None)
+    ck('no numbers', grid_consensus(['CLE ML', 'ATL'], 'CLE', 'ATL'), None)
+    # A code for neither team is dropped, and the rest still counts.
+    ck('foreign code ignored',
+       grid_consensus(['CLE -4.5', 'XXX -4.5'], 'CLE', 'ATL'),
+       ('HOME', -4.5, 1, 0))
+    # The line keeps the sign the page printed, from the picked side.
+    got = grid_consensus(['ATL +4.5'] * 5 + ['CLE -4.5'] * 2, 'CLE', 'ATL')
+    ck('dog line stays positive', got, ('AWAY', 4.5, 5, 2))
+
+    # ── the regex that reads a cell ──
+    ck('trailing chrome stripped',
+       _GRID_PICK_RE.match('CLE -4.5 Remove').groups(), ('CLE', '-4.5'))
+    ck('integer line', _GRID_PICK_RE.match('CHI -17 Remove').groups(),
+       ('CHI', '-17'))
+    ck('no match on bare team', _GRID_PICK_RE.match('CLE Remove'), None)
+
+    # ── the slug map must cover every sport we pull ──
+    for sp in ('NFL', 'NBA', 'NHL', 'NCAAB', 'NCAAF', 'MLB'):
+        ck(f'{sp} has a slug', bool(LEAGUE_SLUG.get(sp)), True)
+
+    for f in fails:
+        print('FAIL', f)
+    print(f"cbs self-test: {'PASS' if not fails else 'FAIL'} "
+          f"({len(fails)} failure(s))")
+    return 1 if fails else 0
+
+
+if __name__ == '__main__':
+    import sys
+    if '--self-test' in sys.argv:
+        raise SystemExit(_self_test())
+    print(__doc__)
