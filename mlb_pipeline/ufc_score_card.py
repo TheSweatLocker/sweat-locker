@@ -247,8 +247,33 @@ def run():
 
         p_winner_a = pred.get("p_winner_a", 0.5)
         conv, tier, side = winner_tier(p_winner_a)
-        em = edge_method(pred.get("p_method_ko", 0), pred.get("p_method_sub", 0), pred.get("p_method_dec", 0))
-        ed = edge_distance(pred.get("p_distance", 0.5))
+        # ══ 2026-12-12 · THE SUPPRESSED MODEL STILL SHIPPED ITS VERDICT ══
+        # p_method_* / p_distance went None on 2026-09-25 because the model
+        # loses to a constant (56.4% vs a 67.0% always-NOT-distance
+        # benchmark, n=94) and is -33.8pp biased in the 0.50-0.60 bucket.
+        # These two LABELS are derived from the very same `pred` values and
+        # were left ungated, so the suppressed model kept publishing its
+        # conclusion under a different column name. Live on tonight's card:
+        # edge_method=KO/TKO on 5 of 9 fights, edge_distance=UNDER on
+        # Padilla/Hooper and OVER on Moreno/Johnson.
+        #
+        # They are not internal. They reach users as "⚡ KO/TKO EDGE" and
+        # "⚡ UNDER DIST EDGE" chips (app/index.tsx:12110, :12128, :17222,
+        # :17225), as read headlines "✓ Goes-distance edge vs market"
+        # (generate_ufc_game_reads.py:124-126), and into Jerry's prompt
+        # (generate_ufc_fight_synthesis.py:285).
+        #
+        # Andy, 2026-10-31: "If picks are incorrectly labeled in app casuing
+        # users to act on somehting that we dont believe in is unacceptable
+        # fix it." We do not believe this model -- that is what suppressing
+        # it meant. Same family as the pct()->0.0 bug that turned the same
+        # NULLs into a fabricated "KO 0% · SUB 0% · DEC 0%" for five events.
+        # Flipping SUPPRESS_DISTANCE back to False restores both.
+        if _SUPPRESS:
+            em = ed = None
+        else:
+            em = edge_method(pred.get("p_method_ko", 0), pred.get("p_method_sub", 0), pred.get("p_method_dec", 0))
+            ed = edge_distance(pred.get("p_distance", 0.5))
 
         pick = {
             "event_name": event["event_name"],

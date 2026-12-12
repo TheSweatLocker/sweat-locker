@@ -1,0 +1,62 @@
+{
+  "5552345": {
+    "id": 5552345,
+    "sport": "UFC",
+    "surface": "sharp_card",
+    "market": "ml",
+    "game_date": "2026-12-12",
+    "published_at": "2026-12-12T04:25:20.598881+00:00",
+    "player_name": null,
+    "prop_type": null,
+    "pick_side": null,
+    "pick_line": null,
+    "pick_odds": 135,
+    "matchup": "Jacqueline Cavalcanti vs Michelle Montague",
+    "pick_label": "Jacqueline Cavalcanti ML  (+135)",
+    "tier": "STRONG",
+    "conviction": 68,
+    "result": null,
+    "actual_value": null,
+    "graded_at": null,
+    "source_table": "jerry_cache.sharp_card",
+    "source_id": "ml:Jacqueline Cavalcanti vs Michelle Montague|Jacqueline Cavalcanti ML  (+135)|None",
+    "audit": {
+      "units": 2.0,
+      "reason": "Win prob 63.4% @ 135",
+      "captured_by": "generate_sharp_card",
+      "refit_conviction": null
+    },
+    "capture_mode": "live",
+    "game_id": null
+  },
+  "5552379": {
+    "id": 5552379,
+    "sport": "UFC",
+    "surface": "sharp_card",
+    "market": "ml",
+    "game_date": "2026-12-12",
+    "published_at": "2026-12-12T09:26:47.445425+00:00",
+    "player_name": null,
+    "prop_type": null,
+    "pick_side": null,
+    "pick_line": null,
+    "pick_odds": 137,
+    "matchup": "Jacqueline Cavalcanti vs Michelle Montague",
+    "pick_label": "Jacqueline Cavalcanti ML  (+137)",
+    "tier": "STRONG",
+    "conviction": 72,
+    "result": null,
+    "actual_value": null,
+    "graded_at": null,
+    "source_table": "jerry_cache.sharp_card",
+    "source_id": "ml:Jacqueline Cavalcanti vs Michelle Montague|Jacqueline Cavalcanti ML  (+137)|None",
+    "audit": {
+      "units": 2.0,
+      "reason": "Win prob 63.4% @ 137",
+      "captured_by": "generate_sharp_card",
+      "refit_conviction": null
+    },
+    "capture_mode": "live",
+    "game_id": null
+  }
+}
