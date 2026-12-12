@@ -43,6 +43,72 @@ H_READ = {'apikey': SB_KEY, 'Authorization': f'Bearer {SB_KEY}'}
 H_WRITE = {**H_READ, 'Content-Type': 'application/json', 'Prefer': 'return=minimal'}
 
 
+# ══ 2026-12-12 · SHRINK TO MARKET: THE MODEL EARNS 20% OF A VOTE ══
+# Andy asked for a recalibration. The one that was already built --
+# ufc_calibration_fit.py, isotonic on p_winner_a -- CANNOT work, and the
+# reason is worth keeping: re-fit on all 179 graded fights it collapses to
+# a constant 50.4% across every band, because actual A-win rate FALLS as
+# the model's p_winner_a rises (75-85% band -> 40.0% actual, n=10;
+# 45-55% -> 52.0%, n=50). Isotonic is monotone-increasing, so against
+# decreasing data it returns the mean. ufc_predict's degeneracy guard then
+# correctly refuses it -- which is why calibration has been OFF since
+# 09-25 and the v1 pkl (n=53) was never live.
+#
+# There is nothing to calibrate because there is almost nothing to
+# calibrate FROM. Measured on 174 deduplicated graded fights:
+#
+#   AUC(p_winner_a -> A won)      0.580   95% CI [0.492, 0.664]  <- spans 0.50
+#   AUC(market devigged -> A won) 0.698
+#   mean p_winner_a 0.447 vs actual A rate 0.454  <- aggregate cal is FINE
+#
+# So the model is not biased, it is barely informative, and the market
+# out-ranks it. The "-14.6pp overconfidence" visible on the PICKED side
+# (mean p 0.612, actual hit 0.466) is a selection effect of always taking
+# the side above 0.50 with weak discrimination -- not a calibration bug.
+#
+# What does help is shrinking toward the price. On the 138 fights with a
+# two-sided price, log loss by blend weight w in p = w*model + (1-w)*market:
+#
+#   w=1.0 (model alone)   0.6756
+#   w=0.2 (this setting)  0.6148   <- minimum, in-sample and by 5-fold CV
+#   w=0.0 (market alone)  0.6171
+#
+# Note honestly: the gain over using the price alone is 0.0023 nats. The
+# model adds almost nothing. w=0.2 is the measured optimum, NOT evidence
+# that the model is good -- and raising it is unsupported by this data.
+# n=138 is thin; re-fit via the block above as fights grade.
+#
+# p_winner_a is left RAW in the table -- it is the model's own output, and
+# overwriting it would destroy the series this fit depends on. Only the EV
+# columns see the shrunk value.
+MODEL_WEIGHT = 0.2
+
+
+def market_prob_a(odds_a: float | None, odds_b: float | None) -> float | None:
+    """Devigged market probability of side A from the two decimal prices."""
+    try:
+        ia, ib = 1.0 / float(odds_a), 1.0 / float(odds_b)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    tot = ia + ib
+    return (ia / tot) if tot > 0 else None
+
+
+def shrink_to_market(p_model: float | None, odds_a: float | None,
+                     odds_b: float | None, w: float = MODEL_WEIGHT):
+    """Blend the model's p(A) toward the devigged market p(A).
+
+    Falls through unchanged when either price is missing -- a one-sided
+    board is not evidence that the model is right, but there is nothing
+    to shrink toward, so the caller still gets the raw number rather than
+    a silent None.
+    """
+    m = market_prob_a(odds_a, odds_b)
+    if p_model is None or m is None:
+        return p_model
+    return w * float(p_model) + (1.0 - w) * m
+
+
 def compute_ev(p_win: float, decimal_odds: float) -> float:
     """EV per $100 bet on this side."""
     if p_win is None or decimal_odds is None:
@@ -168,11 +234,18 @@ def run(event_date: str | None = None, dry_run: bool = False):
     flipped = 0
     tier_counts = {'PRIME': 0, 'STRONG': 0, 'LEAN': 0, 'SKIP': 0}
     for pick in picks:
-        p_a = pick.get('p_winner_a')
-        p_b = 1.0 - p_a if p_a is not None else None
+        p_a_raw = pick.get('p_winner_a')
         odds_a = pick.get('odds_a_median')
         odds_b = pick.get('odds_b_median')
         conv = pick.get('conviction_winner')
+
+        # 2026-12-12: EV is computed from the SHRUNK probability. Feeding
+        # raw p_winner_a straight into compute_ev is what produced EVs like
+        # +125.9% on a +247 dog -- an 8-book market disagreed by 39 points
+        # and the model's own AUC (0.580, CI spanning 0.50) does not earn
+        # that confidence. See shrink_to_market above.
+        p_a = shrink_to_market(p_a_raw, odds_a, odds_b)
+        p_b = 1.0 - p_a if p_a is not None else None
 
         ev_a = compute_ev(p_a, odds_a) if p_a is not None else None
         ev_b = compute_ev(p_b, odds_b) if p_b is not None else None

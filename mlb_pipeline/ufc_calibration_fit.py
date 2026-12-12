@@ -1,5 +1,42 @@
 """UFC model calibration fitter (2026-08-17).
 
+══ 2026-12-12 · THIS APPROACH CANNOT WORK. READ BEFORE RE-RUNNING. ══
+Re-fit on all 179 graded fights (up from the 53 the shipped v1 pkl was
+trained on) and it collapses to a CONSTANT 50.4% across every band:
+
+    model band    n     actual   calibrated
+    75-85%       10     40.0%      50.4%
+    65-75%       12     41.7%      50.4%
+    55-65%       29     44.8%      50.4%
+    45-55%       50     52.0%      50.4%
+
+Actual A-win rate FALLS as p_winner_a rises. Isotonic regression is
+monotone-INCREASING, so against decreasing data it returns the mean --
+one plateau, no discrimination. ufc_predict's degeneracy guard then
+correctly refuses it (`_levels < 5 or _n < 100`), which is why
+calibration has been OFF since 2026-09-25 and the v1 pkl was never live.
+
+The deeper reason is not a bad fit, it is that there is almost nothing to
+calibrate FROM. On 174 deduplicated graded fights:
+
+    AUC(p_winner_a -> A won)       0.580   95% CI [0.492, 0.664]
+    AUC(market devigged -> A won)  0.698
+    mean p_winner_a 0.447  vs  actual A rate 0.454
+
+The CI spans 0.50, the market out-ranks the model, and the aggregate
+calibration is already fine -- so the model is not BIASED, it is barely
+INFORMATIVE. A probability map cannot add information that is not there.
+The "-14.6pp overconfidence" seen on the picked side (mean p 0.612 vs
+actual hit 0.466) is a selection effect of always taking the side above
+0.50 with weak discrimination, not a miscalibration isotonic can repair.
+
+What replaced it: `shrink_to_market()` in ufc_compute_ev.py, blending
+p = 0.2*model + 0.8*devigged-market. Log loss 0.6756 (model alone) ->
+0.6148 (w=0.2) vs 0.6171 (market alone); EV-selected ROI +2.73% -> +12.48%
+(n=82). Re-tune THAT weight as fights grade, not this file. Only revive
+isotonic here if the band table above ever becomes monotone increasing.
+
+
 Trains an isotonic regression calibrator on top of the XGBoost model's
 raw p_winner_a output. Maps model probability → historically-observed
 probability using graded fight results.
