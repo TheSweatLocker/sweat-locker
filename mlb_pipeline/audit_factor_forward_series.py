@@ -729,6 +729,20 @@ def build(date, sport, factors_json=None):
     proof = _assert_convention(settled, sport)
     fin = {(nz(r['away_team']), nz(r['home_team'])): r for r in settled}
 
+    # == 2026-12-12 - THIS NUMBER WAS READ AS A CLEANLINESS TEST ========
+    # It is a POST-GAME recount off a column the enricher rewrites nightly,
+    # and it was overwriting the count `snapshot()` stored at capture time.
+    # So 12-08 went 0 -> 43 and 12-11 0 -> 12 without any value changing,
+    # and build_game_snapshot_page classified a night clean on
+    # `late_stamped == 0`. That test is unrelated to what it claims:
+    # 12-09 had late_stamped 0 and contributed ZERO factor evidence (no
+    # snapshot), while 12-08 had 43 and contributed 13 factors on 43 games.
+    # The real guarantee is enforced per game below -- a LEAK_PRONE factor
+    # is only counted when its direction came from a pre-tip snapshot --
+    # so the honest cleanliness test is "is there a snapshot", not this.
+    # Kept as the diagnostic it is, and NAMED as post-game, so the next
+    # reader cannot mistake it again
+    # ([[feedback_a_late_stamp_is_not_always_a_leaked_value]]).
     late = sum(1 for c in ctx
                if c.get('game_time_et') and c.get('team_form_enriched_at')
                and str(c['team_form_enriched_at']) >= str(c['game_time_et']))
@@ -753,6 +767,7 @@ def build(date, sport, factors_json=None):
 
     counts = collections.defaultdict(lambda: [0, 0])
     skipped = set()
+    post_tip_capture = set()
     home = dog = over = sides = totals = joined = 0
 
     # ══ 2026-12-08 · NBA TOTAL FACTORS CARRIED A RAW VALUE, NOT A VOTE ══
@@ -794,6 +809,22 @@ def build(date, sport, factors_json=None):
         # computed with the result known -- see LEAK_PRONE.
         pkey = f'{key[0]}|{key[1]}'
         stored = pretip.get(pkey) if pretip else None
+        # == 2026-12-12 - A SNAPSHOT IS NOT PRE-TIP FOR EVERY GAME ON IT ==
+        # The capture is one stamp for the whole slate, but a slate spans
+        # twelve hours. `bool(stored)` treated every game on a snapshot
+        # night as pre-tip, so a game that had ALREADY TIPPED when the
+        # capture ran had its leak-prone directions counted as clean
+        # evidence. Measured today across all four snapshot nights: 1 of 86
+        # games (12-10, captured 22:04 UTC) tipped before its own capture.
+        # One game, but it is the exact contamination this file exists to
+        # keep out, and it would grow with every late capture.
+        # game_time_et STORES UTC, so this compares to snapshot_at RAW --
+        # converting either side first moves the cutoff five hours
+        # ([[feedback_game_time_et_stores_utc]]).
+        if (stored and snap_at and c.get('game_time_et')
+                and str(c['game_time_et']) <= str(snap_at)):
+            stored = None
+            post_tip_capture.add(pkey)
         pre = (key in snap) or bool(stored)
         sv = ((stored.get('side') if stored else None)
               or side_factors_for(sport, g))
@@ -852,6 +883,10 @@ def build(date, sport, factors_json=None):
                 counts[(k, 'total', TOTAL_WORD[vote])][0 if vote == tr
                                                        else 1] += 1
 
+    if post_tip_capture:
+        print(f'  {len(post_tip_capture)} game(s) had ALREADY TIPPED when '
+              f'the snapshot was taken ({str(snap_at)[:19]}); their '
+              f'leak-prone factors are NOT counted')
     slate = {'game_date': date, 'sport': sport,
              'games_settled': joined, 'games_on_slate': len(ctx),
              'home_covered': home, 'dog_covered': dog, 'went_over': over,

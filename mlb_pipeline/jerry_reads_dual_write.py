@@ -932,6 +932,27 @@ def upsert_jerry_read(*, sport: str, game_id: str, game_date: str,
     _llm_pick = {k: parsed.get(k) for k in
                  ('call_market', 'call_side', 'call_line', 'call_text')}
     _fresh = _fresh_primary_play(sport, game_id, game_date)
+    # == 2026-12-12 - AN OWNER OVERLAY IS NOT A STALE COPY ===============
+    # This race guard cannot tell "my copy is four minutes old" from "my
+    # copy is the play Andy declared". On 12-12 it flipped all nine of his
+    # overridden badges straight back to the engine's pick, so the prose
+    # argued Boston University -4.5 under a badge reading 'Maine +5.5' -
+    # the same contradiction, mirrored, which is worse than the one it
+    # replaced because the badge is what the eye lands on.
+    #
+    # His play CANNOT be written to the ctx column: those games have
+    # published receipts and the pick-lock trigger refuses to restate a
+    # stored pick underneath one (20261206b, measured: 9 of 12 PATCHes
+    # returned 200 and moved nothing). So the in-memory overlay IS the
+    # authority here, and re-reading the DB can only find the thing it was
+    # deliberately overriding. The race guard stays in force for every
+    # pick that is not owner-declared.
+    _ownr = (struct.get('primary_play') or {}) if isinstance(struct, dict) else {}
+    if _fresh is not None and isinstance(_ownr, dict) and _ownr.get('_owner'):
+        print(f'  = {sport} {game_id}: owner-declared '
+              f'{_ownr.get("label")!r} kept over stored '
+              f'{_fresh.get("label")!r} (pick-lock holds the column)')
+        _fresh = None
     if _fresh is not None:
         _old = (struct.get('primary_play') or {}) if isinstance(struct, dict) else {}
         if isinstance(_old, dict) and _old.get('label') != _fresh.get('label'):

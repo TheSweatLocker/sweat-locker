@@ -1,0 +1,715 @@
+[
+ {
+  "game_id": "1c1e59c34772786fa60707775e235b1a",
+  "matchup": "Boston University @ Maine",
+  "primary_play": {
+   "sub": "Model projects -1.0 vs market -5.5 (4.5 pts) \u2014 INFO ONLY: our NCAAB spread read runs 52.1% on n=691 backing dogs, against a 52.38% breakeven, and has no graded record yet",
+   "line": 5.5,
+   "side": "HOME",
+   "tier": "COVERAGE",
+   "type": "spread",
+   "label": "Maine +5.5",
+   "_spread_cap": {
+    "to": "COVERAGE",
+    "from": "STRONG",
+    "basis": "n=1113 all 49.3% / -5.84%; dog side 52.1% n=691; favourite side 44.8% n=422 and is refused outright; edge-size bands do not replicate out of sample"
+   },
+   "signal_floor": 70
+  }
+ },
+ {
+  "game_id": "b2ce605538a0bdeeb3fee5ca8640174a",
+  "matchup": "Minnesota @ SMU",
+  "primary_play": {
+   "sub": "4/4 lens agreement, 2.6pt edge (kenpom aligned)",
+   "line": null,
+   "side": "AWAY",
+   "tier": "COVERAGE",
+   "type": "ml",
+   "label": "Minnesota ML",
+   "score": 0.01,
+   "_engine": "ensemble_v2",
+   "_cal_model": "ncaab_conviction/2026-11-13",
+   "_cal_p_win": 0.5427,
+   "_lens_meta": {
+    "side_votes": {
+     "away": [
+      "kenpom",
+      "mc",
+      "panel",
+      "jerry"
+     ]
+    },
+    "total_votes": {
+     "under": [
+      "kenpom"
+     ],
+     "no_signal": [
+      "mc",
+      "panel"
+     ]
+    },
+    "majority_side": "away",
+    "lenses_present": {
+     "mc": true,
+     "jerry": true,
+     "panel": true,
+     "kenpom": true
+    },
+    "resolver_version": "4lens_v2_2026-11-30_no_agreement_promo",
+    "agreement_measured": {
+     "own_picks_ml_win": {
+      "n": {
+       "2of4": 122,
+       "3of4": 81,
+       "4of4": 53
+      },
+      "2of4": 75.4,
+      "3of4": 67.9,
+      "4of4": 62.3
+     },
+     "independent_lenses_ats": {
+      "n": {
+       "3of4": 249,
+       "4of4": 157
+      },
+      "3of4": 49.8,
+      "4of4": 45.9
+     }
+    },
+    "agreement_promotes": false,
+    "majority_count_side": 4,
+    "majority_count_total": 1
+   },
+   "conviction": 54,
+   "_cal_source": "blend",
+   "_cal_p_model": 0.5672,
+   "_cal_p_market": 0.5427,
+   "_pre_ensemble": {
+    "line": null,
+    "side": "AWAY",
+    "tier": "COVERAGE",
+    "type": "ml",
+    "label": "Minnesota ML"
+   },
+   "_cal_conviction": 54,
+   "_conviction_prev": 50,
+   "_cal_raw_delta_pp": 2.45,
+   "_conviction_basis": "calibrated_probability",
+   "_conviction_model": "ncaab_conviction/2026-11-13",
+   "_ensemble_sources": [
+    {
+     "n": 1249,
+     "side": "AWAY_ML",
+     "class": "model",
+     "weight": 0.021,
+     "signal_key": "ncaab_projected_spread",
+     "contribution": 0.007
+    },
+    {
+     "n": 274,
+     "side": "AWAY_ML",
+     "class": "cohort",
+     "weight": 0.006,
+     "signal_key": "ncaab_confluence_away",
+     "contribution": 0.005
+    }
+   ],
+   "_cal_credited_edge_pp": 0.0
+  }
+ },
+ {
+  "game_id": "f3660df99c374b615b966b0cbb9672b3",
+  "matchup": "North Florida @ South Dakota",
+  "primary_play": {
+   "sub": null,
+   "line": null,
+   "side": "HOME",
+   "tier": "COVERAGE",
+   "type": "ml",
+   "label": "South Dakota ML",
+   "score": 0.03,
+   "_engine": "ensemble_v2",
+   "_cal_model": "ncaab_conviction/2026-11-13",
+   "_cal_p_win": null,
+   "_lens_meta": {
+    "side_votes": {
+     "home": [
+      "kenpom"
+     ],
+     "no_signal": [
+      "mc",
+      "panel",
+      "jerry"
+     ]
+    },
+    "total_votes": {
+     "no_signal": [
+      "kenpom",
+      "mc",
+      "panel"
+     ]
+    },
+    "majority_side": "home",
+    "lenses_present": {
+     "mc": false,
+     "jerry": false,
+     "panel": false,
+     "kenpom": true
+    },
+    "resolver_version": "4lens_v2_2026-11-30_no_agreement_promo",
+    "agreement_measured": {
+     "own_picks_ml_win": {
+      "n": {
+       "2of4": 122,
+       "3of4": 81,
+       "4of4": 53
+      },
+      "2of4": 75.4,
+      "3of4": 67.9,
+      "4of4": 62.3
+     },
+     "independent_lenses_ats": {
+      "n": {
+       "3of4": 249,
+       "4of4": 157
+      },
+      "3of4": 49.8,
+      "4of4": 45.9
+     }
+    },
+    "agreement_promotes": false,
+    "majority_count_side": 1,
+    "majority_count_total": 0
+   },
+   "_cal_source": "unpriced",
+   "_cal_p_model": 0.7271,
+   "_cal_p_market": null,
+   "_pre_ensemble": {
+    "line": null,
+    "side": null,
+    "tier": null,
+    "type": null,
+    "label": null
+   },
+   "_unactionable": "UNQUOTED: no posted ml on this game (close_home_ml/close_away_ml/home_ml_close/away_ml_close/home_ml_odds/away_ml_odds present and all null) \u2014 the books do not carry it",
+   "_cal_conviction": null,
+   "_conviction_prev": 51,
+   "_unactionable_at": "2026-12-11",
+   "_cal_raw_delta_pp": null,
+   "_conviction_basis": "calibrated_probability",
+   "_conviction_model": "ncaab_conviction/2026-11-13",
+   "_ensemble_sources": [
+    {
+     "n": 363,
+     "side": "HOME_ML",
+     "class": "model",
+     "weight": 0.041,
+     "signal_key": "ncaab_projected_spread",
+     "contribution": 0.021
+    },
+    {
+     "n": 300,
+     "side": "HOME_ML",
+     "class": "cohort",
+     "weight": 0.034,
+     "signal_key": "ncaab_confluence_home",
+     "contribution": 0.014
+    }
+   ],
+   "_cal_credited_edge_pp": null
+  }
+ },
+ {
+  "game_id": "886882c65e4c3ecf9202d42b90e11095",
+  "matchup": "Florida St. @ Texas A&M",
+  "primary_play": null
+ },
+ {
+  "game_id": "1f48755aa5254aec6e178bde21d774ba",
+  "matchup": "Illinois Chicago @ Milwaukee",
+  "primary_play": {
+   "sub": "Model projects -2.8 vs market -5.5 (2.7 pts) \u2014 INFO ONLY: our NCAAB spread read runs 52.1% on n=691 backing dogs, against a 52.38% breakeven, and has no graded record yet",
+   "line": 5.5,
+   "side": "HOME",
+   "tier": "COVERAGE",
+   "type": "spread",
+   "label": "Milwaukee +5.5",
+   "_spread_cap": {
+    "to": "COVERAGE",
+    "from": "STRONG",
+    "basis": "n=1113 all 49.3% / -5.84%; dog side 52.1% n=691; favourite side 44.8% n=422 and is refused outright; edge-size bands do not replicate out of sample"
+   },
+   "signal_floor": 70
+  }
+ },
+ {
+  "game_id": "fa48694bf980f1088573a4cd5120d8f9",
+  "matchup": "Clemson @ TCU",
+  "primary_play": {
+   "sub": "2/3 total lens lean, 4.1pt edge",
+   "line": 144.5,
+   "tier": "COVERAGE",
+   "type": "total",
+   "label": "Under 144.5",
+   "_cal_model": "ncaab_conviction/2026-11-13",
+   "_cal_p_win": 0.5,
+   "_total_cap": {
+    "to": "COVERAGE",
+    "why": "NCAAB totals do not clear the vig: stored total picks graded at their PUBLISHED line are 123-121, 50.4% (+-3.2) on n=244 against a 52.38% breakeven, and the only prices stored cover 71 of 244 so the ROI on them is not a record. Measured 2026-12-06.",
+    "from": "STRONG"
+   },
+   "conviction": 50,
+   "_cal_source": "market_only",
+   "_cal_p_model": null,
+   "signal_floor": 55,
+   "_cal_p_market": 0.5,
+   "_cal_conviction": 50,
+   "_conviction_prev": null,
+   "_cal_raw_delta_pp": null,
+   "_conviction_basis": "calibrated_probability",
+   "_conviction_model": "ncaab_conviction/2026-11-13",
+   "_cal_credited_edge_pp": null,
+   "_ensemble_all_markets": {
+    "ml": {
+     "refused": "blocked by the juice/dog gate"
+    },
+    "total": {
+     "edge": -4.1,
+     "line": 144.5,
+     "side": "UNDER",
+     "tier": "COVERAGE",
+     "type": "total",
+     "label": "Under 144.5",
+     "lens_agreement": 2
+    },
+    "spread": {
+     "refused": "spread on the FAVOURITE (TCU -9.5) \u2014 measured 44.8% on n=422, ~3 SE below the 52.38% breakeven"
+    }
+   }
+  }
+ },
+ {
+  "game_id": "037eb28ee4ae08909fe3661ad671708e",
+  "matchup": "Kansas City @ Southeast Missouri",
+  "primary_play": {
+   "sub": null,
+   "line": null,
+   "side": "HOME",
+   "tier": "COVERAGE",
+   "type": "ml",
+   "label": "Southeast Missouri ML",
+   "score": 0,
+   "_engine": "ensemble_v2",
+   "_cal_model": "ncaab_conviction/2026-11-13",
+   "_cal_p_win": 0.5342,
+   "_lens_meta": {
+    "side_votes": {
+     "away": [
+      "kenpom",
+      "mc",
+      "panel"
+     ],
+     "home": [
+      "jerry"
+     ]
+    },
+    "total_votes": {
+     "over": [
+      "mc",
+      "panel"
+     ],
+     "under": [
+      "kenpom"
+     ]
+    },
+    "majority_side": "away",
+    "lenses_present": {
+     "mc": true,
+     "jerry": true,
+     "panel": true,
+     "kenpom": true
+    },
+    "resolver_version": "4lens_v2_2026-11-30_no_agreement_promo",
+    "agreement_measured": {
+     "own_picks_ml_win": {
+      "n": {
+       "2of4": 122,
+       "3of4": 81,
+       "4of4": 53
+      },
+      "2of4": 75.4,
+      "3of4": 67.9,
+      "4of4": 62.3
+     },
+     "independent_lenses_ats": {
+      "n": {
+       "3of4": 249,
+       "4of4": 157
+      },
+      "3of4": 49.8,
+      "4of4": 45.9
+     }
+    },
+    "agreement_promotes": false,
+    "majority_count_side": 3,
+    "majority_count_total": 2
+   },
+   "conviction": 53,
+   "_cal_source": "blend",
+   "_cal_p_model": 0.4863,
+   "_cal_p_market": 0.5342,
+   "_pre_ensemble": {
+    "line": 149.5,
+    "side": null,
+    "tier": "COVERAGE",
+    "type": "total",
+    "label": "Under 149.5"
+   },
+   "_cal_conviction": 53,
+   "_conviction_prev": 50,
+   "_cal_raw_delta_pp": -4.79,
+   "_conviction_basis": "calibrated_probability",
+   "_conviction_model": "ncaab_conviction/2026-11-13",
+   "_ensemble_sources": [],
+   "_cal_credited_edge_pp": 0.0
+  }
+ },
+ {
+  "game_id": "5003dfaaa4dec05db323d71ce53f2e69",
+  "matchup": "Miami FL @ Texas",
+  "primary_play": null
+ },
+ {
+  "game_id": "597ccce0a1548c354f9e2dce496f3b13",
+  "matchup": "Samford @ Presbyterian",
+  "primary_play": {
+   "sub": "2/3 total lens lean, 7.3pt edge",
+   "line": 151.5,
+   "tier": "COVERAGE",
+   "type": "total",
+   "label": "Under 151.5",
+   "_cal_model": "ncaab_conviction/2026-11-13",
+   "_cal_p_win": 0.5,
+   "_total_cap": {
+    "to": "COVERAGE",
+    "why": "NCAAB totals do not clear the vig: stored total picks graded at their PUBLISHED line are 123-121, 50.4% (+-3.2) on n=244 against a 52.38% breakeven, and the only prices stored cover 71 of 244 so the ROI on them is not a record. Measured 2026-12-06.",
+    "from": "STRONG"
+   },
+   "conviction": 50,
+   "_cal_source": "market_only",
+   "_cal_p_model": null,
+   "signal_floor": 55,
+   "_cal_p_market": 0.5,
+   "_cal_conviction": 50,
+   "_conviction_prev": null,
+   "_cal_raw_delta_pp": null,
+   "_conviction_basis": "calibrated_probability",
+   "_conviction_model": "ncaab_conviction/2026-11-13",
+   "_cal_credited_edge_pp": null,
+   "_ensemble_all_markets": {
+    "total": {
+     "edge": -7.3,
+     "line": 151.5,
+     "side": "UNDER",
+     "tier": "COVERAGE",
+     "type": "total",
+     "label": "Under 151.5",
+     "lens_agreement": 2
+    },
+    "spread": {
+     "line": 1.5,
+     "side": "HOME",
+     "tier": "COVERAGE",
+     "type": "spread",
+     "label": "Presbyterian +1.5"
+    }
+   }
+  }
+ },
+ {
+  "game_id": "62fc18cd51653d74508e2ad439417c70",
+  "matchup": "Colgate @ Iona",
+  "primary_play": {
+   "sub": null,
+   "line": null,
+   "side": "HOME",
+   "tier": "COVERAGE",
+   "type": "ml",
+   "label": "Iona ML",
+   "score": 0,
+   "_engine": "ensemble_v2",
+   "_cal_model": "ncaab_conviction/2026-11-13",
+   "_cal_p_win": null,
+   "_lens_meta": {
+    "side_votes": {
+     "away": [
+      "kenpom"
+     ],
+     "no_signal": [
+      "mc",
+      "panel",
+      "jerry"
+     ]
+    },
+    "total_votes": {
+     "under": [
+      "kenpom"
+     ],
+     "no_signal": [
+      "mc",
+      "panel"
+     ]
+    },
+    "majority_side": "away",
+    "lenses_present": {
+     "mc": false,
+     "jerry": true,
+     "panel": false,
+     "kenpom": true
+    },
+    "resolver_version": "4lens_v2_2026-11-30_no_agreement_promo",
+    "agreement_measured": {
+     "own_picks_ml_win": {
+      "n": {
+       "2of4": 122,
+       "3of4": 81,
+       "4of4": 53
+      },
+      "2of4": 75.4,
+      "3of4": 67.9,
+      "4of4": 62.3
+     },
+     "independent_lenses_ats": {
+      "n": {
+       "3of4": 249,
+       "4of4": 157
+      },
+      "3of4": 49.8,
+      "4of4": 45.9
+     }
+    },
+    "agreement_promotes": false,
+    "majority_count_side": 1,
+    "majority_count_total": 1
+   },
+   "_cal_source": "unpriced",
+   "_cal_p_model": 0.4139,
+   "_cal_p_market": null,
+   "_pre_ensemble": {
+    "line": null,
+    "side": null,
+    "tier": null,
+    "type": null,
+    "label": null
+   },
+   "_unactionable": "UNQUOTED: no posted ml on this game (close_home_ml/close_away_ml/home_ml_close/away_ml_close/home_ml_odds/away_ml_odds present and all null) \u2014 the books do not carry it",
+   "_cal_conviction": null,
+   "_conviction_prev": 50,
+   "_unactionable_at": "2026-12-11",
+   "_cal_raw_delta_pp": null,
+   "_conviction_basis": "calibrated_probability",
+   "_conviction_model": "ncaab_conviction/2026-11-13",
+   "_ensemble_sources": [],
+   "_cal_credited_edge_pp": null
+  }
+ },
+ {
+  "game_id": "6de0b8ffe26b8cc4f2001beb95cdd87b",
+  "matchup": "Nebraska @ Missouri",
+  "primary_play": {
+   "sub": null,
+   "line": null,
+   "side": "AWAY",
+   "tier": "COVERAGE",
+   "type": "ml",
+   "label": "Nebraska ML",
+   "score": 0.03,
+   "_engine": "ensemble_v2",
+   "_cal_model": "ncaab_conviction/2026-11-13",
+   "_cal_p_win": 0.6506,
+   "_lens_meta": {
+    "side_votes": {
+     "away": [
+      "kenpom",
+      "mc",
+      "panel",
+      "jerry"
+     ]
+    },
+    "total_votes": {
+     "over": [
+      "mc"
+     ],
+     "under": [
+      "kenpom"
+     ],
+     "no_signal": [
+      "panel"
+     ]
+    },
+    "majority_side": "away",
+    "lenses_present": {
+     "mc": true,
+     "jerry": true,
+     "panel": true,
+     "kenpom": true
+    },
+    "resolver_version": "4lens_v2_2026-11-30_no_agreement_promo",
+    "agreement_measured": {
+     "own_picks_ml_win": {
+      "n": {
+       "2of4": 122,
+       "3of4": 81,
+       "4of4": 53
+      },
+      "2of4": 75.4,
+      "3of4": 67.9,
+      "4of4": 62.3
+     },
+     "independent_lenses_ats": {
+      "n": {
+       "3of4": 249,
+       "4of4": 157
+      },
+      "3of4": 49.8,
+      "4of4": 45.9
+     }
+    },
+    "agreement_promotes": false,
+    "majority_count_side": 4,
+    "majority_count_total": 1
+   },
+   "conviction": 65,
+   "_cal_source": "blend",
+   "_cal_p_model": 0.6495,
+   "_cal_p_market": 0.6506,
+   "_pre_ensemble": {
+    "line": null,
+    "side": null,
+    "tier": null,
+    "type": null,
+    "label": null
+   },
+   "_cal_conviction": 65,
+   "_conviction_prev": 51,
+   "_cal_raw_delta_pp": -0.1,
+   "_conviction_basis": "calibrated_probability",
+   "_conviction_model": "ncaab_conviction/2026-11-13",
+   "_ensemble_sources": [
+    {
+     "n": 1249,
+     "side": "AWAY_ML",
+     "class": "model",
+     "weight": 0.026,
+     "signal_key": "ncaab_projected_spread",
+     "contribution": 0.013
+    },
+    {
+     "n": 161,
+     "side": "AWAY_ML",
+     "class": "efficiency",
+     "weight": 0.025,
+     "signal_key": "ncaab_away_efficiency_edge",
+     "contribution": 0.011
+    },
+    {
+     "n": 274,
+     "side": "AWAY_ML",
+     "class": "cohort",
+     "weight": 0.013,
+     "signal_key": "ncaab_confluence_away",
+     "contribution": 0.008
+    }
+   ],
+   "_cal_credited_edge_pp": 0.0
+  }
+ },
+ {
+  "game_id": "b9dc1a4d097a0e51ff5b4b1172cf7be1",
+  "matchup": "Murray St. @ Santa Clara",
+  "primary_play": {
+   "sub": null,
+   "line": null,
+   "side": "HOME",
+   "tier": "COVERAGE",
+   "type": "ml",
+   "label": "Santa Clara ML",
+   "score": 0,
+   "_engine": "ensemble_v2",
+   "_cal_model": "ncaab_conviction/2026-11-13",
+   "_cal_p_win": null,
+   "_lens_meta": {
+    "side_votes": {
+     "away": [
+      "kenpom"
+     ],
+     "home": [
+      "jerry"
+     ],
+     "no_signal": [
+      "mc",
+      "panel"
+     ]
+    },
+    "total_votes": {
+     "no_signal": [
+      "kenpom",
+      "mc",
+      "panel"
+     ]
+    },
+    "majority_side": "split",
+    "lenses_present": {
+     "mc": false,
+     "jerry": true,
+     "panel": false,
+     "kenpom": true
+    },
+    "resolver_version": "4lens_v2_2026-11-30_no_agreement_promo",
+    "agreement_measured": {
+     "own_picks_ml_win": {
+      "n": {
+       "2of4": 122,
+       "3of4": 81,
+       "4of4": 53
+      },
+      "2of4": 75.4,
+      "3of4": 67.9,
+      "4of4": 62.3
+     },
+     "independent_lenses_ats": {
+      "n": {
+       "3of4": 249,
+       "4of4": 157
+      },
+      "3of4": 49.8,
+      "4of4": 45.9
+     }
+    },
+    "agreement_promotes": false,
+    "majority_count_side": 1,
+    "majority_count_total": 0
+   },
+   "_cal_source": "unpriced",
+   "_cal_p_model": 0.4872,
+   "_cal_p_market": null,
+   "_pre_ensemble": {
+    "line": null,
+    "side": null,
+    "tier": null,
+    "type": null,
+    "label": null
+   },
+   "_unactionable": "UNQUOTED: no posted ml on this game (close_home_ml/close_away_ml/home_ml_close/away_ml_close/home_ml_odds/away_ml_odds present and all null) \u2014 the books do not carry it",
+   "_cal_conviction": null,
+   "_conviction_prev": 50,
+   "_unactionable_at": "2026-12-11",
+   "_cal_raw_delta_pp": null,
+   "_conviction_basis": "calibrated_probability",
+   "_conviction_model": "ncaab_conviction/2026-11-13",
+   "_ensemble_sources": [],
+   "_cal_credited_edge_pp": null
+  }
+ }
+]

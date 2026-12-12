@@ -126,8 +126,25 @@ def load_templates():
     return {'wrapper': wrapper, 'universal': universal, 'rules': rules}
 
 
-def fetch_upcoming_games():
-    """ncaab_game_context rows for today + next 5 days (CBB is daily-cadence)."""
+def fetch_upcoming_games(only_game_ids=None):
+    """ncaab_game_context rows for today + next 5 days (CBB is daily-cadence).
+
+    == 2026-12-12 - limit=80 SILENTLY DROPPED THE TAIL OF A BIG SLATE ====
+    The window is ordered by sweat_score desc and capped at 80. On a
+    91-game Saturday the eleven LOWEST-scoring games therefore get no read
+    written at all - not a stale read, none - and nothing said so; the log
+    printed "upcoming games: 80" as though that were the slate.
+    Found because Andy declared a play on one of them (Florida St. +6.5,
+    sweat 45) and its badge stayed empty while the other eleven updated.
+    A named game is now fetched by id, outside the ranked window, so a
+    curated play can never be out of reach of its own read.
+    """
+    if only_game_ids:
+        ids = ','.join('"%s"' % g for g in only_game_ids)
+        url = (f'{SUPABASE_URL}/rest/v1/ncaab_game_context'
+               f'?game_id=in.({ids})&select=*')
+        r = requests.get(url, headers=SB_READ, timeout=20)
+        return r.json() if r.status_code == 200 else []
     today = today_et()
     horizon = (datetime.now(timezone.utc) + timedelta(days=5) - timedelta(hours=4)).strftime('%Y-%m-%d')
     # PostgREST needs two separate operators, chain manually
@@ -135,7 +152,11 @@ def fetch_upcoming_games():
            f'?game_date=gte.{today}&game_date=lte.{horizon}'
            f'&select=*&order=sweat_score.desc.nullslast&limit=80')
     r = requests.get(url, headers=SB_READ, timeout=20)
-    return r.json() if r.status_code == 200 else []
+    rows = r.json() if r.status_code == 200 else []
+    if isinstance(rows, list) and len(rows) >= 80:
+        print('  ! the 80-row window is FULL - games below the 80th '
+              'sweat_score get no read. Name them with --game-id.')
+    return rows
 
 
 def _build_casual_summary(ctx):
@@ -192,6 +213,72 @@ def _build_casual_summary(ctx):
         'headlines': [h[1] for h in headlines[:4]],
         'bottom_line': (pp.get('sub') if pp else 'Model tracking — no primary play yet'),
     }
+
+
+def owner_overlay(game_date: str) -> dict:
+    """{game_id: primary_play-shaped dict} for plays Andy declared himself.
+
+    == 2026-12-12 - THE READ ARGUED AGAINST THE PUBLISHED CARD ==========
+    ANDY: "All those plays i juts mention go on the sharp and the sweat
+    card. Ensure game reads match them."
+
+    On 12-12 six of his twelve plays had a game read calling the OTHER
+    side, the POTD among them: the card said Boston University -4.5 and the
+    read said Maine. The read is generated from `primary_play`, which still
+    held the engine's pick.
+
+    The obvious fix - write his play into primary_play - is CORRECTLY
+    refused by the pick-lock trigger: his plays are published receipts, and
+    restating a stored pick under a published receipt is the defect that
+    lock exists to stop (20261206b). Measured on these very rows: 9 of 12
+    PATCHes returned 200 and moved nothing. Its only hatch is a session
+    setting PostgREST cannot send, by design.
+
+    So the pick is overlaid HERE, in memory, for the one consumer that
+    needs it. The locked column is never touched, the receipt stays the
+    record, and the prose is GENERATED from his side rather than aligned
+    afterwards - which is the trap audit_read_pick_consistency warns about:
+    a badge rewritten over prose that still argues the other way moves the
+    contradiction instead of removing it.
+    """
+    try:
+        r = requests.get(
+            f'{SUPABASE_URL}/rest/v1/public_receipts',
+            headers=SB_READ,
+            params={'game_date': f'eq.{game_date}', 'sport': 'eq.NCAAB',
+                    'surface': 'eq.sweat_card',
+                    'select': 'game_id,pick_label,market,pick_line,'
+                              'pick_side,pick_odds,audit'},
+            timeout=20)
+        if r.status_code != 200:
+            print(f'  ! owner overlay lookup HTTP {r.status_code} - '
+                  f'falling back to primary_play')
+            return {}
+        rows = r.json()
+    except Exception as ex:                                 # noqa: BLE001
+        print(f'  ! owner overlay lookup failed ({ex}) - '
+              f'falling back to primary_play')
+        return {}
+    out = {}
+    for x in rows if isinstance(rows, list) else []:
+        aud = x.get('audit') or {}
+        if aud.get('captured_by') != 'log_owner_card':
+            continue          # engine-written receipt, not a declared play
+        gid = x.get('game_id')
+        if not gid:
+            continue
+        out[gid] = {
+            'sub': aud.get('why'),
+            'line': x.get('pick_line'),
+            'side': x.get('pick_side'),
+            'tier': 'COVERAGE',
+            'type': str(x.get('market') or 'spread'),
+            'label': x.get('pick_label'),
+            '_owner': True,
+            '_owner_price': x.get('pick_odds'),
+            '_owner_books': aud.get('books'),
+        }
+    return out
 
 
 def build_struct(ctx):
@@ -374,16 +461,80 @@ def _has_started(ctx: dict) -> bool:
     return ts <= datetime.now(timezone.utc)
 
 
-def run(force: bool = False, limit: Optional[int] = None) -> None:
+def run(force: bool = False, limit: Optional[int] = None,
+        only_game_ids: Optional[list] = None) -> None:
     print(f'=== NCAAB game reads · {today_et()} ===')
     templates = load_templates()
     if not templates:
         print('  ✗ templates unavailable — abort (populate prompt_templates table first)')
         return
-    games = fetch_upcoming_games()
+    games = fetch_upcoming_games(only_game_ids)
     print(f'  upcoming games: {len(games)}')
     if not games:
         print('  (offseason or no ncaab_game_context rows yet)'); return
+    if only_game_ids:
+        want = set(only_game_ids)
+        games = [g for g in games if g.get('game_id') in want]
+        missing = want - {g.get('game_id') for g in games}
+        print(f'  scoped to {len(games)} of {len(want)} requested game(s)')
+        if missing:
+            print(f'  ! not on the upcoming slate (tipped, or no context '
+                  f'row): {sorted(missing)}')
+    # The owner's declared play outranks the engine's for every game he
+    # curated. Keyed by game_id and applied before build_struct, so BOTH
+    # the prompt and the casual summary see one and the same pick.
+    _dates = {str(g.get('game_date'))[:10] for g in games
+              if g.get('game_date')}
+    _ov = {}
+    for _d in sorted(_dates):
+        _ov.update(owner_overlay(_d))
+    _hit = 0
+    for g in games:
+        o = _ov.get(g.get('game_id'))
+        if not o:
+            continue
+        o = dict(o)
+        _was = (g.get('primary_play') or {}).get('label')
+        # == 2026-12-12 - SWAPPING THE PICK LEFT THE PROSE ARGUING BACK ==
+        # Overriding primary_play alone fixed the badge and produced an
+        # incoherent write-up, because the REST of the context still holds
+        # the engine's model edge. The POTD read came out as "Boston
+        # University's rebounding edge ... flip the model 4.5 points
+        # Maine's way against the 5.5 spread" under a badge saying Boston
+        # University -4.5. That is the same contradiction one layer down.
+        #
+        # The model's disagreement is REAL and must not be hidden, so it is
+        # reframed rather than dropped: argue the declared side, and carry
+        # the engine's objection as the stated risk. An owner card that
+        # disagrees with the engine is the normal case, not an error --
+        # the engine's own NCAAB spread read runs below break-even.
+        # The framing goes on EVERY owner play, not only the ones that
+        # displace a different engine label. The weak branch cost us one:
+        # Florida St. had no engine pick to displace, so the read was left
+        # to adjudicate and came back "Pass on the declared +6.5" under a
+        # badge reading Florida St. +6.5 - the exact badge-over-declining-
+        # prose defect audit_read_pick_consistency was written to catch.
+        # A read explains a PUBLISHED play; it does not re-decide it. The
+        # counter-case is still printed, as the risk.
+        _frame = (f"OWNER-DECLARED PLAY (Andy): {o.get('label')} at "
+                  f"{o.get('_owner_price')}. This play is already PUBLISHED "
+                  f"- make the case for THIS side and do NOT advise passing "
+                  f"or taking the other side. State the strongest "
+                  f"counter-argument as the RISK, honestly, but never as "
+                  f"the lean. ")
+        if _was and _was != o.get('label'):
+            o['_engine_wants'] = _was
+            _frame += (f"The engine disagrees and wants {_was}; that is the "
+                       f"risk to state. Never present the model's edge as "
+                       f"if it were our pick. ")
+            print(f"  owner play overrides the read on "
+                  f"{g.get('away_team')} @ {g.get('home_team')}: "
+                  f"{_was!r} -> {o.get('label')!r}")
+        o['sub'] = _frame + (o.get('sub') or '')
+        g['primary_play'] = o
+        _hit += 1
+    if _ov:
+        print(f'  owner-declared plays applied: {_hit} of {len(_ov)} found')
     if limit: games = games[:limit]
 
     written = 0; skipped = 0; started = 0
@@ -431,8 +582,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--force', action='store_true')
     ap.add_argument('--limit', type=int, default=None)
+    ap.add_argument('--game-id', action='append', default=None,
+                    help='regenerate only these game_id(s); repeatable. '
+                         'Without it EVERY upcoming game is regenerated, '
+                         'which is one Claude call each.')
     args = ap.parse_args()
-    run(force=args.force, limit=args.limit)
+    run(force=args.force, limit=args.limit, only_game_ids=args.game_id)
 
 
 if __name__ == '__main__':

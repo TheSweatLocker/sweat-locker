@@ -244,11 +244,30 @@ def live_factor_evidence():
                           'went_over'), ('sport', 'eq.NCAAB')])
     clean_dates, dirty_dates = set(), set()
     clean_games = dirty_games = 0
+    # == 2026-12-12 - THE CLEAN TEST WAS MEASURING THE WRONG COLUMN =====
+    # This read `snapshot_at AND late_stamped == 0`, and late_stamped is a
+    # POST-GAME recount off a column the team-form enricher rewrites every
+    # night. It has nothing to do with whether a recorded vote is clean:
+    #
+    #   12-09   late 0    NO snapshot   contributed 0 leak-prone factors
+    #   12-08   late 43   snapshot      contributed 13, on 43 games
+    #
+    # So the page threw away 12-07, 12-08 and 12-11 -- 71 of 86 genuinely
+    # pre-tip games -- kept only 12-10 by luck of when the enricher last
+    # ran, and told Andy "clean graded games so far: 15, nothing below is
+    # usable yet" while the n column beside it already read 86.
+    #
+    # The guarantee the grader actually enforces is per game, in
+    # audit_factor_forward_series.build: a LEAK_PRONE factor is counted
+    # ONLY when its direction came from the pre-tip snapshot. So the honest
+    # test is whether that snapshot exists, and snapshot_at is written in
+    # the same row write as pretip_snapshot, which makes it an exact proxy.
+    # ([[feedback_a_late_stamp_is_not_always_a_leaked_value]])
     for x in sl:
         d = str(x.get('game_date'))
         late = int(x.get('late_stamped') or 0)
         tot = int(x.get('games_on_slate') or 0)
-        if x.get('snapshot_at') and late == 0:
+        if x.get('snapshot_at'):
             clean_dates.add(d)
             clean_games += tot
         else:
@@ -782,20 +801,29 @@ def render(date, ctx, forms, board, others, now, rec, full_pt,
       f'sample.</b> All {len(_ng)} graded night'
       + ('' if len(_ng) == 1 else 's') + ' sit in the table, but only '
       + f'{len(_cl)} carr' + ('ies' if len(_cl) == 1 else 'y')
-      + ' a pre-tip snapshot with no feature column stamped after tip, so '
-      f'the clean column holds {sum(n["settled"] for n in _cl)} of the '
+      + ' a pre-tip snapshot, so the clean column holds '
+      f'{sum(n["settled"] for n in _cl)} of the '
       f'{_prov["graded_games"]} graded games. The other '
-      f'{sum(n["settled"] for n in _dy)} sit behind nights whose context '
-      'rows were rewritten after the games they predicted ('
-      + esc(', '.join(n['date'] for n in _dy) or 'none') + '). '
+      f'{sum(n["settled"] for n in _dy)} sit behind nights with no capture '
+      'at all ('
+      + esc(', '.join(n['date'] for n in _dy) or 'none')
+      + '), and on those nights a leak-prone factor is not recorded '
+      'wrongly &mdash; it is not recorded at all. '
       f'<b>Tonight&rsquo;s {len(ctx)} games were snapshotted pre-tip at '
       + esc(_prov['snaps'].get(date, '')[:16].replace('T', ' ') or 'NO '
             'SNAPSHOT YET -- tonight cannot grade clean')
-      + '</b>, so they can grade clean tomorrow '
-      '&mdash; but a stamp is not a promise: 12-08 was recorded with 0 '
-      'late-stamped rows and now reads 43, because re-running the '
-      'team-form enricher re-stamps a row without changing the value, '
-      'which it computes from prior games only.</p>\n')
+      + '</b>, so they grade clean tomorrow.</p>\n'
+      '<p class="note"><b>What &ldquo;clean&rdquo; means here, because it '
+      'is not the obvious thing.</b> Grading is never the problem: every '
+      'settled game is graded off its final score. The question is whether '
+      'the FACTOR DIRECTION was read before tip, because the team-form '
+      'columns are rewritten nightly. A leak-prone factor is counted only '
+      'from the pre-tip capture, so its whole n is clean evidence by '
+      'construction. The <code>late_stamped</code> figure on '
+      '<code>factor_forward_slates</code> is a post-game recount of that '
+      'rewrite and is NOT a cleanliness test &mdash; it read 0 on 12-09, a '
+      'night that contributed nothing, and 43 on 12-08, which contributed '
+      '13 factors on 43 games.</p>\n')
     # 2026-12-08: the multiple-testing point is the honest part of this
     # paragraph and it stays. The "45-24 (65.2%, z=+2.13, n=69)" cell it
     # ended on did not exist in the database and is removed.
