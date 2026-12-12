@@ -475,6 +475,27 @@ def scrape_sport(sport: str, dry_run: bool = False) -> int:
 
 
 def run(sports: list, dry_run: bool = False):
+    # == 2026-12-11 . RETIRED, and for VALUE rather than access ===========
+    # cleatz.com still answers HTTP 200 with no challenge. It rewrote its
+    # public-betting widget into board3 (NFL/NCAAF/NBA/NCAAB) and nhlv2
+    # (NHL), and the ccsp-game-head / cnhl-head markers this file splits on
+    # survive only inside leftover CSS -- 0 occurrences in the markup of
+    # all six sports. The parser below CANNOT work on the new templates.
+    #
+    # It is not being rebuilt because the source measures as noise: 49.86%
+    # on 3,945 graded sharp-side calls, negative in 4 of 4 sports. The
+    # single declaration and the full numbers are in
+    # pull_status.RETIRED_SOURCES -- remove the name there to revive, and
+    # expect to write two parsers when you do.
+    try:
+        from pull_status import RETIRED_SOURCES as _retired
+    except Exception:
+        _retired = ()
+    if 'cleatz' in _retired:
+        print('  cleatz: RETIRED 2026-12-11 (template rewritten; source '
+              'measures 49.86% on n=3945) - no request made')
+        return []
+
     # 2026-09-11 LOUD CANARY. Six stacked bugs (cleatz page reformat +
     # fadereport ctx-query narrow + team-name resolvers) silently
     # shipped 0 NFL signals for ~48h post-launch before anyone noticed.
@@ -504,10 +525,24 @@ def run(sports: list, dry_run: bool = False):
         except Exception as e:
             print(f'  ✗ {sport} failed: {e}')
             per_sport[sport] = 0
-    for sport, n in per_sport.items():
-        if n == 0 and IN_SEASON.get(sport, False):
-            print(f'🚨 SCRAPER_ZERO · cleatz · {sport} · in-season sport wrote 0 signals')
+    # == 2026-12-11 . A CANARY THAT ONLY PRINTS IS NOT A DETECTOR =========
+    # The comment above says this canary exists because a "cleatz page
+    # reformat" silently shipped 0 signals for ~48h in September. The page
+    # reformatted AGAIN on/around 2026-11-03, this canary printed on every
+    # run for 38 days, and nobody saw it -- because run() returned, main()
+    # returned, and the process exited 0, so all five scheduled workflow
+    # steps stayed GREEN while cleatz_signals took no new row in any sport.
+    #
+    # "Gives cron logs one grep target" is only a detector if something
+    # greps. Nothing did. An exit code is the signal CI already reads
+    # ([[feedback_green_step_that_writes_nothing]],
+    # [[feedback_an_always_end_heartbeat_hides_a_cancelled_run]]).
+    zero_sports = [sp for sp, n in per_sport.items()
+                   if n == 0 and IN_SEASON.get(sp, False)]
+    for sport in zero_sports:
+        print(f'🚨 SCRAPER_ZERO · cleatz · {sport} · in-season sport wrote 0 signals')
     print(f'\n✓ done · {total} signals total')
+    return zero_sports
 
 
 def main():
@@ -516,8 +551,16 @@ def main():
     p.add_argument('--dry-run', action='store_true')
     args = p.parse_args()
     sports = [args.sport] if args.sport else list(SPORT_URL.keys())
+    # 2026-12-11: this used to `return 1` when an in-season sport wrote 0,
+    # and that gate was WRONG at the hour the cron runs. Measured at
+    # 00:00 ET: fadereport, which is healthy, parses 0 for NHL/NBA/NCAAB
+    # because the slate is over for the night, and cleatz's own board
+    # prints "0 upcoming games". A per-run zero is ambiguous; only "stale
+    # for days" is not, so the detector lives in assert_slate_freshness
+    # against the TABLE instead ([[feedback_validate_a_gate_at_the_hour_it_runs]]).
     run(sports, dry_run=args.dry_run)
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main() or 0)

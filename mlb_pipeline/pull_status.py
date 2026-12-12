@@ -85,6 +85,38 @@ RETIRED_SOURCES = {
     # was on another feed's data everywhere else in the pipeline (see
     # write_line_snapshot.seg_source).
     'oddscrowd',
+
+    # 2026-12-11: cleatz.com is ALIVE and SERVING - HTTP 200, 218KB, no
+    # challenge of any kind. It rewrote its public-betting widget, and the
+    # markers cleatz_scraper splits on are gone from ALL SIX sports:
+    # ccsp-game-head / cnhl-head now appear only inside leftover CSS, never
+    # in markup. The replacement is TWO templates, not one - board3
+    # (data-b3-root) for NFL/NCAAF/NBA/NCAAB and nhlv2 for NHL - and it is
+    # richer than what we parsed before, carrying bets%/handle% per side
+    # per market plus player props, its own signals, and prediction-market
+    # prices in cents from Novig/Kalshi/Polymarket.
+    #
+    # So this is retired for VALUE, not access. Measured on 3,945 graded
+    # sharp-side calls in sharp_source_calibration:
+    #
+    #     CZ MLB    n=1777  50.59%  -1.81pp
+    #     CZ NCAAF  n=1511  49.04%  -3.36pp
+    #     CZ NFL    n=398   51.01%  -1.39pp
+    #     CZ NHL    n=259   47.88%  -4.52pp
+    #     CZ pooled n=3945  49.86%
+    #
+    # Negative in 4 of 4 sports and BELOW a coin flip pooled, against a
+    # 52.4% break-even. It is not a fadeable negative either - the inverse
+    # is 50.14%, which is also nothing. Rebuilding two parsers to restore a
+    # noise source is not worth the hours.
+    #
+    # Reviving it means removing this name AND writing the board3/nhlv2
+    # parsers; the old parser cannot work. Validate only against a
+    # POPULATED board: the boards list upcoming games only, so at 23:30 ET
+    # NBA/NCAAB/NHL all read "0 upcoming games" while NFL showed 14 and
+    # NCAAF 28. A parser validated at night would look correct and write
+    # nothing.
+    'cleatz',
 }
 
 #: A 0-pick run is only a defect if there was something to pull. Checked

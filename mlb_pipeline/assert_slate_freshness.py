@@ -747,6 +747,29 @@ _FEEDS = [
     ('jerry_reads',        'generated_at',     40, None),
     ('signal_registry',    'last_computed_at', 72, None),
     ('external_picks',     'pulled_at',        60, None),
+    # == 2026-12-11 . THE MONEY-FLOW SCRAPERS WERE NEVER ON THIS LIST =====
+    # cleatz_signals took its last row on 2026-11-03 and nobody noticed for
+    # 38 DAYS, across five scheduled workflows. The scraper even printed a
+    # 🚨 SCRAPER_ZERO canary on every run -- but it printed and exited 0,
+    # and a canary nothing greps is not a detector.
+    #
+    # This is the list that would have caught it, and the reason it did not
+    # is simply that neither fade-family table was ever added. fadereport
+    # is the live one -- NHL/NBA/NFL/NCAAF money flow runs on it -- so it
+    # is the one worth guarding.
+    #
+    # Checked here against the TABLE rather than as an exit code on the
+    # scraper, because a single run legitimately parses 0: measured at
+    # 00:00 ET, healthy fadereport returns 0 for NHL/NBA/NCAAB because the
+    # slate is over for the night. "0 this run" is ambiguous; "nothing for
+    # 40 hours" is not ([[feedback_validate_a_gate_at_the_hour_it_runs]]).
+    #
+    # cleatz_signals is deliberately NOT listed: it is retired
+    # (pull_status.RETIRED_SOURCES), so a freshness check on it could never
+    # pass again, and a detector that can never pass is noise rather than a
+    # guard ([[feedback_a_detector_on_an_out_of_season_sport.md]]). Add it
+    # back in the same commit that revives the source.
+    ('fadereport_signals', 'fetched_at',       40, None),
 ]
 
 
