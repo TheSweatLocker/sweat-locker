@@ -198,8 +198,49 @@ EV_FLOOR = 2.0
 DEAD_BAND = (2.0, 2.6)   # decimal odds; our picks here lose in both halves
 
 
+# 2026-12-12, later still · PUBLISHING IS OFF UNTIL THE WINNER MODEL IS
+# RETRAINED WITHOUT LEAKED FEATURES.
+#
+# Andy, after the teardown: "yes do the clean retrain and pull all three
+# tonight." This is the kill switch, in code rather than a one-off PATCH,
+# so the Fri/Sat line-move crons cannot restore a LEAN.
+#
+# The engine does not have a betting edge to publish. Measured 2026-12-12:
+#
+#   models/ufc_v2_winner.meta.json claims test AUC 0.708 / acc 64.3% on
+#   378 held-out fights. LIVE on 174 graded fights it is AUC 0.580
+#   [0.495, 0.663] and acc 53.4% — the CI includes 0.50 — against the
+#   market's 0.697 and 72.5% on the same rows. v2 (0.591) cannot be
+#   distinguished from v1 (0.569).
+#
+# Cause: build_features mixes two disciplines. compute_pre_fight_record
+# bounds history with fight_date < target and is correct, but its sibling
+# fetch_fighter_career_stats reads ufc_fighter_stats with NO date bound,
+# and that table is a current snapshot — max 1 row per fighter, updated_at
+# 2026-04 for 924/1000 sampled — while v2 trained to 2025-10-01. Every
+# train, val AND test row carried stats scraped after its own fight.
+# 24 of 50 features are leaked; 82.4% of top-15 gain is leaked.
+#
+# Why that produced a dog-only card: live calibration is inverted above
+# 0.55 (p 0.65-0.75 -> 41.7% actual, n=12; p 0.75+ -> 50.0%, n=10; only
+# 0.45-0.55 is honest at 52.0%, n=50). A large model p on a market dog is
+# what maximises EV = p*odds - 1, so this gate selected the model's least
+# reliable predictions by construction: corr(EV, odds) = +0.759 and 34 of
+# 34 picks at EV>=8 were dogs. The +35.75% backtest was also three fights
+# (top 3 returns = +16.25u of +18.95u; drop them and it is +5.39%,
+# t=+0.26), and blind-betting every market dog in the same 2.6-3.6 band
+# returned +18.62% without any model at all.
+#
+# TO TURN PUBLISHING BACK ON, you need an honest AUC from a model trained
+# only on the 26 non-leaked features, and it has to beat 0.50 by more than
+# its own CI. Do not flip this because a slate looks good.
+PUBLISH_ENABLED = False
+
+
 def ev_tier(ev: float | None, conviction: float | None,
              odds_dec: float | None = None) -> str:
+    if not PUBLISH_ENABLED:
+        return 'SKIP'
     if ev is None or ev < EV_FLOOR:
         return 'SKIP'
     if odds_dec is not None and DEAD_BAND[0] <= odds_dec < DEAD_BAND[1]:
