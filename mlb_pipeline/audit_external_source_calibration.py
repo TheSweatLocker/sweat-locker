@@ -161,9 +161,74 @@ def upsert_calibration(records: list, dry_run: bool = False) -> int:
     return len(records)
 
 
+def sweep_stale_keys(fresh_keys: set, computed_date: str,
+                     dry_run: bool = False) -> int:
+    """Delete TODAY's rows whose key no longer has any graded picks.
+
+    ══ 2026-12-11 · A DEAD KEY HERE WAS IMMORTAL ══════════════════════
+    This upserts on (source, sport, surface, window_label,
+    computed_date) and never deleted. So a key whose underlying picks
+    are removed keeps its LAST value forever, and nothing downstream
+    can tell the difference between "no data" and "stale data".
+
+    Measured: `docsports` `total` picks were all parse escapes -- an NFL
+    promo line scraped onto NBA, NCAAB and NHL articles -- so all 132
+    were deleted from external_picks. This table still read
+    `docsports NBA total 43-0, 100.0%` at computed_date 2026-12-11
+    afterwards, across 7d, 30d AND lifetime. 64 rows had to be removed
+    by hand (purge_docsports_fabricated_totals.py phase 2).
+
+    `compute_external_source_records.py` grew the identical sweep on
+    2026-08-26 after SBR MLB total 0-85 survived the same way. This is
+    that sweep, for this table.
+
+    Scoped to `computed_date` = today ONLY. The table is a dated
+    history and an earlier day's row is a record of what the surface
+    said then, not a stale value -- widening this to every date would
+    rewrite history ([[feedback_a_dead_value_keyed_on_itself_is_immortal]]).
+    """
+    r = requests.get(f'{SB}/rest/v1/external_source_calibration'
+                     '?select=cal_id,source,sport,surface,window_label'
+                     f'&computed_date=eq.{computed_date}',
+                     headers=H_READ, timeout=30)
+    if r.status_code != 200:
+        print(f'  ⚠ stale-key sweep read failed {r.status_code}')
+        return 0
+    existing = r.json()
+    stale = [row for row in existing
+             if (row['source'], row['sport'], row['surface'],
+                 row['window_label']) not in fresh_keys]
+    if not stale:
+        print('  🧹 stale-key sweep: nothing stale today')
+        return 0
+    for row in stale[:12]:
+        print(f"     stale {row['source']:<14} {row['sport']:<6} "
+              f"{row['surface']:<6} {row['window_label']}")
+    if len(stale) > 12:
+        print(f'     ... and {len(stale) - 12} more')
+    if dry_run:
+        print(f'  [DRY] would sweep {len(stale)} stale key(s)')
+        return 0
+    ids = [row['cal_id'] for row in stale]
+    deleted = 0
+    for i in range(0, len(ids), 200):
+        csv = ','.join(str(x) for x in ids[i:i + 200])
+        dr = requests.delete(f'{SB}/rest/v1/external_source_calibration'
+                             f'?cal_id=in.({csv})',
+                             headers=H_WRITE, timeout=30)
+        if dr.status_code in (200, 204):
+            deleted += len(ids[i:i + 200])
+        else:
+            print(f'  ⚠ sweep delete failed {dr.status_code}: '
+                  f'{dr.text[:150]}')
+    print(f'  🧹 swept {deleted} stale key(s) with no current graded picks')
+    return deleted
+
+
 def run(sport: Optional[str] = None, dry_run: bool = False) -> None:
     print(f'=== external source calibration audit ===')
     total_written = 0
+    fresh_keys = set()
     for window_label, days in WINDOWS:
         rows = fetch_graded(sport, days)
         print(f'\n  window {window_label}: {len(rows)} graded picks')
@@ -171,8 +236,19 @@ def run(sport: Optional[str] = None, dry_run: bool = False) -> None:
             continue
         records = compute_calibration(rows, window_label)
         print(f'  → {len(records)} (source × sport × surface) buckets')
+        fresh_keys |= {(rc['source'], rc['sport'], rc['surface'],
+                        rc['window_label']) for rc in records}
         written = upsert_calibration(records, dry_run=dry_run)
         total_written += written
+
+    # Only sweep on a FULL run. With --sport the payload covers one
+    # sport, so every other sport's key would read as stale and be
+    # deleted ([[feedback_a_guards_blast_radius]]).
+    if sport is None and fresh_keys:
+        sweep_stale_keys(fresh_keys, _et_now().date().isoformat(),
+                         dry_run=dry_run)
+    elif sport is not None:
+        print('\n  (stale-key sweep skipped: --sport run)')
 
     prefix = '[DRY] ' if dry_run else '✓ '
     print(f'\n{prefix}Total rows written: {total_written}')
