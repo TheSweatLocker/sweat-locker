@@ -794,11 +794,53 @@ _FEEDS = [
 # Same family as the note in _FEEDS about the money-flow scrapers never
 # being listed. Population is not freshness, and freshness at the head is
 # not freshness.
+# ── 2026-12-12, same day, CORRECTED ──────────────────────────────────
+# The first version of this check measured the WHOLE table and would have
+# failed forever. `ufc_espn_enrich.py --backfill-all` does not rebuild all
+# 4,478 rows: it walks ESPN's ACTIVE UFC athlete index, which is ~345
+# fighters. Verified by running it — 341 rows moved to 2026-12 and 4,120
+# stayed at 2026-04. Those 4,120 are retired fighters ESPN's index does not
+# carry, so no schedule can ever refresh them and a threshold on the whole
+# table is unreachable by construction.
+#
+# Measured right after the refresh:
+#   whole table                       4,133/4,462 = 92.6% older than 45d
+#   fighters carded in last 180 days     13/301   =  4.3% older than 45d
+#
+# Only the second number is actionable, and it is the one that caused the
+# user-visible bug (101 of 301 carded fighters showing a wrong W-L record).
+# So the check is SCOPED to fighters who have actually appeared on a card.
+# An unreachable threshold is noise, not a guard — the same reason
+# cleatz_signals is deliberately absent from _FEEDS above.
 _SNAPSHOTS = [
-    # (table, ts col, stale after N days, max fraction allowed stale, sport)
+    # (table, ts col, stale after N days, max stale fraction, sport, scope)
+    # scope='carded' restricts to fighters in ufc_picks within SCOPE_DAYS.
     # sport=None so it is checked year-round: UFC has no off-season.
-    ('ufc_fighter_stats', 'updated_at', 45, 0.25, None),
+    ('ufc_fighter_stats', 'updated_at', 45, 0.25, None, 'carded'),
 ]
+SCOPE_DAYS = 180
+
+
+def _carded_fighter_urls() -> set:
+    """fighter_urls that appeared on a UFC card inside SCOPE_DAYS."""
+    cut = (dt.date.today() - dt.timedelta(days=SCOPE_DAYS)).isoformat()
+    urls, page = set(), 1000
+    for off in range(0, 20000, page):
+        r = requests.get(f'{SB}/rest/v1/ufc_picks', headers=H,
+                         params={'select': 'fighter_a_url,fighter_b_url',
+                                 'event_date': f'gte.{cut}',
+                                 'limit': str(page), 'offset': str(off)},
+                         timeout=30)
+        if r.status_code not in (200, 206):
+            return set()
+        rows = r.json()
+        for x in rows:
+            for k in ('fighter_a_url', 'fighter_b_url'):
+                if x.get(k):
+                    urls.add(x[k])
+        if len(rows) < page:
+            break
+    return urls
 
 
 def check_snapshot_coverage(in_season: list) -> tuple:
@@ -810,36 +852,48 @@ def check_snapshot_coverage(in_season: list) -> tuple:
     """
     now = dt.datetime.now(dt.timezone.utc)
     fails, notes = [], []
-    for table, col, days, max_frac, sport in _SNAPSHOTS:
+    for table, col, days, max_frac, sport, scope in _SNAPSHOTS:
         if sport and sport not in in_season:
             continue
         cutoff = (now - dt.timedelta(days=days)).isoformat()
-        hh = {**H, 'Prefer': 'count=exact'}
-        tot = requests.get(f'{SB}/rest/v1/{table}', headers=hh,
-                           params={'select': 'count', 'limit': '1'}, timeout=30)
-        old = requests.get(f'{SB}/rest/v1/{table}', headers=hh,
-                           params={'select': 'count', 'limit': '1',
-                                   col: f'lt.{cutoff}'}, timeout=30)
-        if tot.status_code not in (200, 206) or old.status_code not in (200, 206):
-            notes.append(f'    {table:<20} HTTP {tot.status_code}/'
-                         f'{old.status_code} — cannot check, fix _SNAPSHOTS')
+        keep = _carded_fighter_urls() if scope == 'carded' else None
+        if scope == 'carded' and not keep:
+            notes.append(f'    {table:<20} no carded fighters in '
+                         f'{SCOPE_DAYS}d — cannot scope, skipped')
             continue
-
-        def _n(resp):
-            return int((resp.headers.get('content-range') or '0-0/0').split('/')[-1])
-        n_tot, n_old = _n(tot), _n(old)
-        if n_tot == 0:
-            notes.append(f'    {table:<20} empty')
+        rows, page = [], 1000
+        for off in range(0, 20000, page):
+            r = requests.get(f'{SB}/rest/v1/{table}', headers=H,
+                             params={'select': f'fighter_url,{col}',
+                                     'limit': str(page), 'offset': str(off)},
+                             timeout=40)
+            if r.status_code not in (200, 206):
+                notes.append(f'    {table:<20} HTTP {r.status_code} on {col} '
+                             f'— cannot check, fix _SNAPSHOTS')
+                rows = None
+                break
+            chunk = r.json()
+            rows.extend(chunk)
+            if len(chunk) < page:
+                break
+        if rows is None:
             continue
-        frac = n_old / n_tot
+        if keep is not None:
+            rows = [x for x in rows if x.get('fighter_url') in keep]
+        if not rows:
+            notes.append(f'    {table:<20} empty after scoping')
+            continue
+        n_old = sum(1 for x in rows if (x.get(col) or '') < cutoff)
+        frac = n_old / len(rows)
         mark = 'ok  ' if frac <= max_frac else 'STALE'
-        notes.append(f'    {table:<20} {100*frac:5.1f}% older than {days}d '
-                     f'({n_old}/{n_tot}, limit {100*max_frac:.0f}%)  {mark}')
+        lbl = f'{table} ({scope})' if scope else table
+        notes.append(f'    {lbl:<28} {100*frac:5.1f}% older than {days}d '
+                     f'({n_old}/{len(rows)}, limit {100*max_frac:.0f}%)  {mark}')
         if frac > max_frac:
-            fails.append(f'{table}: {100*frac:.1f}% of rows ({n_old}/{n_tot}) '
-                         f'last written over {days}d ago, limit '
-                         f'{100*max_frac:.0f}% — the full-refresh step is not '
-                         f'running (B30: --backfill-all had no cron)')
+            fails.append(f'{table}: {100*frac:.1f}% of {scope or "all"} rows '
+                         f'({n_old}/{len(rows)}) last written over {days}d ago, '
+                         f'limit {100*max_frac:.0f}% — the weekly '
+                         f'--backfill-all step is not running (B30)')
     return fails, notes
 
 

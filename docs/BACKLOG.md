@@ -385,6 +385,30 @@ FIX: schedule `ufc_espn_enrich.py --backfill-all` weekly (the Sunday
 resolver slot is the light one; `timeout-minutes: 20` likely needs a
 bump), and add a max-age assertion so this cannot rot silently again.
 
+**2026-12-12 — DONE, with one correction to this entry.**
+`--backfill-all` does **not** rebuild all 4,478 rows. It walks ESPN's
+**active** UFC athlete index, ~345 fighters. Verified by running it: 341
+rows moved to 2026-12 and **4,120 stayed at 2026-04**. Those are retired
+fighters ESPN's index does not carry, so no schedule will ever refresh
+them, and the "92.5% stale" framing above is not a fixable number.
+
+The number that mattered was always the carded one. Right after the refresh:
+
+| scope | older than 45d |
+|---|---|
+| whole table | 4,133/4,462 = **92.6%** |
+| carded in last 180 days | 13/301 = **4.3%** |
+
+The user-visible bug is fixed — the app now shows Israel Adesanya 24-7
+(was 24-6), Anthony Hernandez 15-4 (was 15-3), Gregory Rodrigues 20-6,
+Dennis Buzukja 12-7.
+
+My first version of the detector measured the WHOLE table and would have
+failed forever — the same unreachable-guard mistake `_FEEDS` warns about
+for `cleatz_signals`. `check_snapshot_coverage` is now **scoped** to
+fighters who appeared on a card within 180 days: reads 5.0% (15/303)
+against a 25% limit, with headroom to fire if the weekly step stops.
+
 > **⚠ 2026-09-22 LATE — B30 / B33 / B34 / B35 BELOW ARE WRONG IN PART.**
 > I tested the wrong population. Every "props have no edge" conclusion
 > was computed across ALL tiers and ALL odds. The product publishes
