@@ -174,8 +174,28 @@ def compute_ev(p_win: float, decimal_odds: float) -> float:
 # Nothing below reaches significance either: the best config is t=+1.47
 # at n=54. This is not a proven edge. It removes gates that are proven
 # bad (P(ROI<=0) of 0.977 and 0.998) and declines to claim more.
+# 2026-12-12, later · BAND WIDENED TO 2.6 ON EDGE-PROXIMITY, NOT ON DATA.
+#
+# Shipped at 2.0-2.5 first. Andy, on being shown that two of the five
+# plays for 12-12 (Hooper 2.525, Pereira 2.52) cleared the ceiling by
+# 0.03: "widen the band to 2.6".
+#
+# Be clear about what that is and is not. The 2.5-2.6 sliver it adds
+# holds exactly ONE fight in the whole 138-row history, and that fight
+# was a winner — which is the entire reason measured ROI drops:
+#   2.0-2.5   23-31  +37.86%  t=+1.47  P(ROI<=0)=0.061  n=54  (+20.45u)
+#   2.0-2.6   22-31  +35.75%  t=+1.37  P(ROI<=0)=0.080  n=53  (+18.95u)
+# Skipped side stays significant either way (-18.82% t=-1.78 n=85).
+#
+# So this is a DISCIPLINE choice — do not stake a play that only
+# qualifies by 0.03 of a decimal point — and not a finding. Nothing in
+# the data argues for 2.6 over 2.5; n=1 cannot. It costs ~2 points of
+# backtested ROI and it removes 2 of the 5 plays on 12-12. If the
+# reasoning is ever revisited, the thing to re-measure is the 2.0-2.5
+# core (n=26, negative in both halves at t=-2.43 and t=-3.41), which is
+# what the gate is actually built on; the ceiling's exact place is noise.
 EV_FLOOR = 2.0
-DEAD_BAND = (2.0, 2.5)   # decimal odds; our picks here lose in both halves
+DEAD_BAND = (2.0, 2.6)   # decimal odds; our picks here lose in both halves
 
 
 def ev_tier(ev: float | None, conviction: float | None,
