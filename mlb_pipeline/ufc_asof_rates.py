@@ -118,3 +118,127 @@ def rates_before(tl_u, date):
         out['sapm'] = osl / mins
         out['td_avg'] = tl_ * 15.0 / mins
     return out, len(prior)
+
+
+# ───────────────────────────────────────────────────────────────────────
+# SHARED LOOKUP, for the readers that used to hit ufc_fighter_stats.
+#
+# Three places read the snapshot's rate columns and all three were wrong
+# in the same way:
+#   ufc_features.build_features        model features (the original leak)
+#   ensemble_scorer._enrich_ctx_for_sport   UFC striking/grappling signals
+#   backfill_signal_tiers              HISTORICAL signal tiering — this one
+#                                      scored past fights with today's
+#                                      stats, so it leaked too
+#
+# They now share this. History is pulled once and cached per process; the
+# readers are per-slate or per-backfill jobs, so one pull is the right
+# granularity and a long-running process should call reset_cache().
+#
+# NAME LOOKUP REFUSES TO GUESS. ufc_fighter_stats holds two Kopylovs, and
+# ensemble_scorer was matching on `ilike.%lastname%` with limit 1 — a coin
+# flip between them. rates_for_name returns None on an ambiguous or unknown
+# name rather than picking one, because a wrong fighter's numbers are worse
+# than no numbers. Callers fall back to DEFAULTS, which are declared.
+# ───────────────────────────────────────────────────────────────────────
+import os as _os
+import unicodedata as _ud
+import re as _re
+
+_CACHE: dict = {}
+
+
+def reset_cache() -> None:
+    _CACHE.clear()
+
+
+def _norm_name(n: str) -> str:
+    n = _ud.normalize('NFKD', n or '')
+    n = ''.join(c for c in n if not _ud.combining(c))
+    return _re.sub(r'\s+', ' ', _re.sub(r'[^a-z ]', '', n.lower())).strip()
+
+
+def _load():
+    """Pull fight history once; build timelines + a name index."""
+    if _CACHE:
+        return _CACHE
+    import requests
+    sb = _os.environ.get('SUPABASE_URL')
+    key = _os.environ.get('SUPABASE_KEY')
+    if not (sb and key):
+        _CACHE.update({'tl': {}, 'by_name': {}, 'ok': False})
+        return _CACHE
+    h = {'apikey': key, 'Authorization': f'Bearer {key}'}
+    rows, page = [], 1000
+    for off in range(0, 40000, page):
+        r = requests.get(
+            f'{sb}/rest/v1/ufc_fighter_history', headers=h,
+            params={'select': 'fighter_url,fighter_name,opponent_url,fight_date,'
+                              'round,time,sig_strikes_landed,sig_strikes_attempted,'
+                              'takedowns_landed,takedowns_attempted',
+                    'limit': str(page), 'offset': str(off)}, timeout=90)
+        if r.status_code not in (200, 206):
+            break
+        chunk = r.json()
+        if not isinstance(chunk, list):
+            break
+        rows.extend(chunk)
+        if len(chunk) < page:
+            break
+    tl = build_timelines(rows, index_history(rows))
+    by_name: dict = {}
+    for x in rows:
+        nm = _norm_name(x.get('fighter_name') or '')
+        u = x.get('fighter_url')
+        if nm and u:
+            by_name.setdefault(nm, set()).add(u)
+    _CACHE.update({'tl': tl, 'by_name': by_name, 'ok': bool(rows)})
+    return _CACHE
+
+
+def rates_for_url(url: str, date: str) -> tuple[dict, int]:
+    """As-of rates for a fighter_url. (rates, n_prior_fights)."""
+    c = _load()
+    return rates_before(c['tl'].get(url, []), str(date)[:10])
+
+
+def rates_for_name(name: str, date: str) -> tuple[dict, int] | tuple[None, int]:
+    """As-of rates by display name. (None, 0) if unknown OR ambiguous.
+
+    Ambiguity is a refusal, not a coin flip — see the module note.
+    """
+    c = _load()
+    urls = c['by_name'].get(_norm_name(name))
+    if not urls or len(urls) > 1:
+        return None, 0
+    return rates_for_url(next(iter(urls)), date)
+
+
+# ══ 2026-12-12 · TWO SCALES, AND THE ctx ONE IS 0-100 ══════════════════
+# ufc_fighter_stats stores str_acc / str_def / td_acc / td_def as PERCENTS
+# (Adesanya: str_acc 48.0, str_def 55.0, td_acc 9.0, td_def 76.0), while
+# slpm / sapm / td_avg are raw rates. The functions above return every key
+# as a FRACTION, which is what the model features want.
+#
+# The live signal_sources conditions are written on the percent scale:
+#
+#     ufc_str_def_a      float(ctx.str_def_a) >= 60
+#     ufc_td_edge_a      float(ctx.td_acc_a) - float(ctx.td_def_b) >= 20
+#
+# So handing ctx a fraction does not make those signals wrong, it makes
+# them UNREACHABLE — 0.556 is never >= 60, and four of the seven live UFC
+# signals would simply stop firing with nothing in the log to say so. Same
+# unreachable-guard shape as the ufc_fighter_stats coverage check that was
+# rescoped in d347064a, and as cleatz_signals in _FEEDS.
+#
+# Rule: model features (ufc_features) take the fractions; anything writing
+# into a ctx dict that signal_sources reads (ensemble_scorer,
+# backfill_signal_tiers) takes rates_pct().
+PCT_KEYS = ('str_acc', 'str_def', 'td_acc', 'td_def')
+
+
+def rates_pct(r: dict) -> dict:
+    """Rates on the ctx/signal_sources 0-100 scale for the four percent
+    columns, raw for the per-minute ones. Mirrors ufc_fighter_stats."""
+    return {k: (v * 100.0 if k in PCT_KEYS and v is not None else v)
+            for k, v in r.items()}

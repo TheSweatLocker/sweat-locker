@@ -810,6 +810,48 @@ set and evaporates out of sample.
 VERIFY: split mlb_pipeline_props on game_date excluding 09-03..09-22,
 pick signals by lift z>=2 on the first half, score the second.
 
+### B40 · `ufc_5rd_conditioning_a` still reads a CURRENT record
+
+The other three UFC rate readers moved onto the as-of path on 2026-12-12
+(`ufc_features`, `ensemble_scorer._enrich_ctx_for_sport`,
+`backfill_signal_tiers.fetch_ufc_fights`). One leak survives on purpose,
+because closing it means rewriting a live `signal_sources` row:
+
+    ufc_5rd_conditioning_a
+      ctx.fight_order == 1
+      and (total_wins_a + total_losses_a) >= 15
+      and (total_wins_b + total_losses_b) < 10
+
+`total_wins` / `total_losses` come from the `ufc_fighter_stats` snapshot,
+which has no date bound, so for a historical fight the sum **includes the
+fight being graded**. That is the same B29 shape: on a 1,524-row ledger the
+winner's snapshot `total_wins` runs +1.204 above the loser's purely because
+winning is what moved the column. An experience gate fitted on that reads
+part of its own answer.
+
+The fix is already sitting next to it — `fetch_ufc_fights` now emits
+`_asof_prior_a` / `_asof_prior_b`, the strict pre-fight fight count from
+`ufc_fighter_history`, so the condition should become:
+
+    ctx.fight_order == 1
+    and int(ctx._asof_prior_a or 0) >= 15
+    and int(ctx._asof_prior_b or 0) < 10
+
+Two things to check before flipping it. (1) `ufc_fighter_history` covers
+783 of 4,462 fighters, so `_asof_prior_*` understates experience for anyone
+outside it — measured on the 120-day ledger, 133/136 fights have history on
+both sides, but one sample fighter read `_asof_prior_a 5` against
+`total_wins_a 15`. A `>= 15` threshold on a 783-fighter history will fire
+far less often than it did on the snapshot. (2) It is a wins+losses sum
+today and a fight count as-of; draws/NCs make those differ slightly.
+
+Not urgent: all seven live UFC signals hold `hit_rate_pct = NULL` and
+`sample_n = NULL`, so nothing has been published off any of them. This is a
+fix to land before the first backfill, not a number to retract.
+
+Housekeeping: there are **two B30 entries** in this file — the UFC stale
+stats one above and an older "nothing compares a pick to the price" one
+further down. The UFC one is what commits and memory cite as B30.
 ### B40 - mlb_pipeline.yml: 172 serial steps, 8 of them repair work
 Andy, 09-23: "the pipeline doesn't reliably run because you have added
 so much shit to the mlb pipeline that it takes almost 2 hours and refuse

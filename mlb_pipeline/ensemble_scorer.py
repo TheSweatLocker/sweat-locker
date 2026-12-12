@@ -2455,20 +2455,65 @@ def _enrich_ctx_for_sport(sport: str, ctx: dict) -> dict:
     if not fa or not fb:
         return ctx
     enriched = dict(ctx)
+
+    # ══ 2026-12-12 · RATE COLUMNS MOVED TO THE AS-OF PATH ══
+    #
+    # Two defects in the version this replaces, both silent.
+    #
+    # 1. It read every rate (slpm, str_acc, str_def, sapm, td_avg, td_acc,
+    #    td_def) from ufc_fighter_stats, a CURRENT snapshot with no date
+    #    bound — B29, the same leak that made ufc_v2_winner read 0.708 on
+    #    test and 0.580 live. The snapshot is also frozen at 2026-04 for
+    #    4,120 of 4,478 fighters, because --backfill-all only refreshes
+    #    ESPN's ~345 ACTIVE athletes, so for anyone off the active roster
+    #    these signals were firing on eight-month-old numbers.
+    # 2. It matched on `ilike.%{last name}%` with `limit 1`. That is a coin
+    #    flip whenever two fighters share a surname, and this table holds
+    #    two Kopylovs — UfcFightDetail.tsx already carries a comment about
+    #    exactly that. ufc_asof_rates.rates_for_name REFUSES an ambiguous
+    #    name instead of picking one, and the declared DEFAULTS are used.
+    #
+    # Record and physical columns still come from the snapshot: total_wins,
+    # finishing_rate, reach, height and stance are either static or
+    # genuinely want today's value, and for a fighter on an upcoming card
+    # the snapshot is fresh.
+    #
+    # Date: prefer the fight's own date so a historical re-score stays
+    # as-of. Falling back to today is correct for a pre-fight run, which is
+    # what this is in production.
+    try:
+        import ufc_asof_rates as _asof
+        import datetime as _dtm
+        _when = (ctx.get('game_date') or ctx.get('event_date')
+                 or _dtm.date.today().isoformat())
+        for suffix, name in (('a', fa), ('b', fb)):
+            _r, _n = _asof.rates_for_name(name, _when)
+            if _r is None:
+                _r, _n = dict(_asof.DEFAULTS), 0
+            # rates_pct, NOT the raw fractions: signal_sources conditions
+            # are written against the snapshot's 0-100 percent scale
+            # (`ctx.str_def_a >= 60`, `td_acc_a - td_def_b >= 20`). Writing
+            # 0.556 there would not make ufc_str_def_a/_b and
+            # ufc_td_edge_a/_b wrong, it would make them UNREACHABLE.
+            for k, v in _asof.rates_pct(_r).items():
+                enriched[f'{k}_{suffix}'] = v
+            enriched[f'_asof_prior_{suffix}'] = _n
+    except Exception:
+        pass
+
+    _SNAPSHOT_OK = ('total_wins', 'total_losses', 'wins_by_dec',
+                    'finishing_rate', 'reach', 'height', 'stance')
     for suffix, name in (('a', fa), ('b', fb)):
         try:
             r = requests.get(f'{_SB}/rest/v1/ufc_fighter_stats',
                              headers=_H_READ,
                              params={'fighter_name': f'ilike.%{name.split(chr(32))[-1]}%',
-                                     'select': 'slpm,str_acc,str_def,sapm,td_avg,td_acc,td_def,'
-                                               'sub_avg,total_wins,total_losses,wins_by_dec,'
-                                               'finishing_rate,reach,height,stance',
+                                     'select': ','.join(_SNAPSHOT_OK),
                                      'limit': '1'},
                              timeout=5)
             data = r.json() if r.status_code == 200 else []
             if data:
-                stats = data[0]
-                for k, v in stats.items():
+                for k, v in data[0].items():
                     enriched[f'{k}_{suffix}'] = v
         except Exception:
             pass

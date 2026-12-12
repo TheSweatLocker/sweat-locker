@@ -226,10 +226,20 @@ def fetch_games_with_results(days: int, sport: str = 'MLB') -> list[dict]:
     return out
 
 
+try:
+    import ufc_asof_rates as _asof
+except Exception:                                   # pragma: no cover
+    _asof = None
+
+
 def fetch_ufc_fights(days: int) -> list[dict]:
     """Pull graded UFC fights + enrich each fight with fighter stats
     (SLpM, str_def, td_acc/def, etc.) so signal_sources referencing
-    ctx.slpm_a / ctx.str_def_b etc. can fire during backfill."""
+    ctx.slpm_a / ctx.str_def_b etc. can fire during backfill.
+
+    Rate columns are AS-OF the fight date (ufc_asof_rates); only record and
+    physical columns come from the ufc_fighter_stats snapshot. See the note
+    in the enrichment loop."""
     cutoff = (date.today() - timedelta(days=days)).isoformat()
     rows = []
     for off in range(0, 10000, 1000):
@@ -247,8 +257,7 @@ def fetch_ufc_fights(days: int) -> list[dict]:
     try:
         for off in range(0, 5000, 1000):
             r = requests.get(f'{SB}/rest/v1/ufc_fighter_stats'
-                             '?select=fighter_name,slpm,str_acc,str_def,sapm,'
-                             'td_avg,td_acc,td_def,sub_avg,total_wins,total_losses,'
+                             '?select=fighter_name,total_wins,total_losses,'
                              'total_draws,wins_by_dec,finishing_rate,reach,height,stance'
                              f'&limit=1000&offset={off}',
                              headers=H_READ, timeout=30)
@@ -308,11 +317,54 @@ def fetch_ufc_fights(days: int) -> list[dict]:
             c['_winner'] = 'B'
         else:
             continue          # draw / no_contest / unrecognised - not gradeable
+        # ══ 2026-12-12 · RATES COME FROM THE AS-OF PATH, NOT THE SNAPSHOT ══
+        #
+        # This function tiers HISTORICAL fights, so reading rates from
+        # ufc_fighter_stats was the worst version of B29: every fight was
+        # scored with stats that already contain that fight's result. The
+        # leak is measured, not assumed - on 1,524-row ledgers the winner's
+        # snapshot str_acc runs +0.935 pp above the loser's (t=+4.76) and
+        # total_wins +1.204, purely because winning is what moved the
+        # column. Six of the seven live UFC signal_sources read rate keys
+        # (ufc_striking_edge_a/_b, ufc_str_def_a/_b, ufc_td_edge_a/_b), so
+        # any hit_rate they recorded here would have been fitted on the
+        # outcome. They currently hold hit_rate_pct=None / sample_n=None,
+        # so nothing published off this - this change lands BEFORE the
+        # first backfill rather than retracting a number after it.
+        #
+        # rates_pct(), not the raw fractions: those conditions are written
+        # on the snapshot's 0-100 scale (`ctx.str_def_a >= 60`), and a
+        # fraction there is unreachable, not merely wrong.
+        #
+        # rates_for_name REFUSES an ambiguous name rather than guessing.
+        # _lookup_by_name's `k.endswith(' ' + last)` fallback did guess, and
+        # ufc_fighter_stats holds two Kopylovs. On a refusal the declared
+        # DEFAULTS are used and _asof_prior_* is 0, so a caller can gate.
+        #
+        # STILL LEAKED, deliberately left for a separate change: the
+        # ufc_5rd_conditioning_a condition sums total_wins+total_losses,
+        # which is a CURRENT record and so counts the graded fight itself.
+        # _asof_prior_a/_b below is the correct as-of fight count for it to
+        # read instead; rewriting a live signal_sources row is its own
+        # change. Tracked as B40.
+        _when = str(c.get('event_date') or '')[:10]
         for suffix, name in (('a', c.get('fighter_a')), ('b', c.get('fighter_b'))):
             fs = _lookup_by_name(name)
             for k, v in fs.items():
                 if k == 'fighter_name': continue
                 c[f'{k}_{suffix}'] = v
+            if _asof is None:
+                continue
+            _r, _n = (_asof.rates_for_name(name, _when)
+                      if (name and _when) else (None, 0))
+            if _r is None:
+                _r, _n = dict(_asof.DEFAULTS), 0
+            for k, v in _asof.rates_pct(_r).items():
+                c[f'{k}_{suffix}'] = v
+            c[f'_asof_prior_{suffix}'] = _n
+            # no as-of source exists for sub_avg; declare the default
+            # rather than reach back into the snapshot for one column
+            c[f'sub_avg_{suffix}'] = _asof.DEFAULTS.get('sub_avg', 0.3)
         out.append(c)
     return out
 

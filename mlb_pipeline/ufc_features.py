@@ -162,25 +162,70 @@ def build_features(fighter_a_url, fighter_b_url, fight_date, total_rounds_schedu
         return None, False
 
     # Fail if either is missing essential career stats
-    a_slpm = _f(a_stats.get("slpm"), 0)
-    b_slpm = _f(b_stats.get("slpm"), 0)
-    if a_slpm == 0 or b_slpm == 0:
-        return None, False
+    # ══ 2026-12-12 · RATES NOW COME FROM THE AS-OF PATH, NOT THE SNAPSHOT ══
+    #
+    # This block used to read every striking/grappling rate off
+    # fetch_fighter_career_stats, i.e. one CURRENT row from
+    # ufc_fighter_stats with no date bound. That is B29, and it is the
+    # whole reason ufc_v2_winner reports test AUC 0.708 and delivers 0.580
+    # live: 24 of 50 features and 82.4% of top-15 gain were reading stats
+    # scraped AFTER the fight being predicted. Proof in the feature the
+    # model leaned on hardest — for a fighter's last recorded fight,
+    # snapshot minus as-of str_acc is -0.245pp if they won (n=232) and
+    # -1.180pp if they lost (n=407): gap +0.935pp, t=+4.76, where a clean
+    # feature gives 0.000.
+    #
+    # ufc_asof_rates aggregates ufc_fighter_history with a strict
+    # fight_date < target bound — the same discipline
+    # compute_pre_fight_record below always used. Possible only since
+    # ufc_backfill_fight_stats.py filled the four per-fight columns that
+    # were 0 of 7,401.
+    #
+    # It also fixes a staleness bug that is NOT the leak: --backfill-all
+    # only refreshes ESPN's ~345 ACTIVE fighters, so 4,120 rows sit frozen
+    # at 2026-04 forever. The as-of path does not care — it reads fight
+    # history, not a refreshed snapshot.
+    #
+    # TWO THINGS TO KNOW BEFORE TRUSTING MODEL OUTPUT FROM HERE:
+    #   * sub_avg has NO as-of source (ufc_fighter_history has no
+    #     submission-attempt column), so it falls back to the declared
+    #     default rather than the snapshot. A guessed-but-honest constant
+    #     beats a leaked value; recovering it needs a column + re-pull.
+    #   * ufc_v1/v2 winner, method, round and distance were all TRAINED on
+    #     snapshot values, so they now receive honest inputs off their
+    #     training distribution. That is the correct direction and it does
+    #     not make them worse than measured — method is 41.5% top-1 against
+    #     41.5% for always guessing KO, and round is 30.2% exact against
+    #     44.1% for always guessing round 3. Retrain them on as-of features
+    #     before anyone reads those columns as signal. The winner model
+    #     retrained this way is models/ufc_v4_winner.json (ufc_train_asof).
+    #
+    # Scales differ and this is easy to get wrong: the snapshot stored
+    # str_acc/str_def/td_acc/td_def as 0-100 and divided by 100 here;
+    # ufc_asof_rates returns fractions already, so there is NO division.
+    import ufc_asof_rates as _asof
+    _ra, _na = _asof.rates_for_url(fighter_a_url, fight_date)
+    _rb, _nb = _asof.rates_for_url(fighter_b_url, fight_date)
 
-    a_str_acc = _f(a_stats.get("str_acc"), 40) / 100
-    b_str_acc = _f(b_stats.get("str_acc"), 40) / 100
-    a_sapm = _f(a_stats.get("sapm"), 4)
-    b_sapm = _f(b_stats.get("sapm"), 4)
-    a_str_def = _f(a_stats.get("str_def"), 50) / 100
-    b_str_def = _f(b_stats.get("str_def"), 50) / 100
-    a_td_avg = _f(a_stats.get("td_avg"), 1)
-    b_td_avg = _f(b_stats.get("td_avg"), 1)
-    a_td_acc = _f(a_stats.get("td_acc"), 35) / 100
-    b_td_acc = _f(b_stats.get("td_acc"), 35) / 100
-    a_td_def = _f(a_stats.get("td_def"), 50) / 100
-    b_td_def = _f(b_stats.get("td_def"), 50) / 100
-    a_sub_avg = _f(a_stats.get("sub_avg"), 0.3)
-    b_sub_avg = _f(b_stats.get("sub_avg"), 0.3)
+    a_slpm = _ra["slpm"]
+    b_slpm = _rb["slpm"]
+    a_str_acc = _ra["str_acc"]
+    b_str_acc = _rb["str_acc"]
+    a_sapm = _ra["sapm"]
+    b_sapm = _rb["sapm"]
+    a_str_def = _ra["str_def"]
+    b_str_def = _rb["str_def"]
+    a_td_avg = _ra["td_avg"]
+    b_td_avg = _rb["td_avg"]
+    a_td_acc = _ra["td_acc"]
+    b_td_acc = _rb["td_acc"]
+    a_td_def = _ra["td_def"]
+    b_td_def = _rb["td_def"]
+    # sub_avg: no as-of source exists, so both sides take the declared
+    # default. Deliberately NOT read from a_stats/b_stats — that is the
+    # snapshot, and one leaked column is still a leaked column.
+    a_sub_avg = _asof.DEFAULTS.get("sub_avg", 0.3)
+    b_sub_avg = _asof.DEFAULTS.get("sub_avg", 0.3)
 
     a_height = _parse_height_inches(a_stats.get("height"))
     b_height = _parse_height_inches(b_stats.get("height"))
@@ -240,6 +285,10 @@ def build_features(fighter_a_url, fighter_b_url, fight_date, total_rounds_schedu
         # Fight context
         "is_5_round": 1 if total_rounds_scheduled >= 5 else 0,
     }
+    # Not model inputs — they let a caller refuse a row whose rates are
+    # pure DEFAULTS. ufc_train_asof gates on this via --min-prior.
+    feat["_asof_prior_a"] = _na
+    feat["_asof_prior_b"] = _nb
     return feat, True
 
 
