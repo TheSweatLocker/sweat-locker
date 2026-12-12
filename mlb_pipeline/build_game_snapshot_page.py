@@ -240,7 +240,8 @@ def live_factor_evidence():
                            'game_date,sport'), ('sport', 'eq.NCAAB')])
     sl = page('factor_forward_slates',
               [('select', 'id,game_date,sport,games_on_slate,late_stamped,'
-                          'snapshot_at'), ('sport', 'eq.NCAAB')])
+                          'snapshot_at,games_settled,totals_graded,'
+                          'went_over'), ('sport', 'eq.NCAAB')])
     clean_dates, dirty_dates = set(), set()
     clean_games = dirty_games = 0
     for x in sl:
@@ -282,10 +283,37 @@ def live_factor_evidence():
                      'z': zz, 'two': two, 'clean_n': cn,
                      'nights': len(a['nights'])})
     rows.sort(key=lambda r: (-r['n'], r['factor']))
+    # == 2026-12-12 - THE PROSE AROUND THE TABLE WAS STILL HARDCODED ==
+    # 12-08 made the NUMBERS live and left the sentences literal. By 12-12
+    # the lead paragraph still read "12-03, 12-04 and 12-05 - 155 games"
+    # and "the over rate went 74%, then 28%, then 41%", and the note under
+    # the table still read "This table has not moved since 12-05" and "the
+    # evidence base is still 155 games, not 189". Every one of those was
+    # false: the series holds 12-05..12-11, 271 settled games, over rates
+    # 42/53/71/35/45/47/71, and the table had moved five times. A frozen
+    # SENTENCE is the same defect as a frozen number, and Andy sized bets
+    # off the last one ([[feedback_a_stored_projection_records_a_past_model]]).
+    # `nights` exists so the prose has no literal left to rot.
+    nights = []
+    for x in sl:
+        d = str(x.get('game_date'))
+        st = int(x.get('games_settled') or 0)
+        tg = int(x.get('totals_graded') or 0)
+        if st <= 0 or tg <= 0:
+            continue    # snapshotted but unplayed: a slate, not evidence
+        nights.append({'date': d, 'settled': st,
+                       'over_pct': 100.0 * int(x.get('went_over') or 0) / tg,
+                       'clean': d in clean_dates})
+    nights.sort(key=lambda n: n['date'])
+    snaps = {str(x.get('game_date')): str(x.get('snapshot_at') or '')
+             for x in sl if x.get('snapshot_at')}
     prov = {'clean_dates': sorted(clean_dates),
             'dirty_dates': sorted(dirty_dates),
             'clean_games': clean_games, 'dirty_games': dirty_games,
-            'any_clean': bool(clean_dates)}
+            'any_clean': bool(clean_dates),
+            'nights': nights,
+            'snaps': snaps,
+            'graded_games': sum(n['settled'] for n in nights)}
     return rows, prov
 
 def di_teams(results: list, season: str) -> set:
@@ -664,11 +692,6 @@ def render(date, ctx, forms, board, others, now, rec, full_pt,
     A('</header>\n')
 
     A('<h2>What the graded nights have actually taught us</h2>\n')
-    A('<p>12-03, 12-04 and 12-05 &mdash; 155 games, scored from the snapshot '
-      'taken BEFORE tip, because the context row is rewritten afterwards. '
-      'The three nights had very different slates &mdash; the over rate went '
-      '<b>74%, then 28%, then 41%</b> &mdash; which is exactly what exposes '
-      'a factor that is only reading the night.</p>\n')
     # ══ 2026-12-08 · THIS TABLE WAS HARDCODED TEXT ════════════════════
     # It rendered FACTOR_EVIDENCE, a list of literal strings written in a
     # 12-05 session. Andy sized bets off "free-throw rate 92-62, 59.7%,
@@ -676,6 +699,22 @@ def render(date, ctx, forms, board, others, now, rec, full_pt,
     # series held FT-rate 11-3 and off-reb 7-7, n=14 from ONE night. It is
     # a live read now, and it carries its own provenance.
     _ev, _prov = live_factor_evidence()
+    _ng = _prov['nights']
+    if _ng:
+        _dts = ', '.join(n['date'][5:] for n in _ng)
+        _ovs = ', then '.join(f'{n["over_pct"]:.0f}%' for n in _ng)
+        A(f'<p>{len(_ng)} graded night'
+          + ('' if len(_ng) == 1 else 's') + ' &mdash; ' + esc(_dts)
+          + f' &mdash; <b>{_prov["graded_games"]} settled games</b>, scored '
+          'from the snapshot taken BEFORE tip, because the context row is '
+          'rewritten afterwards. The nights had very different slates '
+          f'&mdash; the over rate went <b>{_ovs}</b> &mdash; which is '
+          'exactly what exposes a factor that is only reading the '
+          'night.</p>\n')
+    else:
+        A('<p class="warn"><b>No slate has been graded into '
+          '<code>factor_forward_series</code> yet</b>, so the table below '
+          'is empty of evidence rather than negative.</p>\n')
     if not _prov['any_clean']:
         A('<p class="warn"><b>No clean forward evidence exists yet.</b> A '
           'factor can only be graded against a snapshot taken BEFORE tip, '
@@ -737,17 +776,26 @@ def render(date, ctx, forms, board, others, now, rec, full_pt,
           '<p class="warn">A factor is highlighted as surviving only when '
           'its <b>lower</b> 2SE bound clears the 52.38% break-even on at '
           'least 30 <b>clean</b> games. On this sample nothing can.</p>\n')
-    A('<p class="note"><b>This table has not moved since 12-05, and that is '
-      'the news.</b> The 34 games of 12-06 could <b>not</b> be added to it. '
-      'These sixteen factors are only gradeable against a snapshot taken '
-      'before tip &mdash; the context row is rewritten afterwards, and '
-      '12-06 read 34 of 34 feature-stamped post-tip &mdash; and no snapshot '
-      'was taken that day, so <code>factor_forward_series</code> holds three '
-      'baseline rows for it and nothing else. The evidence base is still '
-      '<b>155 games</b>, not 189. '
+    _cl = [n for n in _ng if n['clean']]
+    _dy = [n for n in _ng if not n['clean']]
+    A('<p class="note"><b>Why the clean column is so much smaller than the '
+      f'sample.</b> All {len(_ng)} graded night'
+      + ('' if len(_ng) == 1 else 's') + ' sit in the table, but only '
+      + f'{len(_cl)} carr' + ('ies' if len(_cl) == 1 else 'y')
+      + ' a pre-tip snapshot with no feature column stamped after tip, so '
+      f'the clean column holds {sum(n["settled"] for n in _cl)} of the '
+      f'{_prov["graded_games"]} graded games. The other '
+      f'{sum(n["settled"] for n in _dy)} sit behind nights whose context '
+      'rows were rewritten after the games they predicted ('
+      + esc(', '.join(n['date'] for n in _dy) or 'none') + '). '
       f'<b>Tonight&rsquo;s {len(ctx)} games were snapshotted pre-tip at '
-      f'{now.strftime("%H:%M")} UTC, 0 of {len(ctx)} contaminated</b>, so '
-      'they will grade clean tomorrow.</p>\n')
+      + esc(_prov['snaps'].get(date, '')[:16].replace('T', ' ') or 'NO '
+            'SNAPSHOT YET -- tonight cannot grade clean')
+      + '</b>, so they can grade clean tomorrow '
+      '&mdash; but a stamp is not a promise: 12-08 was recorded with 0 '
+      'late-stamped rows and now reads 43, because re-running the '
+      'team-form enricher re-stamps a row without changing the value, '
+      'which it computes from prior games only.</p>\n')
     # 2026-12-08: the multiple-testing point is the honest part of this
     # paragraph and it stays. The "45-24 (65.2%, z=+2.13, n=69)" cell it
     # ended on did not exist in the database and is removed.
