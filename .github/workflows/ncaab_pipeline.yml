@@ -1708,6 +1708,23 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_KEY }}
         run: |
           cd mlb_pipeline
+          # 2026-12-11: gate on the two SHARED parser self-tests before
+          # pulling anything. externals_docsports and externals_cbs are
+          # used by every sport, and on 12-11 a one-line change to the
+          # docsports body cut took NCAAB from 45 rows to zero because it
+          # was verified on NBA and NHL only -- NCAAB carries "More Free
+          # Picks" as a TOP-NAV link, which truncated the article before
+          # its pick. Both now carry offline self-tests built from the
+          # live pages; this is the one place they run daily, and they
+          # cover all six sports because the parsers are shared.
+          for _mod in externals_docsports externals_cbs; do
+            if ! python "$_mod.py" --self-test; then
+              bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+                --label "$_mod.py --self-test FAILED (externals pull skipped)" \
+                false
+              exit 0
+            fi
+          done
           # 4pm cron = --refresh (subset for late-day updates)
           if [ "${{ github.event.schedule }}" = "23 20 * * *" ]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "pull_externals_ncaab.py" python pull_externals_ncaab.py --refresh
