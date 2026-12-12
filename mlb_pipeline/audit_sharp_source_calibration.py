@@ -201,6 +201,148 @@ def _in_list(gids) -> str:
     return ','.join('"%s"' % urllib.parse.quote(str(g), safe='') for g in gids)
 
 
+#: results-table game_id -> the game_id the SOURCE tables key on, per sport.
+#: Empty dict means the two key spaces are already the same.
+_BRIDGE_CACHE: dict = {}
+
+
+def _snap_gid_bridge(sport: str) -> dict:
+    """Map a results game_id onto the id the money-flow tables actually use.
+
+    == 2026-12-11 . FOUR SOURCE TABLES, ONE KEY, ZERO MATCHES ===========
+    run_sport() reads game_ids out of <sport>_game_results and queries
+    line_snapshot / fadereport_signals / cleatz_signals / external_picks
+    with them. That holds for MLB, NBA and NHL. It does NOT hold for NFL:
+    nfl_game_context.game_id is an md5 digest, the four source tables are
+    all written keyed on THAT, and nfl_game_results.game_id is a composed
+    '20270110_LV_KC'. So every NFL lookup asked for an id no source table
+    has ever held.
+
+    MEASURED on 146 settled NFL games, distinct game_ids matched:
+
+        table                results-gid   context-gid
+        line_snapshot             0            64
+        fadereport_signals        0           146
+        cleatz_signals            0            88
+        external_picks            0           146
+
+    Which makes this NOT the "OC reads 0 snaps" one-source gap I filed it
+    as -- NFL calibration was dark on EVERY source, and the all-four-zero
+    shape is the same wiring-error tell as the Texas A&M and NHL bugs
+    above ([[feedback_a_composed_key_can_break_its_own_query]]).
+
+    The repair needs no migration, which is why the original "needs a
+    re-key" note was over-scoped: nfl_game_context already carries a
+    results_game_id column, filled 316/316 with no nulls and unique on
+    BOTH sides, so the join just has to be used. Verified end to end: all
+    78 distinct NFL line_snapshot ids resolve to a settled result with
+    both close_spread and close_total present.
+
+    NCAAF has the column too and it is a pure identity map (968/968
+    game_id == results_game_id), so it takes the same path and nothing
+    changes -- identity pairs are dropped below rather than special-cased.
+    MLB/NBA/NHL have no such column and need none.
+    """
+    if sport in _BRIDGE_CACHE:
+        return _BRIDGE_CACHE[sport]
+    bridge: dict = {}
+    ctx_tbl = SPORT_TABLES.get(sport, (None, None))[1]
+    if not ctx_tbl:
+        _BRIDGE_CACHE[sport] = bridge
+        return bridge
+    if 'results_game_id' not in _available_ctx_cols(ctx_tbl):
+        _BRIDGE_CACHE[sport] = bridge
+        return bridge
+    for off in range(0, 20000, 1000):
+        r = requests.get(f'{SB}/rest/v1/{ctx_tbl}'
+                         f'?select=game_id,results_game_id'
+                         f'&results_game_id=not.is.null'
+                         # Deterministic order: OFFSET paging without one
+                         # can repeat or skip rows between pages, and
+                         # ncaaf_game_context is already 968 of a 1000-row
+                         # page ([[feedback_offset_paging_on_a_nonunique_key_fabricates]]).
+                         f'&order=game_id.asc'
+                         f'&limit=1000&offset={off}',
+                         headers=H_READ, timeout=25)
+        if r.status_code != 200:
+            print(f'  ! HTTP {r.status_code} on {ctx_tbl} bridge '
+                  f':: {r.text[:140]}')
+            break
+        rows = r.json()
+        if not isinstance(rows, list) or not rows:
+            break
+        for row in rows:
+            rg, cg = row.get('results_game_id'), row.get('game_id')
+            # Identity pairs carry no information -- dropping them is what
+            # keeps NCAAF on exactly the behaviour it has today.
+            if rg and cg and rg != cg:
+                bridge[rg] = cg
+        if len(rows) < 1000:
+            break
+    if bridge:
+        print(f'  bridge: {len(bridge)} {sport} results ids remapped onto '
+              f'{ctx_tbl}.game_id')
+    _BRIDGE_CACHE[sport] = bridge
+    return bridge
+
+
+_CTX_COLS_CACHE: dict = {}
+
+
+def _available_ctx_cols(tbl: str) -> set:
+    """Column names on a context table, probed once. A missing table or a
+    non-200 yields an empty set, which makes _snap_gid_bridge a no-op
+    rather than a crash."""
+    if tbl in _CTX_COLS_CACHE:
+        return _CTX_COLS_CACHE[tbl]
+    cols: set = set()
+    try:
+        r = requests.get(f'{SB}/rest/v1/{tbl}?select=*&limit=1',
+                         headers=H_READ, timeout=20)
+        if r.status_code == 200:
+            rows = r.json() or []
+            if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                cols = set(rows[0].keys())
+        else:
+            print(f'  ! HTTP {r.status_code} probing {tbl} :: {r.text[:120]}')
+    except Exception as e:
+        print(f'  ! column probe failed on {tbl}: {e}')
+    _CTX_COLS_CACHE[tbl] = cols
+    return cols
+
+
+def _fetch_snaps_bridged(gids: list[str], table: str, bridge: dict,
+                         source_filter: str | None = None) -> dict:
+    """_fetch_source_snaps, asking for the source tables' own ids and
+    handing back results-table ids so every caller below is unchanged.
+
+    The back-map is only safe because the bridge is 1:1 -- verified on
+    nfl_game_context: 316 rows, no results_game_id used twice, no
+    game_id used twice, no nulls.
+    """
+    if not bridge:
+        return _fetch_source_snaps(gids, table, source_filter)
+    fwd = {g: bridge.get(g, g) for g in gids}
+    back = {}
+    for res_gid, snap_gid in fwd.items():
+        # 1:1 held when this was written (nfl_game_context, 316 rows, no
+        # id repeated on either side). It is a live-data property, not an
+        # invariant the schema enforces, so say so rather than let one
+        # side win silently -- a collision would attribute one game's
+        # money flow to another and still look like a clean run.
+        if snap_gid in back:
+            print(f'  ! bridge collision on {table}: {snap_gid!r} claimed by '
+                  f'both {back[snap_gid]!r} and {res_gid!r} - keeping the '
+                  f'first and SKIPPING the second')
+            continue
+        back[snap_gid] = res_gid
+    raw = _fetch_source_snaps(list(fwd.values()), table, source_filter)
+    out = {}
+    for (gid, market), row in raw.items():
+        out[(back.get(gid, gid), market)] = row
+    return out
+
+
 def _fetch_source_snaps(gids: list[str], table: str, source_filter: str | None = None) -> dict:
     """Latest snapshot per (game_id, market) from source table."""
     if not gids:
@@ -356,13 +498,16 @@ def run_sport(sport: str, dry_run: bool = False) -> None:
     # relabel_line_snapshot_source.py, so 'oddscrowd' here now means the
     # 19,909 rows that never declared a producer -- NFL's 1,228 and MLB's
     # 15,731, from when OddsCrowd genuinely answered.
-    oc = _fetch_source_snaps(gids, 'line_snapshot', source_filter='oddscrowd')
-    fr = _fetch_source_snaps(gids, 'fadereport_signals')
-    cz = _fetch_source_snaps(gids, 'cleatz_signals')
+    bridge = _snap_gid_bridge(sport)
+    oc = _fetch_snaps_bridged(gids, 'line_snapshot', bridge,
+                              source_filter='oddscrowd')
+    fr = _fetch_snaps_bridged(gids, 'fadereport_signals', bridge)
+    cz = _fetch_snaps_bridged(gids, 'cleatz_signals', bridge)
     # 2026-08-25: SO lives in external_picks (surface col, not market).
     # Normalize the key shape to (game_id, market) so it slots into the
     # same per-source dict pattern as OC/FR/CZ.
-    so_raw = _fetch_source_snaps(gids, 'external_picks', source_filter='scoresandodds')
+    so_raw = _fetch_snaps_bridged(gids, 'external_picks', bridge,
+                                  source_filter='scoresandodds')
     so = {}
     for (gid, surface), row in so_raw.items():
         # external_picks uses 'surface' — some rows may map through as market=None.
