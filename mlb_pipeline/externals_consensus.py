@@ -59,6 +59,12 @@ SBR_URLS = {
     'NCAAF': 'https://www.sportsbookreview.com/betting-odds/college-football/consensus/',
     'NBA':   'https://www.sportsbookreview.com/betting-odds/nba-basketball/consensus/',
     'NHL':   'https://www.sportsbookreview.com/betting-odds/nhl-hockey/consensus/',
+    # 2026-12-11: NCAAB was the one sport missing, and the reason
+    # is the site's own naming -- football is 'college-football'
+    # but basketball is 'ncaa-basketball'. Probed live: 200 with a
+    # 684KB __NEXT_DATA__ block, 13 fixtures, 9 picks.
+    # /college-basketball/consensus/ is a 404.
+    'NCAAB': 'https://www.sportsbookreview.com/betting-odds/ncaa-basketball/consensus/',
 }
 #: Kept so any caller still importing the old name keeps working.
 SBR_URL = SBR_URLS['MLB']

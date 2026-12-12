@@ -75,6 +75,16 @@ SOURCE_REGISTRY = {
         'base_url': 'https://www.actionnetwork.com/ncaab/public-betting',
         'label': 'Action Network CBB',
     },
+    # 2026-12-11: sbr was wired for every sport BUT this one, the
+    # largest slate in the book. See fetch_sbr below -- the only
+    # missing piece was a URL, because SBR names the basketball page
+    # 'ncaa-basketball' while the football page is 'college-football'.
+    'sbr': {
+        'fade_flag': 'trust', 'ttl_hours': 24,
+        'base_url': ('https://www.sportsbookreview.com/betting-odds/'
+                     'ncaa-basketball/consensus/'),
+        'label': 'SBR Consensus CBB',
+    },
     'vsin': {
         'fade_flag': 'trust', 'ttl_hours': 48,
         'base_url': 'https://vsin.com/college-basketball/',
@@ -718,8 +728,44 @@ def fetch_docsports(slate: list, game_date: str, aliases: dict = None) -> tuple:
     )
 
 
+def fetch_sbr(slate: list, game_date: str, aliases: dict = None) -> tuple:
+    """SportsBookReview consensus for NCAAB — thin wrapper, no scraping.
+
+    ══ 2026-12-11 · THE LAST SPORT SBR WAS MISSING ════════════════════
+    Andy: "Pick dawgz, doc sports, cbs, and other picks should be
+    flowing for all sports thats the standard."
+
+    sbr was registered for NBA, NHL, NFL, NCAAF and MLB and NOT for
+    NCAAB — the single largest slate in the book. Like the B72 NHL/NBA
+    wiring before it this needed ZERO scraping work:
+    `externals_consensus.fetch_sbr` has been sport-parameterised since
+    B44 and the only missing piece was a URL, because SBR names the
+    football page 'college-football' and the basketball page
+    'ncaa-basketball' ([[feedback_search_the_abbreviation_before_declaring_absent]]).
+
+    Verified live before wiring: 13 fixtures offered, 13 of 13 resolved
+    onto our slate, 9 picks emitted with real consensus percentages on
+    rl and total. On basketball the lean arrives on the spread and the
+    total, as it does for football.
+    """
+    from externals_consensus import fetch_sbr as _sbr
+    picks_dicts, status = _sbr(slate, game_date, find_game_id,
+                               sport='NCAAB')
+    picks = []
+    for d in (picks_dicts or []):
+        picks.append(ExternalPick(
+            game_id=d['game_id'], sport='NCAAB', game_date=game_date,
+            source=d['source'], surface=d['surface'],
+            pick_side=d['pick_side'], confidence=d.get('confidence'),
+            raw_text=d.get('raw_text'), source_url=d.get('source_url'),
+            fade_flag=d.get('fade_flag'),
+        ))
+    return picks, status
+
+
 FETCHERS = {
     'dimers': fetch_dimers,
+    'sbr': fetch_sbr,
     'covers': fetch_covers,
     'action': fetch_action,
     'vsin': fetch_vsin,
