@@ -116,33 +116,75 @@ def compute_ev(p_win: float, decimal_odds: float) -> float:
     return round(p_win * (decimal_odds - 1) * 100 - (1 - p_win) * 100, 2)
 
 
+# 2026-12-12 · THE PRICE GATE WAS POINTED AT THE WRONG BAND.
+#
+# Andy: "Try harder on the recal, don't tell it's working when it doesn't
+# change and it's jacked up." He was right twice. The w=0.2 shrink to
+# market changed the EV numbers and changed NOT ONE TIER, and it left the
+# 8/4/2 thresholds on a scale ~17x smaller than the one they were set for.
+#
+# Why nothing moved: the EV thresholds were never the gate. On 138
+# deduplicated graded fights with two-sided median prices, RAW EV had a
+# median of 23.65 and 70.7% of fights cleared the PRIME threshold of 8.
+# The gates below were doing all the filtering, and both were wrong:
+#
+#   the dog-trap gate (odds >= 2.5 -> SKIP), declared on n=4:
+#     what it ADMITTED   39-38  ROI -23.08%  t=-2.54  P(ROI<=0)=0.998  n=77
+#     what it REFUSED    23-38  ROI +33.98%  t=+1.39  P(ROI<=0)=0.079  n=61
+#   the conviction gate (conviction < 25 -> SKIP):
+#     admitted +0.26% (n=70) / refused +4.07% (n=68) — non-discriminating.
+#
+# The whole shipped chain selected 13 of 138 and lost on them:
+#   PRIME -100% (n=3) · STRONG -44.33% (n=6) · LEAN +20% (n=4) · SKIP +6.25% (n=125)
+# Anti-ordered, and the played cohort was -41.86% t=-1.93 P(ROI<=0)=0.977.
+#
+# What actually discriminates is the PRICE BAND, and it replicates. Split
+# the 138 at the median event date:
+#
+#   odds band   first half of dates          second half of dates
+#   1.0-1.5     +22.56% t=+6.23 (n=8)        +2.31% t=+0.17 (n=18)
+#   1.5-2.0     +10.63% t=+0.32 (n=8)       -21.26% t=-1.01 (n=17)
+#   2.0-2.5     -62.08% t=-2.43 (n=12)      -69.86% t=-3.41 (n=14)   <-- dead
+#   2.5-3.5     +31.39% t=+0.88 (n=18)      +29.77% t=+0.80 (n=15)
+#
+# 2.0-2.5 is the ONLY band negative in both halves, and significantly so
+# in both. The old gate's cut at 2.5 sat on the top edge of that hole: it
+# admitted the hole and refused the band above it. So the fix is not to
+# invert the gate (that chases +33.98% at t=+1.39, which is not
+# significant) — it is to skip the band that is measurably dead.
+#
+# Replacing the gate with a 2.0-2.5 dead band, admitting at EV >= 2:
+#   all          23-31  ROI +37.86%  t=+1.47  P(ROI<=0)=0.061  n=54
+#   first half   15-26  ROI +32.45%  t=+1.03                   n=41
+#   second half   8-5   ROI +54.92%  t=+1.36                   n=13
+# Insensitive to where the edges go, so it is not fitted to them:
+#   1.9-2.6 +38.36% · 2.0-2.5 +37.86% · 2.0-2.6 +35.75%
+#   1.8-2.5 +40.46% · 2.1-2.4 +32.94%
+#
+# NO TIER ORDERING IS SHIPPED, because there is no ranking signal to
+# order on. Within the admitted cohort, the BOTTOM half by shrunk EV beat
+# the top half (+48.37% t=+1.53 n=31 vs +19.10% t=+0.51 n=30), and
+# conviction does not rank either (+30.10% top vs +37.73% bottom). The
+# winner model's AUC is 0.580 with a bootstrap CI spanning 0.50 against
+# the market's 0.698. So every admitted play returns LEAN, which
+# generate_sharp_card sizes at a flat 1.0u (_TIER_UNIT_BAND) with no
+# conviction scaling. PRIME and STRONG are deliberately UNREACHABLE here
+# until something demonstrates it can rank fights.
+#
+# Nothing below reaches significance either: the best config is t=+1.47
+# at n=54. This is not a proven edge. It removes gates that are proven
+# bad (P(ROI<=0) of 0.977 and 0.998) and declines to claim more.
+EV_FLOOR = 2.0
+DEAD_BAND = (2.0, 2.5)   # decimal odds; our picks here lose in both halves
+
+
 def ev_tier(ev: float | None, conviction: float | None,
              odds_dec: float | None = None) -> str:
-    if ev is None:
+    if ev is None or ev < EV_FLOOR:
         return 'SKIP'
-    if conviction is not None and conviction < 25:
+    if odds_dec is not None and DEAD_BAND[0] <= odds_dec < DEAD_BAND[1]:
         return 'SKIP'
-    # 2026-08-20: dog trap gate. UFC v2 ROI backtest on fair OOS window
-    # (n=50, event_date > 2026-05-06) showed picked-side at odds >= +150
-    # went 0-4 for -100% ROI. Model is broken on real underdogs — bets
-    # its own biases against the market's edge. Filter to SKIP regardless
-    # of EV signal. Data-proven across BOTH v1 and v2. See
-    # _ufc_v2_roi_backtest_2026-08-20.md cohort table.
-    if odds_dec is not None and odds_dec >= 2.5:  # +150 American = 2.5 decimal
-        return 'SKIP'
-    # 2026-08-16 morning-audit rule: 90%+ model win-prob favorites went 2-6
-    # over 30d — model overweights win probability in a single-round-KO
-    # sport. Require odds >= 1.5 (roughly +/- even money or better) to
-    # earn PRIME, so we skip -200+ juice traps regardless of EV.
-    if ev >= 8 and (conviction is None or conviction >= 30):
-        if odds_dec is not None and odds_dec < 1.5:
-            return 'STRONG'  # good edge but juice trap → cap at STRONG
-        return 'PRIME'
-    if ev >= 4:
-        return 'STRONG'
-    if ev >= 2:
-        return 'LEAN'
-    return 'SKIP'
+    return 'LEAN'
 
 
 # 2026-08-16 morning-audit rule: 90%+ model win-prob picks went 2-6 over
