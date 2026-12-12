@@ -191,7 +191,17 @@ def grade_event(event_date: str, dry_run: bool = False,
     if not isinstance(picks, list) or not picks:
         print(f'  no ufc_picks for {event_date}')
         return 0
-    ungraded = picks if regrade else [p for p in picks if not p.get('graded_at')]
+    # ══ 2026-12-12 · A STAMPED ROW WITH NO RESULT IS STILL UNGRADED ══
+    # This keyed off graded_at alone, so 60 of the 80 picks with a NULL
+    # pick_result were invisible: the grader HAD run on them, stamped
+    # graded_at and winner_actual (30 'a' / 30 'b' -- the outcome is known),
+    # then failed to score the pick because ev_recommended_side was NULL.
+    # Four whole events (UFC 328, Allen/Costa, Song/Figueiredo,
+    # Muhammad/Bonfim = 40 picks) sat unscored behind their own timestamp.
+    # A row counts as ungraded if the RESULT is missing, not the stamp.
+    ungraded = picks if regrade else [
+        p for p in picks
+        if not p.get('graded_at') or p.get('pick_result') is None]
     if not ungraded:
         print(f'  all {len(picks)} picks already graded for {event_date}'
               f'{" (use --regrade to redo)" if not regrade else ""}')
@@ -244,8 +254,20 @@ def grade_event(event_date: str, dry_run: bool = False,
             print(f'  ⚠ winner match failed: winner={result["winner_name"]!r} vs {fa}/{fb}')
             continue
 
-        # pick_result relative to ev_recommended_side
-        rec = pk.get('ev_recommended_side')
+        # ══ 2026-12-12 · THE EV MODEL ABSTAINING IS NOT A MISSING RESULT ══
+        # Graded against ev_recommended_side ONLY, so whenever the EV model
+        # had no side the fight went unscored even though the winner was
+        # known and the engine HAD a published pick in recommended_side --
+        # the column that drives tier_winner and the Sharp receipt
+        # ("Win prob 63.4% @ 135"). 69 rows carry a NULL ev side.
+        #
+        # Fall back, never override: an existing ev side still decides, so
+        # this changes ZERO grades already in the record and fills 48 NULLs.
+        # The two disagree on 31.0% of rows where both are set (44/142), so
+        # re-basing the 131 already-graded rows onto recommended_side would
+        # change 40 of them -- a record rewrite, and Andy's call, not a
+        # side effect of closing a gap. Flagged in docs/daily/2026-12-12.md.
+        rec = pk.get('ev_recommended_side') or pk.get('recommended_side')
         pick_result = None
         if winner_side in ('draw','nc'): pick_result = 'PUSH'
         elif rec == winner_side: pick_result = 'W'
@@ -274,7 +296,10 @@ def grade_event(event_date: str, dry_run: bool = False,
 def backfill_all(dry_run: bool = False, regrade: bool = False) -> int:
     """Grade every event_date that has ungraded picks."""
     r = requests.get(f'{SB}/rest/v1/ufc_picks', headers=H_R,
-        params={'graded_at': 'is.null', 'select': 'event_date'}, timeout=15)
+        # 2026-12-12: was graded_at=is.null, which hid every event whose
+        # rows were all stamped but unscored -- the 4 May/June events never
+        # appeared here at all. Ask for the missing RESULT instead.
+        params={'pick_result': 'is.null', 'select': 'event_date'}, timeout=15)
     rows = r.json() if isinstance(r.json(), list) else []
     dates = sorted({row['event_date'] for row in rows if row.get('event_date')})
     print(f'  {len(dates)} event dates with ungraded picks')
@@ -288,7 +313,10 @@ def backfill_all(dry_run: bool = False, regrade: bool = False) -> int:
 def summary():
     """Print current UFC grader stats."""
     r = requests.get(f'{SB}/rest/v1/ufc_picks', headers=H_R,
-        params={'graded_at': 'not.is.null', 'ev_recommended_side': 'in.(a,b)',
+        # 2026-12-12: the ev_recommended_side filter made the summary agree
+        # with the bug -- rows it could not score were also absent from the
+        # report, so the gap was invisible from both ends.
+        params={'pick_result': 'in.(W,L,PUSH)',
                 'select': 'event_date,ev_tier,pick_result',
                 'order': 'event_date.desc', 'limit': '2000'}, timeout=15).json()
     if not isinstance(r, list): return
