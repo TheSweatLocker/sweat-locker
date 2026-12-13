@@ -81,7 +81,39 @@ cause is "more captures are still coming", so say WHICH capture you read.
   Captures land 02z through at least 19z. If the compute ran before the
   last capture, stored money is stale and NOT missing — on 12-12 it ran
   14:13 UTC and stored 17/17/51 while 20/22/66 was already available.
-  **Re-run `compute_align_status_<sport>.py` alone; never re-scrape.**
+  Re-run `compute_align_status_<sport>.py` alone — **but first check that
+  the scraper has actually covered TODAY'S game_ids** (next bullet).
+- **"It's the clock, wait" and "the poller is a day behind" look IDENTICAL
+  from a row count, and the fix is opposite. Run the overlap test.**
+  2026-12-13 08:25 ET the NCAAB doc read 0/29 on money flow. Both stores
+  were empty for today, so by the rule above that was "the clock" and the
+  remedy was to re-run the compute. **Both were wrong.** The poller HAD run
+  five times that morning and written 1,720 NCAAB rows — all of them for
+  YESTERDAY. The test that separates the two cases:
+
+      archive game_ids captured today  ∩  today's context game_ids   -> 0
+      archive game_ids captured today  ∩  YESTERDAY's context ids    -> 85/90
+
+  Zero overlap with today and near-total overlap with yesterday means the
+  scrape has not reached today's slate, and no amount of recomputing will
+  conjure it. **Re-running `compute_align_status` alone would have changed
+  nothing**, and waiting would have left the card with no flow.
+  It is not a bug: `pull_scoresandodds.py --date` defaults to `today_et()`,
+  and `court_ice_splits_refresh` fires at 24 15,17,19,21,23,1,3 UTC — so
+  the 01z/03z runs correctly capture the previous ET day, and the first
+  capture of the CURRENT slate is the **15:24 UTC (10:24 ET)** one.
+  **Consequence for the owner-card routine: a doc built in the ET morning
+  will never have flow unless you pull it.** Do this, in order:
+
+      python pull_scoresandodds.py --sport NCAAB --date <today>
+      python splits_v2_pipeline.py  --sport NCAAB --date <today>
+      python compute_align_status_ncaab.py
+
+  Measured result on 12-13: 124 rows correlated to 31 games, then
+  **totals 21/29, spread 7/29, ML 3/29**, 23 of 24 rendered flow lines
+  pre-tip. "Never re-scrape" applies to a stale compute, NOT to a slate
+  the scraper has never seen. Andy had to push back twice to get this
+  pulled — do not make him ask.
 - **`no_data` in `align_status` no longer means "no money".** Since
   2026-12-12 the verdict distinguishes `no_data` (nothing),
   `no_money_data` (touts only), `no_ext_data` (money only — read the
