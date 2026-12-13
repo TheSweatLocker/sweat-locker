@@ -476,6 +476,32 @@ def remap_onto_swapped_fixture(finals: list, existing: dict,
             if (row.get('home_team') == o['away_team']
                     and row.get('away_team') == o['home_team']):
                 cands.append(row)
+        # ══ 2026-12-13 · A STRAY TWIN MAKES THE TIE, AND REFUSING COSTS
+        #    A THIRD ROW ══════════════════════════════════════════════
+        # Refusing here is not neutral: the game falls through to the
+        # INSERT path, which is how Murray St./Santa Clara ended up with
+        # THREE rows for one game (ours 12-12 lined, a stray 12-13 twin,
+        # and ESPN's flipped 12-12 insert carrying the only score).
+        #
+        # The tie is manufactured by that stray twin. `game_id` embeds a
+        # date and it drifts +1 day on 244 of 1,963 rows (a UTC rollover
+        # on a late tip; measured 2026-12-13, never -1), so the odds pull
+        # can file the same fixture on two adjacent dates and the +-1 day
+        # window above then matches both.
+        #
+        # ESPN's `game_date` is the ET one -- the date grade_public_receipts
+        # shares with context (see the R166 note above) -- so an EXACT date
+        # match names the real row. ONLY an exact match breaks the tie:
+        # two rows on the same date, or none on it, still refuse. Measured
+        # 11 such pairs since 10-01, 4 of them double-counted in records.
+        if len(cands) > 1:
+            exact = [c for c in cands
+                     if str(c.get('game_date'))[:10] == str(o['game_date'])[:10]]
+            if len(exact) == 1:
+                print(f'  ~ {o["game_id"]}: {len(cands)} stored rows claim '
+                      f'this fixture — exact game_date {o["game_date"]} '
+                      f'names one')
+                cands = exact
         if len(cands) != 1:
             if len(cands) > 1:
                 print(f'  ! {o["game_id"]}: {len(cands)} stored rows claim '
