@@ -181,7 +181,16 @@ def _load():
             params={'select': 'fighter_url,fighter_name,opponent_url,fight_date,'
                               'round,time,sig_strikes_landed,sig_strikes_attempted,'
                               'takedowns_landed,takedowns_attempted',
-                    'limit': str(page), 'offset': str(off)}, timeout=90)
+                    'limit': str(page), 'offset': str(off),
+                    # ORDER IS LOAD-BEARING, not cosmetic. offset paging
+                    # over an UNORDERED result is unstable the moment
+                    # anything writes to the table: rows shift between
+                    # pages, so one can be read twice and another missed.
+                    # Caught 2026-12-12 reading this table while
+                    # ufc_build_history_espn.py was inserting -- the row
+                    # count moved 7,401 -> 7,585 mid-read and an audit
+                    # reported a row as its own duplicate.
+                    'order': 'id.asc'}, timeout=90)
         if r.status_code not in (200, 206):
             break
         chunk = r.json()
@@ -336,7 +345,8 @@ def _load_snapshot() -> dict:
             r = requests.get(
                 f'{sb}/rest/v1/ufc_fighter_stats', headers=h,
                 params={'select': 'fighter_name,' + ','.join(RATE_KEYS),
-                        'limit': '1000', 'offset': str(off)}, timeout=60)
+                        'limit': '1000', 'offset': str(off),
+                        'order': 'id.asc'}, timeout=60)
             if r.status_code not in (200, 206):
                 break
             chunk = r.json()
