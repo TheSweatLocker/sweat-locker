@@ -66,6 +66,33 @@ LEAGUE_SLUG = {
     'NCAAF': 'college-football', 'NCAAB': 'college-basketball',
 }
 
+#: CBS serves the picks page under TWO different path shapes, and neither
+#: one is universal. Measured live 2026-12-13, after Andy supplied
+#: https://www.cbssports.com/nfl/picks/experts/ :
+#:
+#:     /<slug>/expert-picks/      college-basketball 30 rows · nba 6 ·
+#:                                nhl 4 · mlb 0 (offseason)
+#:                                college-football **404**
+#:     /<slug>/picks/experts/     nfl 18 rows · college-football **14**
+#:                                every other slug **404**
+#:
+#: So the two football properties live at /picks/experts/ and the rest at
+#: /expert-picks/. NFL worked under the old single pattern ONLY because
+#: CBS 301s /nfl/expert-picks/ -> /nfl/picks/experts/; college-football
+#: has no such redirect, which is the whole reason cbs produced ZERO NCAAF
+#: picks all season while the module blamed a between-seasons 404.
+#:
+#: Both are tried, preferred shape first, because a 404 on one shape is
+#: exactly how this hid: a single hardcoded path cannot tell "this sport
+#: moved" from "no page this week"
+#: ([[feedback_a_dead_source_in_a_hardcoded_subset]]).
+PICKS_PATHS = {
+    'NFL':   ('picks/experts', 'expert-picks'),
+    'NCAAF': ('picks/experts', 'expert-picks'),
+}
+#: Everything not named above: the older shape first.
+PICKS_PATHS_DEFAULT = ('expert-picks', 'picks/experts')
+
 #: A status that means the game is over. Anything here and the row is
 #: skipped rather than stored.
 _FINAL_MARKERS = ('final', 'postponed', 'canceled', 'cancelled')
@@ -148,20 +175,32 @@ def fetch_cbs_generic(sport: str, slate: list, game_date: str,
         # A sport we have not mapped returns an empty success, matching
         # covers' behaviour, so an unmapped sport is not an error.
         return [], 200
-    url = f'{BASE}/{slug}/expert-picks/'
-    try:
-        r = requests.get(url, headers=UA, timeout=20)
-    except requests.RequestException as e:
-        print(f'  cbs {sport}: fetch failed {type(e).__name__}: {e}')
-        return [], 0
-    if r.status_code != 200:
-        # Say it. CBS 404s /college-football/expert-picks/ outright
-        # between the end of the regular season and the bowls, and a
-        # bare `return` made that indistinguishable from a quiet day
-        # ([[feedback_a_row_is_not_a_read]]).
-        print(f'  cbs {sport}: {url} returned {r.status_code} — no picks '
-              f'page for this sport right now')
-        return [], r.status_code
+    paths = PICKS_PATHS.get(str(sport).upper(), PICKS_PATHS_DEFAULT)
+    r = None
+    url = ''
+    tried = []
+    for _pat in paths:
+        url = f'{BASE}/{slug}/{_pat}/'
+        try:
+            r = requests.get(url, headers=UA, timeout=20)
+        except requests.RequestException as e:
+            print(f'  cbs {sport}: fetch failed {type(e).__name__}: {e}')
+            return [], 0
+        tried.append(f'{_pat}={r.status_code}')
+        if r.status_code == 200:
+            break
+    if r is None or r.status_code != 200:
+        # Say it, and say WHICH shapes were tried. A bare `return` made a
+        # moved page indistinguishable from a quiet day
+        # ([[feedback_a_row_is_not_a_read]]), and naming only one path made
+        # it look like the sport had no page when it had simply moved.
+        print(f'  cbs {sport}: no picks page — tried {", ".join(tried)}')
+        return [], (r.status_code if r is not None else 0)
+    if len(tried) > 1:
+        # The preferred shape 404'd and the alternate served. Worth a line:
+        # it means CBS moved this sport's page and the map is now stale.
+        print(f'  cbs {sport}: served from the ALTERNATE path shape '
+              f'({url}) — tried {", ".join(tried)}; update PICKS_PATHS')
 
     soup = BeautifulSoup(r.text, 'html.parser')
     body = soup.find('div', class_='picks-tbody')
