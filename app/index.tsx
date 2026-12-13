@@ -6949,20 +6949,35 @@ const fetchDawgOfDay = async () => {
 const fetchPotdHistory = async () => {
   setPotdHistoryLoading(true);
   try {
-    // 2026-09-06 bumped 14 → 120 days so the calendar month picker in the
-    // Receipts tab can scroll back through prior months without a re-fetch.
-    // 120 days ≈ 4 months of history, enough for a typical launch-era
-    // audit; if we cap the App Store memory footprint later, revisit.
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - 120);
-    const cutoffStr = cutoff.toISOString().slice(0, 10);
+    // ══ 2026-12-13 · THE CALENDAR COULD ONLY SEE HALF THE RECORD ══
+    // This was a 120-day window ("≈ 4 months, enough for a typical
+    // launch-era audit"). Measured on daily_best_bet_history, 220 rows
+    // back to 2026-04-10: 99 of them fall outside 120 days, so the
+    // calendar showed 54-43-0 (n=97) while the POTD lifetime record is
+    // 103-86-4 (n=193). The month pager's `canBack` bound is derived
+    // from the OLDEST ROW FETCHED, so April through mid-August were not
+    // merely off-screen -- they were unreachable, and the calendar
+    // silently disagreed with the record shown above it.
+    //
+    // Same complaint shape as 2026-11-03 ("the entirety of October is
+    // missing, what about previous months as well"), which was fixed by
+    // removing the sport filter. The date cap survived that fix.
+    //
+    // The whole table is ~220 small rows and grows by one a day, so
+    // there is nothing to window for. Ordered DESCENDING and reversed
+    // rather than ascending, because PostgREST caps a response at 1000
+    // rows: ascending would one day silently drop the NEWEST days and
+    // leave a calendar that looks complete. Descending degrades the
+    // other way -- the deep past thins first, visibly, via canBack.
     const {data, error} = await supabase
       .from('daily_best_bet_history')
       .select('bet_date,sport,game,lean,result,sweat_score,odds_american,resolved_at')
-      .gte('bet_date', cutoffStr)
-      .order('bet_date', {ascending: true});
+      .order('bet_date', {ascending: false})
+      .limit(1000);
     if (error) console.warn('[Receipts] potd history fetch error:', error.message);
-    if (data) setPotdHistory(data);
+    // Downstream expects ascending (potdRows[0] is read as the oldest row
+    // to decide whether the pager can page back).
+    if (data) setPotdHistory([...data].reverse());
   } catch (e) {
     console.warn('[Receipts] potd history unexpected error:', e);
   } finally {
@@ -18646,7 +18661,13 @@ setJerryHistory(prev => {
                         dateKey: key,
                         result: primary?.result || null,
                         rows: dayRows,
-                        isToday: key === today.toISOString().slice(0,10),
+                        // ET, not toISOString(): `today` is LOCAL midnight, so
+                        // converting it to UTC shifts the date back a day for any
+                        // user east of UTC and highlighted YESTERDAY. The rest of
+                        // the app already uses this en-CA/New_York form, and the
+                        // POTD's own bet_date is an ET date.
+                        isToday: key === new Date().toLocaleDateString(
+                          'en-CA', {timeZone: 'America/New_York'}),
                         isFuture: new Date(key + 'T00:00:00') > today,
                       });
                     }

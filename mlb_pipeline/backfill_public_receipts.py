@@ -1152,11 +1152,49 @@ def backfill_sweat_card(dry_run: bool = False) -> int:
 
 # ─── Source: daily_best_bet_history (POTD) ─────────────────────────
 
+#: A POTD result that is still open. 'Pending' is the trap: it is what
+#: apply_owner_card_to_blob writes for an undecided pick, and it is TRUTHY,
+#: so `if r.get('result')` waved it straight through on the first attempt
+#: at this gate and re-froze 2026-12-13 with the engine's pick. Measured
+#: on daily_best_bet_history: Win 103, Loss 86, no-pick 23, Push 4,
+#: Void 3, Pending 1. 'no-pick' is a SETTLED outcome -- a declared rest
+#: day -- and keeps its receipt, as it had on 12-03 and 12-04.
+POTD_OPEN_RESULTS = frozenset({'', 'none', 'null', 'pending'})
+
+
+def potd_is_graded(rec: dict) -> bool:
+    """True if this POTD can no longer be re-curated, so a frozen receipt
+    is safe to write."""
+    return str((rec or {}).get('result') or '').strip().lower() \
+        not in POTD_OPEN_RESULTS
+
+
 def backfill_potd(dry_run: bool = False) -> int:
     """Pick of the Day — 132 rows back to 2026-04-10, already graded
     (70-52-4). The deepest graded record we hold anywhere."""
     from public_receipt import potd_rows
     recs = list(paged(f'{SB}/rest/v1/daily_best_bet_history?select=*'))
+    # ══ 2026-12-13 · AN UNGRADED POTD IS STILL CHANGEABLE ═══════════
+    # A receipt is frozen on first write (screen_for_write is
+    # first-write-wins and pick_label cannot be PATCHed), but the POTD is
+    # hand-curated DURING the day: on 12-12 the engine wrote "No Play
+    # (discipline pass)" at 04:25 and Andy set Boston University -4.5 at
+    # 17:49, so the record kept the engine's no-play over a pick that WON
+    # and no later run could correct it.
+    #
+    # The existing future-date guard does not cover this, because the
+    # owner sets TODAY's pick, and today is not "after today". Gating on
+    # the result instead of the date closes it at the right boundary: a
+    # graded POTD can no longer change, an ungraded one can. Every POTD
+    # receipt that existed before this gate carried a result, so nothing
+    # is lost -- and the headline record reads
+    # daily_best_bet_history directly, so it never depended on these rows.
+    _ungraded = [r for r in recs if not potd_is_graded(r)]
+    recs = [r for r in recs if potd_is_graded(r)]
+    if _ungraded:
+        print(f'  holding {len(_ungraded)} ungraded POTD '
+              f'({", ".join(str(r.get("bet_date")) for r in _ungraded[:4])}'
+              f'): the pick can still be re-curated and a receipt cannot')
     rows = potd_rows(recs)
     n = upsert_batch(rows, dry_run)
     print(f'  potd: {n}/{len(rows)} receipts from daily_best_bet_history')
