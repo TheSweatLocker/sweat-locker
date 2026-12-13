@@ -324,6 +324,150 @@ def _et_today_date() -> date:
         return (now_utc - timedelta(hours=5)).date()
 
 
+
+# ══ 2026-12-13 · THE RECAP IS A THIRD FROZEN COPY ═════════════════════
+# Andy: "grade murray state play yesterday recap in sweat card."
+#
+# Murray St. -3.5 (12-12) graded WIN in public_receipts AND in
+# sweat_card_2026-12-12 itself (9-3, resolved 12). But the TODAY card
+# carries `yesterday_recap`, a SNAPSHOT of yesterday copied at build
+# time, and that copy still read:
+#       Murray St. -3.5 -> "Pending"
+#       top_8_summary    -> 8-3, pending 1, resolved 11
+# So the home screen showed 8-3 for a 9-3 night, and the play he won read
+# as ungraded.
+#
+# This is the same class of bug this script was written for, one level
+# deeper: the figures live in THREE places (receipts, the day's own card
+# row, and the next day's recap snapshot) and only the first two were
+# ever re-resolved. Any play that settles after the next card is built
+# lands here, so it recurs daily rather than being a one-off.
+#
+# The recap describes date-1, so it is resolved against THAT date's
+# lookup, not the row's own. Results and the rollup only -- composition,
+# order and shape are left exactly as built.
+_RECAP_SUBKEYS = ('potd', 'dawg')
+
+
+def refresh_recap(blob: dict) -> tuple[list, dict | None, str | None]:
+    """Fill Pending grades inside blob['yesterday_recap'].
+
+    -> (fixes, new_summary, recap_date). Mutates `blob` in place.
+    Returns ([], None, date) when there is nothing pending to settle.
+    """
+    rec = blob.get('yesterday_recap')
+    if not isinstance(rec, dict):
+        return [], None, None
+    rdate = str(rec.get('date') or '')[:10]
+    if not rdate:
+        return [], None, None
+    rpicks = [x for x in (rec.get('top_8') or []) if isinstance(x, dict)]
+    subs = [rec[k] for k in _RECAP_SUBKEYS if isinstance(rec.get(k), dict)]
+    cands = rpicks + subs
+    if not cands:
+        return [], None, rdate
+    if not any(str(x.get('result') or '').strip().lower() in _PENDING
+               for x in cands):
+        return [], None, rdate
+    look = build_lookup(rdate)
+    side_look = build_side_lookup(rdate)
+    # ── the recap entries carry NO `sport`, and `pick` instead of `label` ──
+    # resolve_pick keys on (sport, label) / (sport, game, label), so an
+    # entry with neither resolves to None no matter how well the receipt
+    # is graded -- which is why Murray St. sat Pending with its own key
+    # ('NCAAB', 'murray st. -3.5') sitting in side_look. The recap's
+    # trimmed shape (game/rank/tier/type/label/result) is what the app
+    # reads, so rather than widen it, derive the sport from side_look and
+    # resolve against a COPY. AMBIGUOUS LABELS ARE SKIPPED, not guessed:
+    # if one label appears under two sports we cannot know which game
+    # settled it. potd/dawg name the play `pick`, so that is mapped too.
+    by_label: dict = {}
+    for key in side_look:
+        if isinstance(key, tuple) and len(key) >= 2:
+            by_label.setdefault(str(key[-1]), set()).add(str(key[0]))
+    fixes = []
+    for x in cands:
+        if str(x.get('result') or '').strip().lower() not in _PENDING:
+            continue
+        probe = dict(x)
+        if not probe.get('label') and probe.get('pick'):
+            probe['label'] = probe['pick']
+        if not probe.get('sport'):
+            sports = by_label.get(_norm_label(probe.get('label')) or '', set())
+            if len(sports) == 1:
+                probe['sport'] = next(iter(sports))
+        nv = resolve_pick(probe, look, side_look)
+        if nv:
+            fixes.append((x.get('label') or x.get('pick'),
+                          x.get('result'), nv))
+            x['result'] = nv
+    if not fixes:
+        return [], None, rdate
+    w = sum(1 for x in rpicks if str(x.get('result')).lower() == 'win')
+    l = sum(1 for x in rpicks if str(x.get('result')).lower() == 'loss')
+    pu = sum(1 for x in rpicks if str(x.get('result')).lower() == 'push')
+    still = sum(1 for x in rpicks
+                if str(x.get('result') or '').strip().lower() in _PENDING)
+    new = {'wins': w, 'losses': l, 'pushes': pu, 'pending': still,
+           'resolved': w + l + pu}
+    rec['top_8_summary'] = new
+    return fixes, new, rdate
+
+
+def verify_recap(key: str, want: dict) -> tuple[bool, str]:
+    """Independent GET: assert each recap label reads its new result."""
+    r = requests.get(f'{SB}/rest/v1/jerry_cache', headers=H, timeout=60,
+                     params={'select': 'data', 'cache_key': f'eq.{key}'})
+    if r.status_code != 200 or not r.json():
+        return False, f'recap readback HTTP {r.status_code}'
+    data = r.json()[0].get('data')
+    if isinstance(data, str):
+        data = json.loads(data)
+    rec = (data or {}).get('yesterday_recap') or {}
+    got = {}
+    for x in (rec.get('top_8') or []):
+        if isinstance(x, dict):
+            got[_norm_label(x.get('label') or x.get('pick'))] = \
+                str(x.get('result') or '')
+    for k in _RECAP_SUBKEYS:
+        x = rec.get(k)
+        if isinstance(x, dict):
+            got[_norm_label(x.get('label') or x.get('pick'))] = \
+                str(x.get('result') or '')
+    bad = [(lbl, got.get(lbl), wnt) for lbl, wnt in want.items()
+           if got.get(lbl) != wnt]
+    if bad:
+        lbl, g, wnt = bad[0]
+        return False, (f'{len(bad)} recap pick(s) wrong, e.g. {lbl!r} reads '
+                       f'{g!r}, wanted {wnt!r}')
+    return True, ''
+
+
+
+def _write_blob(key: str, blob: dict, rec_fixes: list, apply: bool) -> bool:
+    """PATCH a blob whose ONLY change is inside yesterday_recap.
+
+    Separate from the main write because the main one asserts
+    top_8_summary, which a recap-only change does not touch. Verified by
+    an independent GET on the recap labels (a 204 has no body and a
+    trigger can echo the pre-write row -- see verify_write above).
+    """
+    if not apply:
+        print('    [DRY RUN] recap not written')
+        return False
+    want = {_norm_label(lbl): now for lbl, _was, now in rec_fixes}
+    pr = requests.patch(f'{SB}/rest/v1/jerry_cache', headers=H_W, timeout=60,
+                        params={'cache_key': f'eq.{key}'},
+                        data=json.dumps({'data': blob}))
+    if pr.status_code not in (200, 204):
+        print(f'    RECAP WRITE FAILED HTTP {pr.status_code}')
+        return False
+    ok, why = verify_recap(key, want)
+    print('    recap written and verified by read-back' if ok
+          else f'    RECAP WRITE UNVERIFIED: {why}')
+    return ok
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--days', type=int, default=35)
@@ -362,11 +506,30 @@ def main() -> int:
         # top_8_summary below.
         uni_picks = [p for p in (blob.get('unified_top_picks') or [])
                      if isinstance(p, dict)]
+        # 2026-12-13 · the recap is refreshed FIRST and unconditionally.
+        # It describes date-1, so the row's own top_8 being all-Pending
+        # (normal for today's card, pre-tip) must not skip it -- which
+        # every `continue` below would have done.
+        rec_fixes, rec_sum, rec_date = refresh_recap(blob)
+        if rec_fixes:
+            print(f'{d}: yesterday_recap ({rec_date}) -> '
+                  f'{rec_sum["wins"]}-{rec_sum["losses"]} '
+                  f'({rec_sum["pending"]}P)')
+            for lbl, was, now in rec_fixes:
+                print(f'    recap  {str(lbl)[:38]:38s} {was} -> {now}')
         if not picks and not fb_picks and not uni_picks:
+            if rec_fixes:
+                _write_blob(key, blob, rec_fixes, args.apply)
+                changed_rows += 1
+                changed_picks += len(rec_fixes)
             continue
         pending = [p for p in picks + fb_picks + uni_picks
                    if str(p.get('result') or '').strip().lower() in _PENDING]
         if not pending:
+            if rec_fixes:
+                _write_blob(key, blob, rec_fixes, args.apply)
+                changed_rows += 1
+                changed_picks += len(rec_fixes)
             continue
         look = build_lookup(d)
         side_look = build_side_lookup(d)
@@ -378,6 +541,10 @@ def main() -> int:
                 p['result'] = nv
         if not fixed:
             print(f'{d}: {len(pending)} pending, none resolvable')
+            if rec_fixes:
+                _write_blob(key, blob, rec_fixes, args.apply)
+                changed_rows += 1
+                changed_picks += len(rec_fixes)
             continue
         w = sum(1 for p in picks if str(p.get('result')).lower() == 'win')
         l = sum(1 for p in picks if str(p.get('result')).lower() == 'loss')
