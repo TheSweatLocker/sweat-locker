@@ -90,6 +90,7 @@ H_WRITE = {**H_READ, 'Content-Type': 'application/json',
 
 ESPN = 'http://sports.core.api.espn.com/v2/sports/mma/leagues/ufc'
 DELAY = 0.15
+DUP_DAYS = 2        # ESPN/ufcstats date drift, measured; see is_dup
 CKPT = Path(__file__).with_name('.ufc_history_espn_ckpt.json')
 SESS = requests.Session()
 
@@ -125,30 +126,64 @@ def get(url: str):
     return None
 
 
+def _fid(u: str) -> str:
+    """The fighter id out of a ufcstats url.
+
+    ufcstats serves the same fighter at both www.ufcstats.com and the bare
+    host, and the stored rows use the www form. Comparing full urls reads
+    those two spellings as two different fighters.
+    """
+    return (u or '').rsplit('fighter-details/', 1)[-1].strip().lower()
+
+
 def load_url_index() -> dict:
-    """normalised name -> ufcstats fighter_url. Ambiguous names dropped."""
-    by: dict[str, set] = {}
-    for off in range(0, 8000, 1000):
-        r = requests.get(f'{SB}/rest/v1/ufc_fighter_stats', headers=H_READ,
-                         params={'select': 'fighter_name,fighter_url',
-                                 'fighter_url': 'not.is.null',
-                                 'limit': '1000', 'offset': str(off),
-                                 'order': 'id.asc'},
-                         timeout=60)
-        if r.status_code not in (200, 206):
-            break
-        chunk = r.json()
-        if not chunk:
-            break
-        for f in chunk:
-            nm = norm(f.get('fighter_name') or '')
-            if nm:
-                by.setdefault(nm, set()).add(f['fighter_url'])
-        if len(chunk) < 1000:
-            break
-    amb = sum(1 for v in by.values() if len(v) > 1)
-    out = {k: next(iter(v)) for k, v in by.items() if len(v) == 1}
-    print(f'  url index: {len(out)} unique names ({amb} ambiguous, refused)')
+    """normalised name -> ufcstats fighter_url. Ambiguous names dropped.
+
+    The index is built from ufc_fighter_stats AND ufc_fighter_history on
+    purpose. stats holds at most one row per fighter_name, so a name shared
+    by two real fighters is NOT ambiguous there -- this guard printed
+    "0 ambiguous, refused" over 4,466 rows and never had anything to drop.
+    history does hold both fighters, so folding it in is what makes the
+    guard able to fire at all.
+
+    Measured 2026-12-12: 'bruno silva' is two fighters (flyweight
+    294aa73dbf37d281, middleweight 12ebd7d157e91701). stats carries only
+    the middleweight, so 12 of the flyweight's bouts were written under the
+    middleweight's url -- corrupting BOTH as-of timelines. A refused name
+    means that fighter gets no new rows, which is the safe failure: a
+    missing fight reads as thin history, a mis-attributed one reads as fact.
+    """
+    by: dict[str, dict] = {}
+
+    def add(nm: str, url: str) -> None:
+        if nm and url:
+            by.setdefault(nm, {})[_fid(url)] = url
+
+    for table, name_col in (('ufc_fighter_stats', 'fighter_name'),
+                            ('ufc_fighter_history', 'fighter_name')):
+        for off in range(0, 40000, 1000):
+            r = requests.get(f'{SB}/rest/v1/{table}', headers=H_READ,
+                             params={'select': f'{name_col},fighter_url',
+                                     'fighter_url': 'not.is.null',
+                                     'limit': '1000', 'offset': str(off),
+                                     'order': 'id.asc'},
+                             timeout=60)
+            if r.status_code not in (200, 206):
+                break
+            chunk = r.json()
+            if not chunk:
+                break
+            for f in chunk:
+                add(norm(f.get(name_col) or ''), f.get('fighter_url'))
+            if len(chunk) < 1000:
+                break
+
+    refused = sorted(k for k, v in by.items() if len(v) > 1)
+    out = {k: next(iter(v.values())) for k, v in by.items() if len(v) == 1}
+    print(f'  url index: {len(out)} unique names '
+          f'({len(refused)} ambiguous, refused)')
+    for nm in refused:
+        print(f'    REFUSED (name maps to {len(by[nm])} fighters): {nm}')
     return out
 
 
@@ -186,17 +221,24 @@ def load_existing() -> dict:
 
 def is_dup(seen: dict, url: str, d: dt.date,
            opp_url: str | None, opp_name: str) -> bool:
-    """Same fighter, within a day, AND the same opponent.
+    """Same fighter, within DUP_DAYS days, AND the same opponent.
 
     Opponent equality is what separates a duplicate from a legitimate
     second bout on a tournament night -- see the module note.
+
+    The window is 2 days, not 1: ESPN stamps UTC while ufcstats recorded
+    the local card date, and the drift is not always under a day. Measured
+    2026-12-12 on 'UFC Fight Night: Smith vs. Clark' (ufcstats 2020-11-28,
+    ESPN 2020-11-30) -- a 1-day window let two fights in twice. Two bouts
+    between the SAME pair 2 days apart do not happen; a one-night
+    tournament is different opponents, which the opponent check handles.
     """
     on = norm(opp_name or '')
     for e, e_opp_url, e_opp_name in seen.get(url, ()):
-        if abs((e - d).days) > 1:
+        if abs((e - d).days) > DUP_DAYS:
             continue
         if opp_url and e_opp_url:
-            if opp_url == e_opp_url:
+            if _fid(opp_url) == _fid(e_opp_url):
                 return True
             continue
         if on and e_opp_name and on == e_opp_name:
