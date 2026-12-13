@@ -1188,12 +1188,42 @@ SOURCES = {
     'dawg':             lambda sport, dry: backfill_dawg(dry),
 }
 
+# ══ 2026-12-13 · FIVE OF THESE EIGHT IGNORE `sport` ═════════════════
+# Read the lambdas: daily_degen, sharp_card, sweat_card, potd and dawg
+# never pass `sport` through -- those surfaces are cross-sport by
+# construction. The scheduled step loops seven sports, so each of the
+# five did the SAME work seven times, and each one calls
+# screen_for_write, which reads the whole existing-receipt window to
+# dedupe. That is 35 full-window reads a run where 5 would do.
+#
+# It also explains a confusing shape in the data: a POTD or Sweat Card
+# receipt is written during whichever sport's iteration happens to reach
+# it first, so its presence says nothing about the sport in the loop.
+# Before 2026-12-12 the UFC/NCAAB/NCAAF iterations died on the first
+# source, which is why those three sports still had potd and sweat_card
+# receipts while having no game_read ones.
+#
+# Declared here rather than in the workflow so the knowledge lives with
+# the lambdas it describes -- a hardcoded list in YAML is what left NBA
+# and UFC at 0 receipts on 2026-10-20.
+SPORT_AGNOSTIC_SOURCES = frozenset({
+    'daily_degen', 'sharp_card', 'sweat_card', 'potd', 'dawg',
+})
+
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--sport', default='MLB', choices=['MLB', 'NFL', 'NCAAF', 'NBA', 'NHL', 'NCAAB', 'UFC'])
     p.add_argument('--source', choices=list(SOURCES.keys()) + ['all'], default='all')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--no-globals', action='store_true',
+                   help='skip the five cross-sport sources '
+                        '(daily_degen, sharp_card, sweat_card, potd, dawg). '
+                        'Use inside a per-sport loop; pair with one '
+                        '--globals-only call so they still run once.')
+    p.add_argument('--globals-only', action='store_true',
+                   help='run ONLY the five cross-sport sources. --sport is '
+                        'then irrelevant to what gets written.')
     p.add_argument('--include-board-only', action='store_true',
                    help='write a prop_jerry receipt for every read row, '
                         'including props the publishable view excludes. '
@@ -1235,9 +1265,17 @@ def main():
     # never ran -- the `|| echo` defect that script exists to kill. So
     # the failures are collected, every source still runs, and the exit
     # code is nonzero at the end if any of them failed.
+    if args.no_globals and args.globals_only:
+        raise SystemExit('  ✗ --no-globals and --globals-only are '
+                         'contradictory; pick one')
+
     failed = []
     if args.source == 'all':
         for name, fn in SOURCES.items():
+            if args.no_globals and name in SPORT_AGNOSTIC_SOURCES:
+                continue
+            if args.globals_only and name not in SPORT_AGNOSTIC_SOURCES:
+                continue
             try:
                 fn(args.sport, args.dry_run)
             except (Exception, SystemExit) as e:

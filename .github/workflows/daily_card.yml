@@ -763,9 +763,17 @@ jobs:
           # shape as the kickoff_utc SELECT and the ctx chain that ended
           # at NHL: a per-sport list that someone has to remember to
           # extend. NCAAB added now rather than on 11-03.
+          # ══ 2026-12-13 · FIVE OF THE EIGHT SOURCES IGNORE `sport` ══
+          # daily_degen, sharp_card, sweat_card, potd and dawg are
+          # cross-sport by construction (read the lambdas in SOURCES).
+          # Looping them over seven sports did the same work seven times,
+          # and each call reads the whole receipt window to dedupe -- 35
+          # full-window reads a run where 5 would do. Split so the
+          # per-sport sources loop and the cross-sport ones run once.
           for S in MLB NFL NCAAF NHL NBA NCAAB UFC; do
-            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh"               --label "backfill_public_receipts.py ($S)"               python backfill_public_receipts.py --sport "$S" --days 14 || true
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh"               --label "backfill_public_receipts.py ($S)"               python backfill_public_receipts.py --sport "$S" --days 14 --no-globals || true
           done
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh"             --label "backfill_public_receipts.py (cross-sport surfaces)"             python backfill_public_receipts.py --days 14 --globals-only || true
 
       # ══ 2026-10-13 · ignore-duplicates CANNOT DELIVER A LATE GRADE ══
       # The step above writes with Prefer: resolution=ignore-duplicates, which
