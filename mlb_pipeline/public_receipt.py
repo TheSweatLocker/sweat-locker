@@ -1253,14 +1253,54 @@ def _effective_market(row: dict) -> str:
     return str(bm or _bet_market(row.get('pick_label')) or m).lower()
 
 
+#: A POTD result that still leaves the pick open to re-curation.
+#: 'Pending' is the live value jerry_anchor_potd writes; '' / None appear on
+#: rows mirrored before a result column existed.
+POTD_OPEN_RESULTS = frozenset({'', 'none', 'null', 'pending'})
+
+
+def potd_is_graded(rec: dict) -> bool:
+    """True once this POTD can no longer be re-curated.
+
+    NOT a truthiness check on `result`, and that distinction is the whole
+    point: `'Pending'` is a truthy string, so `if rec.get('result')` passes an
+    undecided pick straight through. That exact slip re-froze 2026-12-13 with
+    the engine's pick on the first attempt at this gate.
+    """
+    return str((rec or {}).get('result') or '').strip().lower() \
+        not in POTD_OPEN_RESULTS
+
+
 def potd_rows(records: list, game_date: str | None = None) -> list[dict]:
     """Pick of the Day, from daily_best_bet_history rows.
 
     Shape (verified, 132 rows back to 2026-04-10): bet_date, sport, game,
     lean, sweat_score, odds_american, result, narrative. One POTD per
     day, so bet_date alone is a sufficient source_id.
+
+    ══ 2026-12-13 · AN UNGRADED POTD IS STILL CHANGEABLE ═══════════════
+    Ungraded rows are HELD, not written, and the gate lives here rather
+    than in either caller because there are two of them.
+
+    `source_id` is `potd:<date>` — keyed on the date ALONE, because there is
+    one POTD a day. Combined with first-write-wins screening and a
+    `pick_label` that cannot be PATCHed once published, whoever writes first
+    owns the record for that date permanently.
+
+    And the engine always writes first. Measured on 2026-12-13: receipt 5552424
+    "SEA ATS -9.5 (Jerry 73/100)" was written at 05:30:43Z by
+    jerry_anchor_potd's live capture, with `result='Pending'` — hours before
+    Andy curates. Had he then declared a different POTD, log_owner_card would
+    have presented the same `potd:2026-12-13` source_id, lost first-write-wins,
+    and his pick would have been silently absent from the record while the
+    app showed it. On 12-12 the engine wrote "No Play (discipline pass)" at
+    04:25 and Andy set Boston University -4.5 at 17:49 — which WON.
+
+    A receipt is a settled fact. Until the POTD is graded it is still a draft,
+    so there is nothing to freeze.
     """
     out = []
+    held = []
     for rec in records or []:
         if not isinstance(rec, dict):
             continue
@@ -1268,6 +1308,9 @@ def potd_rows(records: list, game_date: str | None = None) -> list[dict]:
         sport = str(rec.get('sport') or 'MLB').upper()
         lean = rec.get('lean')
         if not gd or not lean:
+            continue
+        if not potd_is_graded(rec):
+            held.append(gd)
             continue
         out.append({
             'sport': sport,
@@ -1287,6 +1330,9 @@ def potd_rows(records: list, game_date: str | None = None) -> list[dict]:
                 'captured_by': 'jerry_anchor_potd',
             },
         })
+    if held:
+        print(f'  holding {len(held)} ungraded POTD ({", ".join(held[:4])}): '
+              f'the pick can still be re-curated and a receipt cannot')
     return out
 
 

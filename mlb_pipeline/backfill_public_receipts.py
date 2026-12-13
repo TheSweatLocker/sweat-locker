@@ -1159,14 +1159,13 @@ def backfill_sweat_card(dry_run: bool = False) -> int:
 #: on daily_best_bet_history: Win 103, Loss 86, no-pick 23, Push 4,
 #: Void 3, Pending 1. 'no-pick' is a SETTLED outcome -- a declared rest
 #: day -- and keeps its receipt, as it had on 12-03 and 12-04.
-POTD_OPEN_RESULTS = frozenset({'', 'none', 'null', 'pending'})
-
-
-def potd_is_graded(rec: dict) -> bool:
-    """True if this POTD can no longer be re-curated, so a frozen receipt
-    is safe to write."""
-    return str((rec or {}).get('result') or '').strip().lower() \
-        not in POTD_OPEN_RESULTS
+# 2026-12-13: this gate now lives in public_receipt alongside potd_rows,
+# because jerry_anchor_potd's LIVE capture goes through potd_rows and never
+# touched this module — so gating only here left the engine free to freeze an
+# ungraded POTD at 05:30Z and block Andy's own pick for the rest of the day.
+# Imported rather than re-declared: two copies of a predicate is how the two
+# writers diverged in the first place.
+from public_receipt import POTD_OPEN_RESULTS, potd_is_graded  # noqa: F401
 
 
 def backfill_potd(dry_run: bool = False) -> int:
