@@ -304,9 +304,35 @@ def main() -> int:
             'pipelineGenerated': False,
             'result': bb.get('result') or 'Pending',
         })
+        # == 2026-12-13 . A DECLARED PICK IS NOT A NO-PLAY ===============
+        # `bb` starts as the EXISTING blob and .update() only touches the
+        # keys listed above, so the engine's no-play markers survived
+        # underneath a hand-set pick. app/index.tsx tests `noPlay` BEFORE
+        # `game` and returns early (the branch at ~7422 and the render at
+        # ~14139), so on 12-11 and 12-12 the app rendered "REST DAY - no
+        # Play of the Day tonight" while best_bet carried Wichita St. -5.5
+        # and Boston University -4.5 -- both declared, both graded, one a
+        # WIN. The record was right in all five stores; only the screen
+        # was wrong, which is the hardest version to notice.
+        for _stale in ('noPlay', 'noGames', 'noPrime', 'reason'):
+            if _stale in bb:
+                print(f'  cleared engine no-play marker: '
+                      f'{_stale}={bb[_stale]!r}')
+                bb.pop(_stale, None)
         if a.narrative:
             bb['narrative'] = Path(a.narrative).read_text(
                 encoding='utf-8').strip()
+        else:
+            # The engine's REST DAY copy contradicts a declared pick just
+            # as loudly as the flag does, and it is what the card renders.
+            # Drop it rather than publish a pick under "no play tonight";
+            # the app has its own fallback text.
+            _n = str(bb.get('narrative') or '')
+            if ('REST DAY' in _n or 'no Play of the Day' in _n
+                    or 'discipline gate' in _n):
+                print('  cleared the engine REST DAY narrative under a '
+                      'declared pick (pass --narrative to set your own)')
+                bb.pop('narrative', None)
         body = {'data': bb,
                 'narrative': f'Play of the Day: {g.get("matchup")} | '
                              f'{potd["pick"]}'}
@@ -327,10 +353,19 @@ def main() -> int:
         b3 = bc[0]['data']
         if isinstance(b3, str):
             b3 = json.loads(b3)
+        # A 200 does not prove the jsonb moved, and it does not prove the
+        # stale flag LEFT either -- so the read-back checks its absence.
+        _still = [k for k in ('noPlay', 'noGames', 'noPrime')
+                  if b3.get(k)]
         okb = (b3.get('leanDisplay') == potd['pick']
-               and b3.get('anchor') == 'manual_owner_pick')
+               and b3.get('anchor') == 'manual_owner_pick'
+               and not _still)
         print(f'  {bkey}: leanDisplay={b3.get("leanDisplay")!r} '
-              f'anchor={b3.get("anchor")!r} verified={okb}')
+              f'anchor={b3.get("anchor")!r} no_play_markers={_still or "none"} '
+              f'verified={okb}')
+        if _still:
+            print(f'  !! {_still} survived the write -- the app would render '
+                  f'REST DAY over this pick')
         if not okb:
             print('  !! BEST_BET WRITE DID NOT STICK')
             return 1

@@ -25,6 +25,7 @@ from __future__ import annotations
 import sys
 
 from public_receipt import (_bet_market, _effective_market, recover_line,
+                            _SIGNED_LINE_RE,
                             unactionable)
 
 FAILED = []
@@ -153,6 +154,53 @@ check('does NOT read the 76 out of 76ers',
 check('an existing line is never overwritten',
       recover_line({'market': 'total', 'pick_label': 'Under 148.5',
                     'pick_line': 150.5}).get('pick_line'), 150.5)
+
+# ── 5b. recover_line — a hand-set POTD has no market word ───────────────
+# 2026-12-12: these labels are Andy's own, written by hand into
+# daily_best_bet_history. They end in ')' so the trailing anchor misses,
+# and they never say "ATS" so the market-word anchor misses too. pick_line
+# stayed NULL, B142 refused the receipt as ungradeable, and the POTD
+# receipt for 12-07 was never written while the headline record counted
+# the win. The explicit sign is the anchor; the traps below prove it is
+# as narrow as the market word.
+check('recovers a hand-set spread with a score suffix',
+      recover_line({'market': 'potd',
+                    'pick_label': 'Indiana +1.5 (NCAAB 62/100)',
+                    'pick_line': None,
+                    'audit': {'bet_market': 'spread'}}).get('pick_line'),
+      1.5)
+check('recovers a hand-set negative spread with a LEAN suffix',
+      recover_line({'market': 'potd',
+                    'pick_label': 'UMass -2.5 (NCAAF LEAN 61/100)',
+                    'pick_line': None,
+                    'audit': {'bet_market': 'spread'}}).get('pick_line'),
+      -2.5)
+check('does NOT read the 62 out of a "(NCAAB 62/100)" suffix',
+      recover_line({'market': 'potd',
+                    'pick_label': 'Indiana ML (NCAAB 62/100)',
+                    'pick_line': None,
+                    'audit': {'bet_market': 'spread'}}).get('pick_line'),
+      None)
+# The SIGNED anchor must never read a price as a line: `\d{1,2}` caps it
+# below odds range. Asserted on the regex itself, because a PRE-EXISTING
+# behaviour sits in front of it -- _TRAILING_LINE_RE accepts a price that
+# ends the label ("Houston Astros ML -150" -> -150, under the 400 sanity
+# cap) whenever the row claims a line-bearing market. That is older than
+# the signed anchor and is NOT changed here; it is only reachable on a
+# self-contradictory row whose label says ML while its bet_market says
+# spread, so it is recorded rather than silently fixed. See B327.
+check('the signed anchor rejects a negative PRICE',
+      _SIGNED_LINE_RE.search('Houston Astros ML -150'), None)
+check('the signed anchor rejects a positive PRICE',
+      _SIGNED_LINE_RE.search('Yankees ML +130'), None)
+check('the signed anchor still finds a real hand-set spread',
+      _SIGNED_LINE_RE.search('Indiana +1.5 (NCAAB 62/100)').group(1), '+1.5')
+check('does NOT invent a line for a No Play label',
+      recover_line({'market': 'potd',
+                    'pick_label': 'No Play (discipline pass)',
+                    'pick_line': None,
+                    'audit': {'bet_market': 'spread'}}).get('pick_line'),
+      None)
 
 if FAILED:
     print(f'FAILED {len(FAILED)} case(s):')

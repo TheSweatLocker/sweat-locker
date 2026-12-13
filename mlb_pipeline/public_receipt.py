@@ -125,6 +125,26 @@ _AFTER_MARKET_LINE_RE = re.compile(
     r'\b(?:ats|spread|rl|pl|puckline|over|under|o/u)\b\s*'
     r'([-+]?\d+(?:\.\d+)?)(?![\d/])', re.I)
 
+# ══ 2026-12-12 · A HAND-SET POTD HAS NO MARKET WORD ═════════════════
+# The two patterns above need the number either LAST or after a market
+# word. Andy's hand-curated POTD labels satisfy neither: "Indiana +1.5
+# (NCAAB 62/100)" ends in ')' and never says "ATS". So pick_line stayed
+# NULL, B142 refused the receipt as ungradeable, and the POTD receipt
+# for 2026-12-07 was never written while the headline record (computed
+# from daily_best_bet_history, not receipts) counted the win. Same
+# refusal hit 'UMass -2.5 (NCAAF LEAN 61/100)' on 11-04.
+#
+# The explicit SIGN is the anchor here, and it is exactly as strong as
+# the market word: the 76 in "Philadelphia 76ers" and the 62 in
+# "(NCAAB 62/100)" are both unsigned, so neither can match -- which is
+# the FIFTY-FIVE POINT SPREAD trap the comment above describes.
+#
+# `\d{1,2}` caps the magnitude below odds range on purpose. A hand-written
+# label can carry a PRICE ("Team ML -150"), and -150 is a plausible-looking
+# spread that _LINE_SANITY_MAX (400) would wave straight through. Two
+# digits covers every real spread and total-margin; three means odds.
+_SIGNED_LINE_RE = re.compile(r'(?:^|\s)([-+]\d{1,2}(?:\.\d+)?)(?![\d/])')
+
 
 def recover_line(row: dict):
     """Fill pick_line from pick_label where the label carries the number.
@@ -147,6 +167,11 @@ def recover_line(row: dict):
         # it can no more pick the 76 out of "76ers" than the trailing
         # anchor could.
         m = _AFTER_MARKET_LINE_RE.search(_lbl)
+    if not m:
+        # Neither anchor matched: try an explicit sign (a hand-set POTD
+        # label such as "Indiana +1.5 (NCAAB 62/100)"). Tried LAST so it
+        # cannot change what the two anchors above already resolve.
+        m = _SIGNED_LINE_RE.search(_lbl)
     if not m:
         return row
     try:
