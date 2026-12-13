@@ -366,6 +366,43 @@ def fetch_ufc_fights(days: int) -> list[dict]:
             # rather than reach back into the snapshot for one column
             c[f'sub_avg_{suffix}'] = _asof.DEFAULTS.get('sub_avg', 0.3)
         out.append(c)
+
+    # ══ 2026-12-12 · fight_order == 1 IS THE CARD OPENER, NOT THE MAIN ══
+    #
+    # ufc_card_scraper_v3 line ~166 already documents this: "ESPN returns
+    # fights in prelim->main event order, so i==0 is the OPENER not the main
+    # event ... main event is the LAST fight", and ufc_score_card writes
+    # fight_order as `i + 1`. So the MAIN EVENT IS max(fight_order), and the
+    # ufc_5rd_conditioning_a condition's `ctx.fight_order == 1` selected the
+    # 3-round opener -- the one bout on the card that can never go 5.
+    #
+    # Measured over 400 days (191 graded fights, 22 events): the old
+    # condition fired 1 time total, and 0 times on an actual main event.
+    # That is a dead signal wearing a live one's name.
+    #
+    # There is no scheduled-rounds column to read instead. ufc_picks has no
+    # such field, and p_round_4 / p_round_5 are NOT a proxy -- they are
+    # non-zero on 199 of 211 rows, because the round model puts mass in
+    # rounds 4-5 on 3-round fights too (it measures 30.2% against a 44.1%
+    # baseline, so this is that pathology showing up, not a rounds flag).
+    #
+    # condition_expr is evaluated one row at a time and cannot see the rest
+    # of the card, so the card-relative fact has to be precomputed here.
+    # Gaps in the numbering from re-scrape renumbering (documented in
+    # generate_ufc_fight_synthesis ~line 369) do not matter: max() is still
+    # the last fight as long as the last fight is present.
+    _max_order: dict = {}
+    for c in out:
+        _ev, _fo = c.get('event_date'), c.get('fight_order')
+        if _ev is None or _fo is None:
+            continue
+        if _fo > _max_order.get(_ev, -1):
+            _max_order[_ev] = _fo
+    for c in out:
+        _ev, _fo = c.get('event_date'), c.get('fight_order')
+        c['_is_main_event'] = bool(
+            _ev is not None and _fo is not None
+            and _fo == _max_order.get(_ev))
     return out
 
 

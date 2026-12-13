@@ -2440,6 +2440,9 @@ def _flag_to_candidate(market: str, side: str, invert: bool = False) -> Optional
 # CORE: gather + score
 # ═══════════════════════════════════════════════════════════════════════
 
+_UFC_MAIN_ORDER: dict = {}
+
+
 def _enrich_ctx_for_sport(sport: str, ctx: dict) -> dict:
     """Add sport-specific derived fields before signal evaluation.
 
@@ -2498,6 +2501,34 @@ def _enrich_ctx_for_sport(sport: str, ctx: dict) -> dict:
             for k, v in _asof.rates_pct(_r).items():
                 enriched[f'{k}_{suffix}'] = v
             enriched[f'_asof_prior_{suffix}'] = _n
+    except Exception:
+        pass
+
+    # ══ 2026-12-12 · MAIN EVENT IS max(fight_order), NOT fight_order 1 ══
+    # ufc_card_scraper_v3 ~166: ESPN returns prelim->main order and
+    # ufc_score_card writes `i + 1`, so the opener is 1 and the main event
+    # is LAST. ufc_5rd_conditioning_a gated on `fight_order == 1` and so
+    # selected the 3-round opener; measured over 400 days it fired once in
+    # total and never on a real main event. condition_expr sees one row, so
+    # the card-relative fact is precomputed here as it is in
+    # backfill_signal_tiers. Cached per event_date: one extra read per card.
+    try:
+        _ev = ctx.get('event_date') or ctx.get('game_date')
+        _fo = ctx.get('fight_order')
+        if _ev and _fo is not None:
+            _mx = _UFC_MAIN_ORDER.get(_ev, '_miss')
+            if _mx == '_miss':
+                _rr = requests.get(f'{_SB}/rest/v1/ufc_picks',
+                                   headers=_H_READ,
+                                   params={'event_date': f'eq.{_ev}',
+                                           'select': 'fight_order',
+                                           'order': 'fight_order.desc',
+                                           'limit': '1'}, timeout=15)
+                _j = _rr.json() if _rr.status_code in (200, 206) else []
+                _mx = (_j[0].get('fight_order') if _j else None)
+                _UFC_MAIN_ORDER[_ev] = _mx
+            if _mx is not None:
+                enriched['_is_main_event'] = bool(int(_fo) == int(_mx))
     except Exception:
         pass
 
