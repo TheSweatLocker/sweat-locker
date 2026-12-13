@@ -103,6 +103,47 @@ STAT_MAP = {
 NAME_CACHE: dict[str, str] = {}
 
 
+def fight_minutes_of(rnd, clock) -> float | None:
+    """Minutes elapsed, from the finishing round and clock."""
+    if rnd is None or not clock:
+        return None
+    try:
+        mm, ss = str(clock).split(':')
+        return (int(rnd) - 1) * 5 + int(mm) + int(ss) / 60.0
+    except Exception:
+        return None
+
+
+def drop_fabricated_zeros(vals: dict, mins: float | None) -> dict:
+    """Store an absent strike record as absent, not as zero.
+
+    ESPN serves a statistics object whose every value is 0.0 rather than
+    omitting it. Measured 2026-12-12: Alexa Grasso vs Felice Herrig (UFC
+    Fight Night, 2017-02-04) went the full 15 minutes and ESPN reports
+    sigStrikesLanded 0.0 AND sigStrikesAttempted 0.0. Zero LANDED is a
+    real outcome; zero ATTEMPTED over 2+ minutes is not, so that pair is
+    a gap wearing a measurement's clothes.
+
+    Writing it as 0 is what made ufc_asof_rates dilute slpm/sapm: the
+    minutes counted and the strikes did not. The reader now detects this
+    shape too, but the gate belongs here as well -- any other reader of
+    this table would otherwise inherit the same fabricated zero.
+
+    Takedowns are left alone on purpose: 0 attempts over a long fight is
+    ordinary, so only a NULL means absent there.
+    """
+    if mins is None or mins < 2.0:
+        return vals            # a genuine 0/0 is possible in a quick finish
+    sl = vals.get('sig_strikes_landed')
+    sa = vals.get('sig_strikes_attempted')
+    if (sl or 0) == 0 and (sa or 0) == 0:
+        out = dict(vals)
+        out.pop('sig_strikes_landed', None)
+        out.pop('sig_strikes_attempted', None)
+        return out
+    return vals
+
+
 def norm(n: str) -> str:
     n = unicodedata.normalize('NFKD', n or '')
     n = ''.join(c for c in n if not unicodedata.combining(c))
@@ -279,7 +320,7 @@ def main() -> int:
     print(f'events to walk: {len(ev_refs)}')
 
     st_ = dict(fights=0, unresolved=0, dup=0, new=0, nostats=0,
-               inserted=0, no_opp=0, notfinal=0)
+               inserted=0, no_opp=0, notfinal=0, zeroed_strikes=0)
     unresolved_ex, pending = [], []
 
     def flush():
@@ -354,6 +395,10 @@ def main() -> int:
             st_['fights'] += 1
             if not any(s['vals'] for s in side):
                 st_['nostats'] += 1
+            _m = fight_minutes_of(rnd, clock)
+            for _s in side:
+                if drop_fabricated_zeros(_s['vals'], _m) is not _s['vals']:
+                    st_['zeroed_strikes'] += 1
             for i, s in enumerate(side):
                 o = side[1 - i]
                 if not s['url']:
@@ -374,7 +419,8 @@ def main() -> int:
                        'result': result, 'method': method,
                        'round': rnd, 'time': clock,
                        'scraped_at': dt.datetime.now(dt.timezone.utc).isoformat()}
-                row.update(s['vals'])
+                row.update(drop_fabricated_zeros(
+                    s['vals'], fight_minutes_of(rnd, clock)))
                 pending.append(row)
                 seen.setdefault(s['url'], []).append(
                     (cdate, o['url'], norm(o['name'])))
