@@ -810,7 +810,29 @@ set and evaporates out of sample.
 VERIFY: split mlb_pipeline_props on game_date excluding 09-03..09-22,
 pick signals by lift z>=2 on the first half, score the second.
 
-### B40 · `ufc_5rd_conditioning_a` still reads a CURRENT record
+### B323 · `ufc_5rd_conditioning_a` still reads a CURRENT record — **FIXED 2026-12-12**
+
+> Renumbered from **B40** on 2026-12-12: B40 was already taken by the
+> `mlb_pipeline.yml` item below, so this entry was a duplicate from the
+> moment it was filed. I derived "highest is B39" with a grep over this
+> archive file alone; the live list is `BACKLOG_MASTER.md` and it was
+> already at B322. Derive the next ID the way line 20 of that file says
+> to — from the TABLE ROWS only:
+> `grep -oE '^\| \*\*B[0-9]+' docs/BACKLOG_MASTER.md | grep -oE 'B[0-9]+' | sort -u -t B -k2 -n | tail -1`
+>
+> **Resolved the same day.** `signal_sources` row 210 now reads
+> `int(ctx._asof_prior_a or 0) >= 15 and int(ctx._asof_prior_b or 0) < 10`,
+> and the selector moved from `fight_order == 1` (which is the card
+> OPENER) to `ctx._is_main_event`, computed as `max(fight_order)` for the
+> event. Old condition fired 1 time in 400 days and 0 times on a real
+> main event; new condition fires on 6 of 22 main events at unchanged
+> 15/10 thresholds. Row written and read back byte-equal.
+>
+> **The coverage caveat below is now stale in our favour.**
+> `ufc_fighter_history` covered 783 of 4,462 fighters when this was
+> written; after the ESPN sweep it covers **2,748**, median 4 prior
+> fights and 1,295 fighters at 5+. So `_asof_prior_* >= 15` is far less
+> of an understatement than the paragraph below warns.
 
 The other three UFC rate readers moved onto the as-of path on 2026-12-12
 (`ufc_features`, `ensemble_scorer._enrich_ctx_for_sport`,
