@@ -97,20 +97,70 @@ def pick_roi(result: str, odds_american):
 def run(sport_filter: str | None = None, dry_run: bool = False) -> None:
     print(f'=== external_source_records rollup ===')
     # Pull all graded external picks
+    # ══ 2026-12-13 · PAGE TO EXHAUSTION, IN A DEFINED ORDER ════════════
+    #
+    # ANDY: "the external records on nfl game reads are displaying
+    # incorrectly, the record should be pretty vast and i see some that
+    # are small samples."
+    #
+    # He was right, and the cause was here, not in the display. This read
+    # `range(0, 20000, 1000)` with NO `order=`:
+    #
+    #   * 27,135 graded rows exist; the cap read 20,000 -> 7,135 (26%)
+    #     were never read AT ALL.
+    #   * PostgREST paging without ORDER BY is undefined, and in practice
+    #     came back in physical/insert order, which tracks game_date. So
+    #     the 7,135 rows dropped were the NEWEST ones: measured 12-13 the
+    #     scan saw game_date 2026-07-21..2026-12-12 overall but NFL only
+    #     2026-09-04..2026-11-29 — the last two NFL weeks were invisible.
+    #   * The truncation boundary (~2026-11-11) landed just before the
+    #     30-day window (>= 2026-11-13), which is the window the game-read
+    #     chips use (GameDetailV2 .eq('window_days', 30)). So the 30d
+    #     window sat almost entirely inside the dropped region:
+    #
+    #         NFL 30d deduped   TRUE 410   |   as computed 29-85
+    #         scoresandodds     134        |   3
+    #         covers             57        |   9
+    #         dimers             54        |   2
+    #
+    #     Lifetime looked roughly sane (scoresandodds 454 true vs 443
+    #     stored) because it is dominated by older rows that DID get read,
+    #     which is exactly why this hid: the bug only empties the recent
+    #     windows, and those are the ones on screen.
+    #   * Because the order was undefined, the dropped slice also varied
+    #     between runs — two runs on the same data gave NFL 30d totals of
+    #     29 and ~85. A record that moves without the data moving is not
+    #     a record.
+    #
+    # `order=id.asc` makes the page boundaries stable, and the loop now
+    # ends only when a short page proves exhaustion. The sport filter goes
+    # INTO the query as well: filtering after the fetch meant a
+    # `--sport NFL` run still spent its budget on 20,000 mixed rows and
+    # then threw most of them away.
     rows = []
-    for off in range(0, 20000, 1000):
+    off = 0
+    PAGE = 1000
+    _sport_q = f'&sport=eq.{sport_filter}' if sport_filter else ''
+    while True:
         r = requests.get(
             f'{SB}/rest/v1/external_picks?result=not.is.null'
             f'&select=source,sport,surface,odds_american,result,resolved_at,game_date,game_id,pick_side'
-            f'&limit=1000&offset={off}',
+            f'{_sport_q}'
+            f'&order=id.asc&limit={PAGE}&offset={off}',
             headers=H_READ, timeout=30)
-        if r.status_code != 200: break
+        if r.status_code != 200:
+            # Fail LOUD rather than silently rolling up a partial read --
+            # a truncated scan is what produced the bug above, and a
+            # half-read window publishes a wrong n with no error anywhere.
+            raise RuntimeError(
+                f'external_picks page at offset {off} failed '
+                f'({r.status_code}): {r.text[:200]}')
         chunk = r.json() or []
         rows += chunk
-        if len(chunk) < 1000: break
-    if sport_filter:
-        rows = [r for r in rows if r.get('sport') == sport_filter]
-    print(f'  graded external picks: {len(rows)}')
+        if len(chunk) < PAGE: break
+        off += PAGE
+    print(f'  graded external picks: {len(rows)}'
+          + (f' (sport={sport_filter})' if sport_filter else ''))
 
     # 2026-09-25: collapse repeats of the SAME logical pick before counting.
     # NFL pullers stamped picks with the pull date rather than the game date,
