@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import os
 import sys
 from pathlib import Path
@@ -83,6 +84,27 @@ def get(table, **params):
                      timeout=60)
     r.raise_for_status()
     return r.json()
+
+
+# ══ 2026-12-13 · DO NOT LABEL THE CARD "Owner pick" ═══════════════════
+# Andy: "remove the 'owner pick' on sweat card for nfl games."
+# The NFL plays were logged with a why that opened "Owner pick. ...", so
+# every NFL row on the card led with it. On his own card every play IS his
+# pick -- saying so spends the first words of the reason on nothing, and
+# the card already carries `type: 'OWNER'`, `_declared_by: 'Andy'` and
+# `tier_source: 'owner_declared'` as structured fields for anything that
+# needs to know. `audit.why` on a published receipt is IMMUTABLE (a PATCH
+# returns 200 and keeps the old value), so the receipt keeps its wording
+# for the record and the strip happens here, where the card is built.
+_OWNER_PREFIX = re.compile(r"^\s*owner\s+pick\b\s*[.:\u2014-]*\s*", re.I)
+
+
+def _clean_why(why):
+    """The reason without a leading 'Owner pick.' label. None stays None."""
+    if not isinstance(why, str):
+        return why
+    out = _OWNER_PREFIX.sub('', why).strip()
+    return out or None
 
 
 def build(date: str, potd_label: str | None):
@@ -179,7 +201,7 @@ def build(date: str, potd_label: str | None):
             'tier_source': 'owner_declared',
             '_declared_by': 'Andy',
             'source_table': 'public_receipts',
-            'narrative_hint': a.get('why'),
+            'narrative_hint': _clean_why(a.get('why')),
         }
         top.append(item)
         if potd_label and str(x.get('pick_label')).strip() == potd_label.strip():
@@ -506,7 +528,7 @@ def main() -> int:
         for it in stop:
             items.append({
                 'id': int(it['source_key']),
-                'why': it.get('narrative_hint'),
+                'why': _clean_why(it.get('narrative_hint')),
                 'game': it.get('game'),
                 'line': it.get('line'),
                 'odds': float(it['odds']) if it.get('odds') is not None else None,
