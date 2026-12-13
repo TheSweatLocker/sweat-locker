@@ -106,12 +106,37 @@ def side_of(ctx, team):
     return None
 
 
-def expected_line(ctx, side, market):
-    """The stored close for that side. NCAAB close_spread is a HOME HANDICAP."""
+# ══ 2026-12-13 · FOOTBALL SIGNS close_spread THE OTHER WAY ════════════
+# NCAAB/NBA/NHL store close_spread as a HOME HANDICAP: negative means the
+# home team is favoured, so the home side's line IS close_spread.
+# NFL/NCAAF store the OPPOSITE: POSITIVE means the home team is favoured.
+# Measured 12-13 on all four of Andy's NFL plays -- every one was refused
+# with the stored close inverted by exactly this flip:
+#     ATL @ CLE  close +3.0   -> CLE -3     (refused as "neither +3.0")
+#     KC  @ CIN  close -2.5   -> KC  -2.5   (refused as "neither +2.5")
+#     TEN @ DET  close +9.5   -> TEN +9.5   (refused as "neither -9.5")
+# So the logger could never verify an NFL or NCAAF spread: the sign test
+# rejected the correct line 100% of the time and would have ACCEPTED the
+# wrong side at the same number. [[feedback_football_and_the_rest_name_columns_differently]]
+HOME_HANDICAP_SPORTS = frozenset({'NCAAB', 'NBA', 'NHL'})
+FAV_POSITIVE_SPORTS = frozenset({'NFL', 'NCAAF'})
+
+
+def expected_line(ctx, side, market, sport='NCAAB'):
+    """The stored close for that side, in the side's own sign.
+
+    NCAAB/NBA/NHL close_spread is a HOME HANDICAP; NFL/NCAAF close_spread
+    is POSITIVE when the home team is favoured. See the block above.
+    """
+    sport = str(sport or 'NCAAB').upper()
     if market == 'spread':
         cs = f(ctx.get('close_spread'))
         if cs is None:
             return None
+        if sport in FAV_POSITIVE_SPORTS:
+            cs = -cs            # into a home handicap
+        elif sport not in HOME_HANDICAP_SPORTS:
+            return None         # unknown convention -> refuse, never guess
         return cs if side == 'HOME' else -cs
     if market == 'total':
         return f(ctx.get('close_total'))
@@ -161,7 +186,7 @@ def verify(play, ctx_rows, book_lines, now):
     if line is None and market in ('spread', 'total'):
         bad.append('no line given')
     elif market in ('spread', 'total'):
-        exp = expected_line(c, side, market)
+        exp = expected_line(c, side, market, play.get('sport') or 'NCAAB')
         offered = [bl for bl in book_lines.get(str(c.get('game_id')), [])
                    if bl[0] == market and bl[1] == side.lower()]
         near_close = exp is not None and abs(line - exp) <= LINE_TOL
@@ -180,6 +205,39 @@ def fetch_day(sport, date):
                                'limit': '400'}).json()
     if not isinstance(ctx, list):
         raise SystemExit(f'context read failed: {str(ctx)[:160]}')
+
+    # ══ 2026-12-13 · NFL KICKOFF LIVES IN A DIFFERENT TABLE ═══════════
+    # START_COL maps NFL -> 'game_time_et', but nfl_game_context HAS NO
+    # SUCH COLUMN (confirmed 12-13: selecting it 400s). So every NFL play
+    # was refused "no start time on the context row -- cannot prove
+    # pre-tip" -- the pre-tip gate could never pass, which means it was
+    # not protecting anything, it was just blocking the sport.
+    #
+    # nfl_game_results.gametime IS the kickoff, present pre-game while
+    # scores are still NULL (12-13: 13 rows, all four of Andy's games at
+    # 2026-12-13T18:00:00Z). Attach it under the name START_COL expects
+    # so the gate does REAL work instead of failing open or shut.
+    if sport == 'NFL':
+        try:
+            res = requests.get(
+                f'{SB}/rest/v1/nfl_game_results', headers=H, timeout=120,
+                params={'select': 'game_date,gametime,home_team,away_team',
+                        'game_date': f'eq.{date}', 'limit': '400'}).json()
+            kick = {(str(r.get('away_team')), str(r.get('home_team'))):
+                    r.get('gametime')
+                    for r in (res if isinstance(res, list) else [])}
+            hit = 0
+            for c in ctx:
+                k = kick.get((str(c.get('away_team')), str(c.get('home_team'))))
+                if k and not c.get('game_time_et'):
+                    c['game_time_et'] = k
+                    hit += 1
+            print(f'  NFL kickoffs joined from nfl_game_results: '
+                  f'{hit}/{len(ctx)}')
+        except Exception as e:                             # noqa: BLE001
+            # Leave the gate to refuse rather than inventing a time.
+            print(f'  WARN: NFL kickoff join failed ({e}) -- '
+                  f'plays will refuse on "no start time"')
     return ctx
 
 

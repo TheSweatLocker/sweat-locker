@@ -98,16 +98,59 @@ def build(date: str, potd_label: str | None):
     if not own:
         return None, None, {'reason': 'no owner receipts for that date'}
     # context rows, per sport, for matchup/venue/commence_time
+    # ══ 2026-12-13 · ONE MISSING COLUMN DROPPED A WHOLE SPORT ═════════
+    # This asked every <sport>_game_context for 'game_time_et,venue'.
+    # nfl_game_context HAS NEITHER (confirmed 12-13), so the read 400'd,
+    # the except swallowed it as a one-line warning, and ALL FOUR of
+    # Andy's NFL plays went onto the card with NO context: no matchup, no
+    # start time, no venue. The card still published and still verified
+    # by read-back, so nothing downstream complained -- Andy caught it on
+    # screen as game reads that did not match.
+    #
+    # Ask for the narrow set that exists everywhere, then add the extras
+    # per sport only where they exist, and take NFL kickoff from
+    # nfl_game_results.gametime (the table that actually has it).
+    # [[feedback_a_present_but_empty_column_fails_silently]]
+    BASE_SEL = 'game_id,home_team,away_team'
+    EXTRA = {'NCAAB': ',game_time_et,venue', 'NCAAF': ',game_time_et',
+             'NBA': ',commence_time_utc', 'NHL': ',commence_time'}
     ctx = {}
     for sp in {str(x['sport']) for x in own}:
+        sp_u = sp.upper()
         tbl = f'{sp.lower()}_game_context'
-        try:
-            for g in get(tbl, select='game_id,home_team,away_team,'
-                                     'game_time_et,venue',
-                         game_date=f'eq.{date}', limit='400'):
-                ctx[str(g['game_id'])] = g
-        except Exception as e:                              # noqa: BLE001
-            print(f'  ! {tbl} read failed: {str(e)[:70]}')
+        rows = []
+        for sel in (BASE_SEL + EXTRA.get(sp_u, ''), BASE_SEL):
+            try:
+                rows = get(tbl, select=sel, game_date=f'eq.{date}',
+                           limit='400')
+                break
+            except Exception as e:                          # noqa: BLE001
+                print(f'  ! {tbl} select "{sel}" failed: {str(e)[:60]}')
+        if not rows:
+            print(f'  ! {tbl}: NO context rows -- {sp_u} plays will carry '
+                  f'no matchup/start time')
+            continue
+        if sp_u == 'NFL':
+            try:
+                kick = {(str(r.get('away_team')), str(r.get('home_team'))):
+                        r.get('gametime')
+                        for r in get('nfl_game_results',
+                                     select='gametime,home_team,away_team',
+                                     game_date=f'eq.{date}', limit='400')}
+                n = 0
+                for g in rows:
+                    k = kick.get((str(g.get('away_team')),
+                                  str(g.get('home_team'))))
+                    if k:
+                        g['game_time_et'] = k
+                        n += 1
+                print(f'  NFL kickoffs joined from nfl_game_results: '
+                      f'{n}/{len(rows)}')
+            except Exception as e:                          # noqa: BLE001
+                print(f'  ! NFL kickoff join failed: {str(e)[:60]}')
+        for g in rows:
+            ctx[str(g['game_id'])] = g
+        print(f'  {tbl}: {len(rows)} context row(s)')
     order = {'TIER1': 0, 'TIER2': 1, 'TIER3': 2}
     own.sort(key=lambda x: (order.get(_norm_tier((x['audit'] or {}).get('owner_tier')), 9),
                             x['id']))
@@ -213,6 +256,20 @@ def main() -> int:
               'top_8': len(blob.get('top_8') or [])}
     blob['top_8'] = top
     blob['unified_top_picks'] = top
+    # ══ 2026-12-13 · THE LEGACY FALLBACK KEPT A WRONG LINE ════════════
+    # `football_picks` is the pre-2026-09-21 appendix. index.tsx now
+    # renders `unified_top_picks` and only concatenates
+    # top_8 + football_picks when unified is EMPTY (see the "ONE CARD,
+    # ONE LIST" block) -- so it is a fallback, not the live list.
+    # But it was still engine-written and never reconciled: on 12-13 it
+    # held "McNeese -2.5" while Andy's declared pick and his receipt both
+    # say -3.5, plus two NCAAB plays sitting under a key named
+    # `football_picks`. A fallback that renders a line he is not on is a
+    # wrong number waiting for the day unified comes back empty.
+    # Owner football plays only, so the key means what it says.
+    _FOOTBALL = {'NFL', 'NCAAF'}
+    blob['football_picks'] = [p for p in top
+                              if str(p.get('sport') or '').upper() in _FOOTBALL]
     if potd:
         blob['potd'] = potd
     if a.narrative:
