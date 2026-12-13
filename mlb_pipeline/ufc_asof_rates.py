@@ -35,6 +35,7 @@ excluded from the per-minute rates but still counts for the ratio ones.
 """
 from __future__ import annotations
 from collections import defaultdict
+from datetime import date
 
 
 def fight_minutes(row) -> float | None:
@@ -48,10 +49,126 @@ def fight_minutes(row) -> float | None:
         return None
 
 
+def _fid(u: str) -> str:
+    """The fighter id out of a ufcstats url.
+
+    ufcstats serves the same fighter at www.ufcstats.com and at the bare
+    host. Keying the opponent index on the full url makes the two
+    spellings miss each other.
+    """
+    return (u or '').rsplit('fighter-details/', 1)[-1].strip().lower()
+
+
+# ══ 2026-12-12 · THE OPPONENT JOIN NEEDS THE SAME DATE TOLERANCE ══════
+# This index used to be keyed on (fighter_url, EXACT fight_date), and the
+# mirror row is what supplies o_sl/o_sa -- i.e. sapm and str_def. ESPN
+# stamps UTC while the original ufcstats scrape used the local card date,
+# so the two sides of one fight can carry different dates and the join
+# simply misses.
+#
+# Measured 2026-12-12 over 18,544 dated rows: exact-date join found the
+# mirror on 84.7%; allowing +/-2 days finds 96.7%, recovering 2,213 joins
+# -- and 2,209 of those 2,213 are off by exactly ONE day. Before the fix
+# Jon Jones had an opponent record for 50.3% of his minutes and Clay
+# Guida 35.9%, which is why sapm looked implausibly low on fighters whose
+# own strike data was complete.
+#
+# A NEAREST-DATE MATCH ALONE WOULD BE WRONG. UFC 1-23 were single-night
+# tournaments, so a fighter can hold several bouts inside the window and
+# the nearest row need not be the right one. So candidates are ranked by
+# MUTUALITY first -- does that row's own opponent_url point back at this
+# fighter -- and only then by date distance.
+OPP_JOIN_DAYS = 2
+
+
 def index_history(rows):
-    """(fighter_url, fight_date) -> row, for opponent lookups."""
-    return {(r.get('fighter_url'), (r.get('fight_date') or '')[:10]): r
-            for r in rows if r.get('fighter_url') and r.get('fight_date')}
+    """fighter id -> [(date, row)], for tolerant opponent lookups."""
+    ix = defaultdict(list)
+    for r in rows:
+        u, d = r.get('fighter_url'), (r.get('fight_date') or '')[:10]
+        if not (u and d):
+            continue
+        try:
+            ix[_fid(u)].append((date.fromisoformat(d), r))
+        except ValueError:
+            continue
+    return ix
+
+
+def find_opponent(by_key, me_url, opp_url, d):
+    """The opponent's own row for this fight, or {}.
+
+    Prefers a row that names me back, then the closest date inside
+    OPP_JOIN_DAYS. See the note above on why mutuality comes first.
+    """
+    if not opp_url or not d:
+        return {}
+    try:
+        tgt = date.fromisoformat(str(d)[:10])
+    except ValueError:
+        return {}
+    me = _fid(me_url)
+    best, best_rank = {}, None
+    for dd, row in by_key.get(_fid(opp_url), ()):
+        dist = abs((dd - tgt).days)
+        if dist > OPP_JOIN_DAYS:
+            continue
+        mutual = 0 if _fid(row.get('opponent_url') or '') == me else 1
+        rank = (mutual, dist)
+        if best_rank is None or rank < best_rank:
+            best, best_rank = row, rank
+    return best
+
+
+# ══ 2026-12-12 · AN ABSENT STAT IS NOT A ZERO, AND ESPN PUBLISHES ZEROS ══
+# A fight contributes minutes to a per-minute denominator only if it also
+# contributes a numerator. Before this, `rates_before` summed minutes over
+# EVERY prior fight while summing strikes only where present, so a fight
+# with no strike record diluted slpm/sapm by its full length.
+#
+# Measured 2026-12-12 over 18,672 rows: 412 fights of 2+ minutes carry no
+# usable strike record, hitting 267 fighters. The median affected fighter
+# had 15.5% of their career minutes undiluted-by-nothing; 110 fighters had
+# over 25%. Andrei Arlovski 157 of 451 min (35%), Clay Guida 187/488
+# (38%), Ariane da Silva 158/160 (98%), Miesha Tate 92/296 (31%).
+#
+# TWO SOURCES OF ABSENCE, and the second one is why `is None` is not
+# enough. ESPN serves a statistics object whose every value is 0.0 rather
+# than omitting it: Alexa Grasso vs Felice Herrig (UFC Fight Night,
+# 2017-02-04) went the full 15 minutes and ESPN reports
+# sigStrikesLanded 0.0 AND sigStrikesAttempted 0.0. Zero LANDED is
+# possible; zero ATTEMPTED over 2+ minutes is not. So a stored 0/0 on a
+# long fight is a fabricated zero and must be read as missing -- which
+# also means backfilling these rows from ESPN would write zeros over
+# zeros and change nothing. 318 rows are affected (187 both-NULL,
+# 131 both-zero).
+#
+# What is deliberately NOT excluded: 94 long fights with 0 landed against
+# a POSITIVE attempted count. That is a real performance, not a gap.
+#
+# STRIKES AND TAKEDOWNS NEED DIFFERENT RULES. Zero takedown attempts over
+# a long fight is ordinary -- two strikers who never shoot -- so only a
+# NULL counts as absent there. Applying the strike rule to takedowns
+# would discard real zeros and inflate td_avg.
+MIN_MINUTES_FOR_ZERO_IMPOSSIBLE = 2.0
+
+
+def has_strikes(landed, attempted, mins) -> bool:
+    """True if this fight's strike record may enter a per-minute rate."""
+    if landed is None and attempted is None:
+        return False
+    if (landed or 0) == 0 and (attempted or 0) == 0 \
+            and (mins or 0) >= MIN_MINUTES_FOR_ZERO_IMPOSSIBLE:
+        return False            # ESPN's fabricated all-zero record
+    return True
+
+
+def has_takedowns(landed, attempted) -> bool:
+    """True if this fight's takedown record may enter a per-minute rate.
+
+    A genuine 0-for-0 is normal here, so only absence disqualifies.
+    """
+    return not (landed is None and attempted is None)
 
 
 def build_timelines(rows, by_key):
@@ -61,7 +178,8 @@ def build_timelines(rows, by_key):
         u, d = r.get('fighter_url'), (r.get('fight_date') or '')[:10]
         if not (u and d):
             continue
-        opp = by_key.get((r.get('opponent_url'), d)) or {}
+        opp = find_opponent(by_key, r.get('fighter_url'),
+                            r.get('opponent_url'), d) or {}
         mins = fight_minutes(r) or fight_minutes(opp)
         tl[u].append({
             'date': d,
@@ -70,6 +188,14 @@ def build_timelines(rows, by_key):
             'o_sl': opp.get('sig_strikes_landed'), 'o_sa': opp.get('sig_strikes_attempted'),
             'o_tl': opp.get('takedowns_landed'), 'o_ta': opp.get('takedowns_attempted'),
             'mins': mins,
+            # Which of this fight's minutes may enter a per-minute
+            # denominator -- see has_strikes/has_takedowns.
+            'use_s': has_strikes(r.get('sig_strikes_landed'),
+                                 r.get('sig_strikes_attempted'), mins),
+            'use_o_s': has_strikes(opp.get('sig_strikes_landed'),
+                                   opp.get('sig_strikes_attempted'), mins),
+            'use_t': has_takedowns(r.get('takedowns_landed'),
+                                   r.get('takedowns_attempted')),
         })
     for u in tl:
         tl[u].sort(key=lambda z: z['date'])
@@ -106,7 +232,16 @@ def rates_before(tl_u, date):
     tl_, ta = s('tl'), s('ta')
     osl, osa = s('o_sl'), s('o_sa')
     otl, ota = s('o_tl'), s('o_ta')
+    # numerators restricted to the same fights as their denominator
+    sl_m = sum(f['sl'] for f in prior if f.get('use_s') and f.get('sl'))
+    osl_m = sum(f['o_sl'] for f in prior if f.get('use_o_s') and f.get('o_sl'))
+    tl_m = sum(f['tl'] for f in prior if f.get('use_t') and f.get('tl'))
+    # One denominator per metric: a fight's minutes count only where that
+    # fight actually carries the stat being divided. See has_strikes.
     mins = sum(f['mins'] for f in prior if f.get('mins'))
+    mins_s = sum(f['mins'] for f in prior if f.get('mins') and f.get('use_s'))
+    mins_o = sum(f['mins'] for f in prior if f.get('mins') and f.get('use_o_s'))
+    mins_t = sum(f['mins'] for f in prior if f.get('mins') and f.get('use_t'))
 
     out = dict(DEFAULTS)
     if sa > 0:
@@ -142,10 +277,12 @@ def rates_before(tl_u, date):
     # str_def and td_def are per-attempt and bounded to [0, 1], so a thin
     # sample makes them noisy but never absurd, and the per-field fallback
     # above already handles a zero denominator.
-    if mins >= MIN_MINUTES_FOR_RATE:
-        out['slpm'] = sl / mins
-        out['sapm'] = osl / mins
-        out['td_avg'] = tl_ * 15.0 / mins
+    if mins_s >= MIN_MINUTES_FOR_RATE:
+        out['slpm'] = sl_m / mins_s
+    if mins_o >= MIN_MINUTES_FOR_RATE:
+        out['sapm'] = osl_m / mins_o
+    if mins_t >= MIN_MINUTES_FOR_RATE:
+        out['td_avg'] = tl_m * 15.0 / mins_t
     return out, len(prior)
 
 
