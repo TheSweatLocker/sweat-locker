@@ -18,6 +18,7 @@ import { View, Text, ActivityIndicator, StyleSheet, Linking, TouchableOpacity } 
 import { supabase } from '../lib/sbClient';
 
 import { THEME, TIER_COLOR, OUTCOME_COLOR } from '../theme';
+import { isFlowSource } from '../lib/sourcePersona';
 
 const CARD_BG = THEME.surface;
 const BORDER = THEME.border;
@@ -118,12 +119,21 @@ export const ExternalPicksPanel: React.FC<Props> = ({ gameId }) => {
         .eq('game_id', gameId)
         .order('fetched_at', { ascending: false });
       if (cancelled) return;
-      setPicks(data || []);
+      // ══ 2026-12-13 · B339: A MONEY-FLOW SNAPSHOT IS NOT A PICK ══
+      // This panel renders every row with a persona label and a 30d hit
+      // rate, i.e. as a handicapper. scoresandodds and oddscrowd do not
+      // publish an opinion — their row is whichever side held the money
+      // majority at pull time, so the "pick" flips when the majority does
+      // and the pair grades one W and one L. HandicappersRow in
+      // GameDetailV2 already excluded oddscrowd by name; this panel never
+      // excluded anything, so it showed BOTH of them as experts.
+      const rows = (data || []).filter((p: any) => !isFlowSource(p.source));
+      setPicks(rows);
 
       // Also fetch 30d rolling calibration for each source × surface
       // present in this game's picks. Keyed by `${source}::${surface}`
       // so a single lookup surfaces the right hit rate.
-      if (data && data.length) {
+      if (rows.length) {
         const { data: cal } = await supabase
           .from('external_source_calibration')
           .select('source,surface,hit_pct,sample_n,wins,losses,computed_date')

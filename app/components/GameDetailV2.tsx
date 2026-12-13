@@ -28,7 +28,7 @@ import React, {useState, useMemo, useEffect} from 'react';
 import {View, Text, TouchableOpacity, ScrollView, StyleSheet, Platform, Alert} from 'react-native';
 import { supabase as sharedSupabase } from '../lib/sbClient';
 import Explainer from './Explainer';
-import { personaFor, scrubSourceNames } from '../lib/sourcePersona';
+import { personaFor, scrubSourceNames, isFlowSource } from '../lib/sourcePersona';
 import { abbrev as teamAbbrev } from '../lib/teamAbbrev';
 // 2026-09-08 server-controlled render manifest: lets us hide/rename UI
 // sections via `config_ui_sections` SQL edits instead of binary rebuilds.
@@ -168,7 +168,7 @@ type Props = {
   // one number restated five times. Optional: a day with no refit renders
   // no panel rather than an empty one.
   modelVoices?: any;
-  externalPicks?: any[];    // rows from external_picks (non-oddscrowd) — if omitted, fetched inside
+  externalPicks?: any[];    // rows from external_picks (flow sources excluded — see isFlowSource) — if omitted, fetched inside
   gameProps?: any[];        // rows from mlb_pipeline_props / nfl_props etc. — if omitted, fetched inside
   historicalOdds?: any;     // {opening_spread, opening_total, opening_ml_home, opening_ml_away}
   jerryNarrative?: string;  // Jerry's LLM-generated read for this game (markdown).
@@ -796,7 +796,7 @@ export default function GameDetailV2({
         {/* 2026-09-01: gate on non-OC pick presence. Was rendering
             empty "No handicapper picks pulled yet" on most NHL/UFC/
             some NCAAF cards. */}
-        {showExternalHandicappers && (externalPicks || []).some((p: any) => p.source !== 'oddscrowd') && (
+        {showExternalHandicappers && (externalPicks || []).some((p: any) => !isFlowSource(p.source)) && (
           <Section title="External Handicappers">
             <HandicappersRow picks={externalPicks} homeTeam={homeTeam} awayTeam={awayTeam} sport={gamesSport} records={sourceRecords} />
           </Section>
@@ -3731,7 +3731,13 @@ function SignalsRow({ctx, gamesSport, cohortTagRecords = {}}: any) {
 
 // ─── HANDICAPPERS ROW ───────────────────────────────────────────────────
 function HandicappersRow({picks, homeTeam, awayTeam, sport, records = {}}: any) {
-  const _nonOCraw = (picks || []).filter((p: any) => p.source !== 'oddscrowd');
+  // B339 (2026-12-13): was `p.source !== 'oddscrowd'`. scoresandodds is the
+  // SAME kind of feed — a money-flow snapshot whose "pick" is the side
+  // holding the majority at pull time — and it was rendering here as a
+  // capper with a win-loss record, as the largest source in every sport.
+  // isFlowSource covers every public-money feed, so the next one added is
+  // excluded by default rather than inheriting a by-name exemption.
+  const _nonOCraw = (picks || []).filter((p: any) => !isFlowSource(p.source));
   // 2026-09-01: hard defense — parent Section is gated but if HandicappersRow
   // is ever mounted with no non-OC picks, render nothing rather than the
   // empty-state text that read as "we forgot to build this."

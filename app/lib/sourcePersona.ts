@@ -38,6 +38,40 @@ const SOURCE_LABEL: Record<string, string> = {
 };
 
 /**
+ * Sources that are PUBLIC MONEY FLOW, not handicappers (B339, 2026-12-13).
+ *
+ * Andy: "move scoresandodds out of handicappers."
+ *
+ * These feeds do not publish an opinion. Their external_picks row is a
+ * SNAPSHOT of whichever side held the money majority at the moment of the
+ * pull, so the "pick" flips when the majority does: Cavaliers/Magic
+ * 2026-10-13 was pulled 07:02Z with AWAY at 62% money (graded L) and again
+ * 12:04Z with HOME at 56% (graded W) — same game, same source, one W and
+ * one L. 1,917 such forced W/L pairs exist across the table, and
+ * scoresandodds is the single largest "source" in every sport (NBA 30d
+ * 215-244, NCAAB 573-505), so it outranked real cappers on volume while
+ * measuring a coin flip.
+ *
+ * `oddscrowd` was already filtered out of HandicappersRow by name; this
+ * generalises that one-off into the grouping this file always had in the
+ * SOURCE_LABEL comment below, so the next flow source is excluded by
+ * default instead of silently rendering as an expert.
+ *
+ * This hides them from HANDICAPPER surfaces only. Money flow still renders
+ * as money flow (oddscrowd_snapshot → Money Flow bars) and the track-record
+ * rollup still computes them — read there, they are a public-money line.
+ */
+const FLOW_SOURCES: ReadonlySet<string> = new Set([
+  'oddscrowd', 'scoresandodds', 'fadereport', 'cleatz',
+]);
+
+/** True when a source is public money flow and must not render as a capper. */
+export function isFlowSource(source?: string | null): boolean {
+  if (!source) return false;
+  return FLOW_SOURCES.has(String(source).toLowerCase().trim());
+}
+
+/**
  * Persona name for a raw source string. Falls back to "The Source"
  * for unknown sources so nothing ever leaks a bare vendor name.
  */
