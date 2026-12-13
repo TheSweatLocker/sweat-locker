@@ -695,6 +695,70 @@ def _american(v):
     return int(round(f))
 
 
+
+# ══ 2026-12-13 · B336 · WHICH GAMES ANDY HAS CLAIMED ══════════════════
+# An owner-declared play and an engine game_read on the same game are two
+# different answers to one question, both published. The owner's wins: he
+# hand-curates daily, and the engine's read is often a stale line (USC
+# +6.5 against reads at +4.5 and +5.5) or the other side outright (TEN
+# +9.5 against "DET -9.5").
+#
+# GATED PER GAME, NOT PER (game, market). The first cut keyed on market so
+# a total read would survive a side bet -- but Andy's own voids on 12-13
+# settled it the other way: of the 11 he told me to void, 4 were MONEYLINE
+# reads on games he bet the SPREAD (CLE ML, KC ML, Texas St. ML) and 2
+# were TOTALS (Under 131.5, Under 145.5). His rule is "if I declared the
+# game, the engine's reads on it go."
+#
+# Keying on market would also have been broken on arrival: football names
+# the spread market `rl` in jerry_reads and `spread` in public_receipts,
+# so the pair never matched and the NFL gate skipped 0 of 4 while NCAAB
+# skipped 9. Per-game needs no market vocabulary at all.
+# [[feedback_football_and_the_rest_name_columns_differently]]
+#
+# Pages to exhaustion in a defined order rather than taking a limit -- a
+# capped unordered scan is what hid B333, and here a truncated read would
+# silently stop gating the oldest or newest games depending on page order.
+#
+# FAILS OPEN. If this read errors the engine writes its reads as before: a
+# missing gate costs a manual void, while a gate that throws would stop
+# the whole receipt backfill for every sport.
+def _owner_claimed_games(sport: str) -> set:
+    """{game_id} Andy declared himself, for this sport, any date."""
+    out, off = set(), 0
+    while True:
+        try:
+            rows = requests.get(
+                f'{SB}/rest/v1/public_receipts', headers=H_READ, timeout=60,
+                params={'select': 'id,game_id,audit',
+                        'sport': f'eq.{sport}',
+                        'surface': 'eq.sweat_card',
+                        'audit': 'not.is.null',
+                        'order': 'id.asc',
+                        'limit': '1000', 'offset': str(off)}).json()
+        except Exception as e:                              # noqa: BLE001
+            print(f'  WARN: owner-claim read failed ({str(e)[:60]}) -- '
+                  f'engine reads NOT gated this run')
+            return set()
+        if not isinstance(rows, list):
+            print(f'  WARN: owner-claim read returned {str(rows)[:80]} -- '
+                  f'engine reads NOT gated this run')
+            return set()
+        for r in rows:
+            a = r.get('audit')
+            if isinstance(a, dict) and a.get('declared_by') == 'Andy':
+                gid = str(r.get('game_id') or '')
+                if gid and gid != 'None':
+                    out.add(gid)
+        if len(rows) < 1000:
+            break
+        off += 1000
+    if out:
+        print(f'  B336: {len(out)} game(s) claimed by Andy in {sport} -- '
+              f'engine reads on those will be skipped')
+    return out
+
+
 def backfill_jerry_reads(sport: str, dry_run: bool = False) -> int:
     print(f'\n=== backfill_jerry_reads · {sport} ===')
     # ══ 2026-11-17 · THE REFUSED UPSERT LEFT A LIE IN THE RECORD ══
@@ -755,8 +819,25 @@ def backfill_jerry_reads(sport: str, dry_run: bool = False) -> int:
     scanned = 0
     skipped_no_call = 0
     skipped_future = 0
+    skipped_owner = 0
+    owner_claimed = _owner_claimed_games(sport)
     for row in paged(url):
         scanned += 1
+        # ══ 2026-12-13 · B336 · THE OWNER'S CARD OUTRANKS THE ENGINE ═══
+        # Andy: "make sure game reads match" -> "fix b336 so i dont have
+        # to void these every day."
+        # On 12-13 his 9 declared plays had 11 engine game_reads sitting on
+        # the SAME games, two of them on the OPPOSITE SIDE (TEN +9.5 vs a
+        # read of "DET -9.5"), the rest stale lines or a different market.
+        # He had to void all 11 by hand, and it recurs every day he
+        # curates, which is daily.
+        #
+        # Per GAME, every market -- see _owner_claimed_games above for
+        # why his own voids ruled out the per-market reading.
+        _ogid = str(row.get('game_id') or '')
+        if _ogid and _ogid in owner_claimed:
+            skipped_owner += 1
+            continue
         result = _norm_result_or_none(row.get('result'))
         if result:
             r_low = str(result).lower()
@@ -874,7 +955,9 @@ def backfill_jerry_reads(sport: str, dry_run: bool = False) -> int:
              if skipped_no_call else '')
           + (f'  skipped_future={skipped_future} (pick not final yet — a '
              f'frozen receipt for a future game cannot be corrected when the '
-             f'pick changes)' if skipped_future else ''))
+             f'pick changes)' if skipped_future else '')
+          + (f'  skipped_owner={skipped_owner} (B336: Andy declared that '
+             f'game himself)' if skipped_owner else ''))
     return written
 
 
