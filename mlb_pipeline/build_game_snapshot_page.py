@@ -1033,9 +1033,46 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
              f'{a_ra:.1f}{gm(len(fa.a_for))}. <b>{esc(ht)} at home</b> '
              f'scores {h_rf:.1f} and allows {h_ra:.1f}{gm(len(fh.h_for))}.')
         if ct is not None:
-            v += (f' Put together that points at <b>{proj:.0f}</b> against a '
-                  f'line of {ct:.1f} &mdash; {abs(proj - ct):.0f} '
-                  f'{"over" if proj > ct else "under"}.')
+            # ══ 2026-12-13 · THIS IS ARITHMETIC, NOT A SIGNAL ═══════════
+            # Backtested walk-forward over the whole 2026-27 season (1,310
+            # graded games; build_forms bounds on `d < before`, so replaying
+            # it leaks nothing). It does not predict totals:
+            #
+            #   bias        +1.98 pts high, t=+4.00  (it over-projects)
+            #   MAE          14.5  vs the CLOSING LINE's 12.9 on the same
+            #                games -- it is 1.6 points WORSE than the number
+            #                printed next to it
+            #   engine proj  13.9 MAE (and -4.5 biased low)
+            #
+            # And the disagreement is not bettable. Betting the side it
+            # points at went 50.6% at |gap|>=4 (n=814) against a 52.38%
+            # break-even, and 43.9% (n=164) on the subset with a real venue
+            # sample -- more games made it WORSE, which kills the "it only
+            # needs more sample" defence. The OVER tilt is not the cause:
+            # overs ran 49.54% (n=1,310), and the lift over blindly backing
+            # the same side is +0.39pp when it says OVER and +0.57pp when it
+            # says UNDER. Removing the +1.98 bias does not rescue it
+            # (|gap|>=4 -> 51.76%). ~40 buckets tested; the only |z|>2
+            # results were NEGATIVE (December 46.53%, n=505, z=-2.63).
+            #
+            # The splits above are still worth showing -- they are what the
+            # teams did. What had to go is the bare "N over", which read as
+            # an edge and was the one number on this page with a measured
+            # record of not being one. Pace is the missing term: combined
+            # tempo correlates +0.394 with the actual total while this
+            # formula ignores matchup pace entirely, and tempo correlates
+            # -0.145 with its error. See B331.
+            _gap = abs(proj - ct)
+            v += (f' Put together, those splits average <b>{proj:.0f}</b> '
+                  f'against a line of {ct:.1f}'
+                  + (f' &mdash; {_gap:.0f} '
+                     f'{"above" if proj > ct else "below"} it' if _gap >= 1
+                     else '')
+                  + '. <span class="gm">Venue-split arithmetic only, not a '
+                    'projection: season-to-date it misses by 14.5 points on '
+                    'average where the line misses by 12.9, and backing its '
+                    'disagreement has not beaten break-even. Describes the '
+                    'teams, does not forecast the game.</span>')
         if min(len(fa.a_for), len(fh.h_for)) <= 3:
             v += (' <span class="gm">Thin sample &mdash; one of these splits '
                   'is three games or fewer, so treat it lightly.</span>')
