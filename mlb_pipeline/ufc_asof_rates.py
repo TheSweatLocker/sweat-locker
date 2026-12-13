@@ -283,7 +283,40 @@ def rates_pct(r: dict) -> dict:
 # half from another is not a fighter anybody fought.
 import datetime as _dtm
 
-SERVE_FALLBACK_MIN_PRIOR = 5
+# ══ 2026-12-12 (same day) · DISABLED: THE PREMISE DID NOT SURVIVE ══════
+# 0 means the fallback NEVER fires (`n >= 0` is always true, so every
+# lookup returns as-of). The machinery and its date guard are kept because
+# they are correct and cheap to re-enable, but the reasoning that motivated
+# it was wrong and must not be re-adopted without new evidence.
+#
+# The claim was that the -1.8pp live AUC gap came from thin as-of history
+# falling back to DEFAULTS. Tested by stratifying the same 179 graded
+# fights on min(prior_a, prior_b) -- leak-free, because "snapshot" here is
+# the prediction STORED pre-fight, not a value re-read today:
+#
+#   stratum         n   AUC stored  AUC as-of     delta   95% CI (2k boot)
+#   min_prior 0-2  33      0.4652     0.4478   -0.0174   [-0.204, +0.165]
+#   min_prior 3-4  39      0.7097     0.6611   -0.0486   [-0.178, +0.079]
+#   min_prior 5-7  55      0.5367     0.5667   +0.0300   [-0.073, +0.132]
+#   min_prior 8+   52      0.5756     0.4830   -0.0926   [-0.235, +0.051]
+#   ALL           179      0.5703     0.5521   -0.0182   [-0.081, +0.048]
+#
+# Three reasons that kills the idea:
+#  1. The loss is NOT in thin history. The largest point estimate is the
+#     DEEPEST stratum (8+, -0.0926), where a thin-history fallback cannot
+#     fire at all, and at 5-7 as-of is BETTER (+0.0300).
+#  2. EVERY delta's 95% CI crosses zero, the overall one included. The
+#     -1.8pp headline is itself not significant at n=179.
+#  3. In the thinnest stratum both paths are BELOW coin-flip (0.448 and
+#     0.465), so there is no good source to fall back TO.
+#
+# For min_prior < 5 (n=72, the region this targeted) the snapshot path is
+# +0.0285 ahead -- a point estimate inside a CI of roughly +/-0.15, on 40%
+# of fights. That is not a reason to change what the engine serves.
+#
+# Re-enable ONLY with an out-of-sample test whose CI excludes zero. See
+# feedback_a_snapshot_table_leaks_into_every_training_row.
+SERVE_FALLBACK_MIN_PRIOR = 0
 
 
 def _load_snapshot() -> dict:
