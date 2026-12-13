@@ -2490,9 +2490,14 @@ def _enrich_ctx_for_sport(sport: str, ctx: dict) -> dict:
         _when = (ctx.get('game_date') or ctx.get('event_date')
                  or _dtm.date.today().isoformat())
         for suffix, name in (('a', fa), ('b', fb)):
-            _r, _n = _asof.rates_for_name(name, _when)
+            # rates_for_serving falls back to the snapshot ONLY for a bout
+            # that has not happened and only when as-of history is thin
+            # (< SERVE_FALLBACK_MIN_PRIOR). For a past event_date it is
+            # pure as-of, so a historical re-score cannot leak.
+            _r, _n, _src = _asof.rates_for_serving(_when, name=name)
             if _r is None:
-                _r, _n = dict(_asof.DEFAULTS), 0
+                _r, _n, _src = dict(_asof.DEFAULTS), 0, 'defaults'
+            enriched[f'_asof_src_{suffix}'] = _src
             # rates_pct, NOT the raw fractions: signal_sources conditions
             # are written against the snapshot's 0-100 percent scale
             # (`ctx.str_def_a >= 60`, `td_acc_a - td_def_b >= 20`). Writing

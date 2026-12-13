@@ -204,8 +204,14 @@ def build_features(fighter_a_url, fighter_b_url, fight_date, total_rounds_schedu
     # str_acc/str_def/td_acc/td_def as 0-100 and divided by 100 here;
     # ufc_asof_rates returns fractions already, so there is NO division.
     import ufc_asof_rates as _asof
-    _ra, _na = _asof.rates_for_url(fighter_a_url, fight_date)
-    _rb, _nb = _asof.rates_for_url(fighter_b_url, fight_date)
+    # rates_for_serving, not rates_for_url: identical for a fighter with
+    # >= SERVE_FALLBACK_MIN_PRIOR prior fights, and for a THIN history on a
+    # bout that has not happened yet it fills from the ufc_fighter_stats
+    # snapshot, which before the fight is legitimately pre-fight data.
+    # For any date < today it returns pure as-of, so a backtest through
+    # this function cannot reach the snapshot. See the module note.
+    _ra, _na, _sa = _asof.rates_for_serving(fight_date, url=fighter_a_url)
+    _rb, _nb, _sb = _asof.rates_for_serving(fight_date, url=fighter_b_url)
 
     a_slpm = _ra["slpm"]
     b_slpm = _rb["slpm"]
@@ -289,6 +295,8 @@ def build_features(fighter_a_url, fighter_b_url, fight_date, total_rounds_schedu
     # pure DEFAULTS. ufc_train_asof gates on this via --min-prior.
     feat["_asof_prior_a"] = _na
     feat["_asof_prior_b"] = _nb
+    feat["_asof_src_a"] = _sa
+    feat["_asof_src_b"] = _sb
     return feat, True
 
 

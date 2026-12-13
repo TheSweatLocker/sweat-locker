@@ -160,7 +160,12 @@ def _norm_name(n: str) -> str:
 
 def _load():
     """Pull fight history once; build timelines + a name index."""
-    if _CACHE:
+    # Check for THIS loader's own key, not just a non-empty _CACHE:
+    # _load_snapshot() shares the dict, so `if _CACHE` meant whichever
+    # loader ran first starved the other -- _load() would return a cache
+    # with no 'tl'/'by_name' and every fighter would silently fall to
+    # DEFAULTS. Caught in testing on 2026-12-12.
+    if 'tl' in _CACHE:
         return _CACHE
     import requests
     sb = _os.environ.get('SUPABASE_URL')
@@ -242,3 +247,131 @@ def rates_pct(r: dict) -> dict:
     columns, raw for the per-minute ones. Mirrors ufc_fighter_stats."""
     return {k: (v * 100.0 if k in PCT_KEYS and v is not None else v)
             for k, v in r.items()}
+
+
+# ══ 2026-12-12 · THIN-HISTORY SNAPSHOT FALLBACK (SERVE TIME ONLY) ══════
+# Measured on 179 graded fights: v2's STORED predictions (snapshot features,
+# made pre-fight) score AUC 0.5703, and the same model recomputed on as-of
+# features scores 0.5521. The as-of switch is strictly more correct and it
+# cost 1.8pp, because ufc_fighter_history covers 783 of 4,462 fighters and
+# everyone outside it falls back to DEFAULTS -- mean per-fight prediction
+# shift 0.111, max 0.612.
+#
+# The resolution is that A SNAPSHOT READ BEFORE THE FIGHT IS NOT A LEAK.
+# ufc_fighter_stats has no date bound, so reading it for a PAST fight gives
+# post-fight stats. Reading it for a fight that has not happened gives
+# pre-fight stats, which is exactly what the stored 0.5703 predictions were.
+#
+# So the fallback is legal at serve time and illegal everywhere else, and
+# that is enforced STRUCTURALLY here rather than left to the caller:
+# `date < today` returns pure as-of, no snapshot, no exceptions. A backtest
+# or a historical re-score therefore cannot reach the snapshot through this
+# function even if it asks for it.
+#
+# Two details that are easy to get backwards:
+#  * SCALE. The snapshot stores the four percent columns as 0-100 and this
+#    module's contract is FRACTIONS, so snapshot values are divided by 100
+#    on the way in. This is the inverse of the rates_pct() trap above; get
+#    it wrong and str_def arrives as 55.0 where 0.55 is meant.
+#  * ZEROS. 94% of fighter rows have 0 across the finish-method columns
+#    (documented in generate_ufc_fight_synthesis ~line 74) and some rows are
+#    0.0 across every rate (e.g. Farida Abdueva). A 0.0 is MISSING, not a
+#    real rate, and is worse than the declared default -- so zeros are
+#    rejected and DEFAULTS stand.
+#
+# Fallback is all-or-nothing per fighter: a profile half from one source and
+# half from another is not a fighter anybody fought.
+import datetime as _dtm
+
+SERVE_FALLBACK_MIN_PRIOR = 5
+
+
+def _load_snapshot() -> dict:
+    """ufc_fighter_stats rates as FRACTIONS, keyed by normalised name."""
+    if 'snap' in _CACHE:
+        return _CACHE['snap']
+    import requests
+    sb = _os.environ.get('SUPABASE_URL')
+    key = _os.environ.get('SUPABASE_KEY')
+    snap: dict = {}
+    if not (sb and key):
+        _CACHE['snap'] = snap
+        return snap
+    h = {'apikey': key, 'Authorization': f'Bearer {key}'}
+    for off in range(0, 6000, 1000):
+        try:
+            r = requests.get(
+                f'{sb}/rest/v1/ufc_fighter_stats', headers=h,
+                params={'select': 'fighter_name,' + ','.join(RATE_KEYS),
+                        'limit': '1000', 'offset': str(off)}, timeout=60)
+            if r.status_code not in (200, 206):
+                break
+            chunk = r.json()
+        except Exception:
+            break
+        if not isinstance(chunk, list) or not chunk:
+            break
+        for f in chunk:
+            nm = _norm_name(f.get('fighter_name') or '')
+            if not nm:
+                continue
+            vals = {}
+            for k in RATE_KEYS:
+                v = f.get(k)
+                try:
+                    v = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if v == 0.0:          # 0 is MISSING, not a rate
+                    continue
+                vals[k] = v / 100.0 if k in PCT_KEYS else v
+            if vals:
+                snap[nm] = vals
+        if len(chunk) < 1000:
+            break
+    _CACHE['snap'] = snap
+    return snap
+
+
+def _name_for_url(url: str) -> str | None:
+    c = _load()
+    if 'by_url' not in c:
+        by_url = {}
+        for nm, urls in c['by_name'].items():
+            for u in urls:
+                by_url.setdefault(u, nm)
+        c['by_url'] = by_url
+    return c.get('by_url', {}).get(url)
+
+
+def rates_for_serving(date: str, name: str | None = None,
+                      url: str | None = None,
+                      today: str | None = None) -> tuple[dict, int, str]:
+    """As-of rates, filled from the snapshot ONLY for an unfought bout.
+
+    Returns (rates_as_fractions, n_prior_fights, source) where source is
+    'asof', 'snapshot' or 'defaults'. For date < today the snapshot is
+    unreachable by construction -- see the module note.
+    """
+    d = str(date)[:10]
+    tod = str(today or _dtm.date.today().isoformat())[:10]
+
+    if url:
+        r, n = rates_for_url(url, d)
+        nm = _name_for_url(url)
+    else:
+        got = rates_for_name(name or '', d)
+        r, n = (got if got[0] is not None else (dict(DEFAULTS), 0))
+        nm = _norm_name(name or '')
+
+    if n >= SERVE_FALLBACK_MIN_PRIOR:
+        return r, n, 'asof'
+    if d < tod:
+        # historical: the snapshot would contain the outcome. Refuse.
+        return r, n, 'asof'
+    snap = _load_snapshot().get(nm or '')
+    if not snap:
+        return r, n, ('asof' if n else 'defaults')
+    out = dict(DEFAULTS)
+    out.update(snap)
+    return out, n, 'snapshot'
