@@ -1837,6 +1837,35 @@ jobs:
           # SECOND time — 14 fixtures, 28 rows, with the line on the row
           # that never gets a score. Idempotent; prints "none" when clean.
           bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "repair_ncaab_fixture_integrity.py" python repair_ncaab_fixture_integrity.py --apply --delete-dupes
+          # ══ 2026-12-13 · B340: CONTEXT IS THE CLOSE ══════════════════
+          # Andy: "fix b340, context is the close."
+          #
+          # ncaab_game_context is PATCHed by the odds poller on every run;
+          # the ncaab_game_results row is written once when the fixture is
+          # first seen. So where the two disagree, the results row holds a
+          # STALE price — and every ATS/OU record and backtest grades off
+          # the results row.
+          #
+          # Measured 2026-12-13 across season 2026-27: close_spread
+          # disagreed on 6 rows and close_total on 7, and TWO of those
+          # flipped a stored O/U grade. Memphis/Iowa St. carried ct 155.9
+          # against context's 157.5 on a game that totalled 156, so the
+          # record said `over` where the close says `under`; Kentucky/Kansas
+          # was 155.5 vs 158.5 on a 158 total. Published receipts are NOT
+          # affected — those grade against their own immutable pick_line,
+          # which is the number we actually posted.
+          #
+          # This script already owned the right join (ET date + resolved
+          # names, orientation checked and the handicap negated on a
+          # reversed match) but had never been in ANY workflow — it was a
+          # one-off backfill, which is why the drift accumulated all season
+          # ([[feedback_a_writer_in_no_workflow]]). --reconcile also
+          # corrects a stale value; without it the script fills NULLs only.
+          # Idempotent: a clean season reports "patchable: 0".
+          #
+          # NOTE: --season defaults to 2026-27 inside the script. Next
+          # season that default must move or this step silently no-ops.
+          bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" --label "backfill_ncaab_result_spreads.py --reconcile" python backfill_ncaab_result_spreads.py --reconcile --apply
           # 2026-11-29: grade the spread-signal shadow the moment the finals
           # land. Read-only — it prints the forward record and writes
           # nothing. It lives HERE rather than in the morning block because

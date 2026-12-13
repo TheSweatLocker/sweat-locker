@@ -29,7 +29,32 @@ disagree about who is home. A total needs no flip
 ([[feedback_orientation_is_not_a_fact_at_a_neutral_site]],
  spread_convention.py).
 
-Never overwrites a value that is already there -- this fills NULLs only.
+Two modes, and the difference is the whole point:
+
+  default      fills NULLs only, never overwrites a stored value.
+  --reconcile  ALSO corrects a stored value that DISAGREES with context,
+               because context is the close (Andy, 2026-12-13: "context is
+               the close"). ncaab_game_context is PATCHed by the odds
+               poller every run; the ncaab_game_results row is written once
+               when the fixture is first seen, so where they differ the
+               results row is holding a stale price.
+
+               Measured 2026-12-13 on 1,744 joined rows since 10-01:
+               close_spread disagrees on 6 (0 change the ATS grade),
+               close_total on 7 (**2 change the O/U grade**). Memphis/Iowa
+               St. stored ct 155.9 against context's 157.5 on a game that
+               totalled 156 -- so the record said `over` where the close
+               says `under`. Kentucky/Kansas is the same shape (155.5 vs
+               158.5, total 158).
+
+Whenever a line is written AND the row has both scores, the derived
+spread_result / total_result is written with it. A line and the grade
+computed from it must move together, or the row disagrees with itself --
+and the resolver's `_owed_*` clauses only ever FILL a missing grade, so
+nothing else would ever correct one that is now wrong.
+
+A context NULL never erases a stored value: context has to actually carry
+a number to win.
 
 Usage:
     python backfill_ncaab_result_spreads.py --season 2026-27            # dry
@@ -284,7 +309,40 @@ def _lh_rows_for_game(gid: str) -> tuple[list, list, bool]:
     return sp, to, True
 
 
-def plan(ctx_rows: list, res_rows: list, resolve) -> tuple[list, dict]:
+#: Same formulas as resolve_ncaab_results.compute_outcome_patch. Duplicated
+#: deliberately: that module reaches the network at import, and `plan` is
+#: pure so --self-test can drive it with literals. The self-test pins both.
+def _grade_spread(home_score, away_score, close_spread):
+    """'home_covered' | 'away_covered' | 'push'. NCAAB: negative = home fav."""
+    margin = home_score - away_score
+    if margin > -close_spread:
+        return 'home_covered'
+    if margin < -close_spread:
+        return 'away_covered'
+    return 'push'
+
+
+def _grade_total(home_score, away_score, close_total):
+    tot = home_score + away_score
+    if tot > close_total:
+        return 'over'
+    if tot < close_total:
+        return 'under'
+    return 'push'
+
+
+def _disagrees(stored, ctx_val) -> bool:
+    """True only when BOTH exist and differ. A NULL is a gap, not a conflict."""
+    if stored is None or ctx_val is None:
+        return False
+    try:
+        return abs(float(stored) - float(ctx_val)) > 1e-9
+    except (TypeError, ValueError):
+        return False
+
+
+def plan(ctx_rows: list, res_rows: list, resolve,
+         reconcile: bool = False) -> tuple[list, dict]:
     """(patches, stats). Pure, so --self-test can drive it with literals."""
     # TWO PASSES, and the self-test is why. Registering forward+reversed per
     # row in one loop lets the FIRST row's reversed key shadow the SECOND
@@ -335,7 +393,10 @@ def plan(ctx_rows: list, res_rows: list, resolve) -> tuple[list, dict]:
     for g in res_rows:
         need_s = g.get('close_spread') is None
         need_t = g.get('close_total') is None
-        if not (need_s or need_t):
+        # Under --reconcile a fully-filled row is still work to do: its
+        # values may DISAGREE with context, which is the case this mode
+        # exists for. Skipping it here is what let the stale price stand.
+        if not (need_s or need_t) and not reconcile:
             stats['already_filled'] += 1
             continue
         a, h = resolve(g.get('away_team')), resolve(g.get('home_team'))
@@ -347,17 +408,59 @@ def plan(ctx_rows: list, res_rows: list, resolve) -> tuple[list, dict]:
             stats['no_context_row'] += 1
             continue
         c, flipped = hit
+        # Express context's numbers in the STORED row's frame before any
+        # comparison. close_spread is a HOME handicap, so a reversed match
+        # inverts its sign; a total is side-agnostic.
+        cs_ctx = c.get('close_spread')
+        cs_ctx = (-float(cs_ctx) if flipped else float(cs_ctx)) \
+            if cs_ctx is not None else None
+        ct_ctx = float(c['close_total']) if c.get('close_total') is not None \
+            else None
+
+        want_s = cs_ctx is not None and (
+            need_s or (reconcile and _disagrees(g.get('close_spread'), cs_ctx)))
+        want_t = ct_ctx is not None and (
+            need_t or (reconcile and _disagrees(g.get('close_total'), ct_ctx)))
+
         patch = {}
-        if need_s and c.get('close_spread') is not None:
-            v = float(c['close_spread'])
-            # close_spread is a HOME handicap. A reversed match means the two
-            # tables disagree about who is home, so the sign must invert.
-            patch['close_spread'] = -v if flipped else v
-        if need_t and c.get('close_total') is not None:
-            patch['close_total'] = float(c['close_total'])   # no orientation
+        if want_s:
+            patch['close_spread'] = cs_ctx
+        if want_t:
+            patch['close_total'] = ct_ctx
         if not patch:
-            stats['context_also_null'] += 1
+            # Tell the two apart: context had nothing to give, versus it
+            # agreed with what is already stored.
+            stats['context_also_null' if (need_s or need_t)
+                  else 'agrees_with_context'] += 1
             continue
+
+        corrected = ((want_s and not need_s) or (want_t and not need_t))
+        if corrected:
+            stats['corrected_stale_value'] += 1
+
+        # A line and the grade derived from it move together or the row
+        # disagrees with itself. The resolver only ever FILLS a missing
+        # grade, so a grade that is now WRONG has no other writer.
+        hs, as_ = g.get('home_score'), g.get('away_score')
+        if hs is not None and as_ is not None:
+            # Filling a NULL grade and FLIPPING a stored one are different
+            # events and must not share a counter: of the 4 grade writes in
+            # the 2026-12-13 run, 2 were fills (the grade was the same under
+            # either line) and only 2 were true flips. One number for both
+            # reads as "4 records changed", which overstates it.
+            for _f, _want, _val in (('spread_result', want_s,
+                                     _grade_spread(hs, as_, cs_ctx)
+                                     if want_s else None),
+                                    ('total_result', want_t,
+                                     _grade_total(hs, as_, ct_ctx)
+                                     if want_t else None)):
+                if not _want or _val == g.get(_f):
+                    continue
+                patch[_f] = _val
+                _k = 'grade_filled' if g.get(_f) in (None, '') \
+                    else 'grade_FLIPPED'
+                stats[f'{_k}_{_f.split("_")[0]}'] += 1
+
         stats['flipped' if flipped else 'forward'] += 1
         stats['patched'] += 1
         patches.append((g, patch, flipped))
@@ -440,6 +543,11 @@ def _self_test() -> int:
     def rs(n):
         return {'New Orleans': 'New Orleans', 'Grambling St.': 'Grambling St.',
                 'Iona': 'Iona', 'Bryant': 'Bryant',
+                # B340 reconcile cases. An unknown name here resolves to
+                # None, which routes the row to `unresolved_name` and
+                # yields 0 patches -- so a "writes nothing" assertion would
+                # pass VACUOUSLY. Every name a case uses must be listed.
+                'Memphis': 'Memphis', 'Iowa St.': 'Iowa St.',
                 'Junk': None}.get(n)
     ctx = [
         {'game_date': '2026-11-25', 'away_team': 'Grambling St.',
@@ -574,6 +682,67 @@ def _self_test() -> int:
                   'close_total': None}], rs)
     cases.append(('reversed upgrade negates the handicap',
                   len(p) == 1 and p[0][1]['close_spread'] == -4.5))
+    # ══ --reconcile (2026-12-13, B340) ═══════════════════════════════
+    # The real Memphis/Iowa St. row: stored ct 155.9, context 157.5, final
+    # 80-76 = 156. Default mode must leave it ALONE; --reconcile must
+    # correct it AND flip total_result from 'over' to 'under'.
+    _mem_ctx = [{'game_date': '2026-11-02', 'away_team': 'Memphis',
+                 'home_team': 'Iowa St.', 'close_spread': -15.5,
+                 'close_total': 157.5}]
+    def _mem_res():
+        return [{'game_id': 'ncaab_20261102_Memphis_Iowa_St.',
+                 'game_date': '2026-11-02', 'away_team': 'Memphis',
+                 'home_team': 'Iowa St.', 'home_score': 76, 'away_score': 80,
+                 'close_spread': -13.5, 'close_total': 155.9,
+                 'spread_result': 'away_covered', 'total_result': 'over'}]
+    p_, s_ = plan(_mem_ctx, _mem_res(), rs)
+    cases.append(('default mode does NOT touch a filled row', len(p_) == 0))
+    p_, s_ = plan(_mem_ctx, _mem_res(), rs, reconcile=True)
+    _pt = p_[0][1] if p_ else {}
+    cases.append(('reconcile corrects the stale close from context',
+                  len(p_) == 1 and _pt.get('close_spread') == -15.5
+                  and _pt.get('close_total') == 157.5))
+    cases.append(('reconcile REGRADES the total it just moved',
+                  _pt.get('total_result') == 'under'))
+    cases.append(('a FLIPPED grade is counted apart from a filled one',
+                  s_.get('grade_FLIPPED_total') == 1
+                  and not s_.get('grade_filled_total')))
+    cases.append(('a grade that does not change is not rewritten',
+                  'spread_result' not in _pt))
+    # A context NULL must never erase a stored number.
+    p_, s_ = plan([{'game_date': '2026-11-02', 'away_team': 'Memphis',
+                    'home_team': 'Iowa St.', 'close_spread': None,
+                    'close_total': None}], _mem_res(), rs, reconcile=True)
+    cases.append(('a context NULL never erases a stored value', len(p_) == 0))
+    # Agreement is a no-op, and must be counted as agreement not as a gap.
+    p_, s_ = plan([{'game_date': '2026-11-02', 'away_team': 'Memphis',
+                    'home_team': 'Iowa St.', 'close_spread': -13.5,
+                    'close_total': 155.9}], _mem_res(), rs, reconcile=True)
+    cases.append(('agreement writes nothing and is counted as agreement',
+                  len(p_) == 0 and s_.get('agrees_with_context') == 1))
+    # Reversed orientation: context stores Iowa St. @ Memphis, so its +15.5
+    # is the SAME market and must not be read as a disagreement.
+    p_, s_ = plan([{'game_date': '2026-11-02', 'away_team': 'Iowa St.',
+                    'home_team': 'Memphis', 'close_spread': 13.5,
+                    'close_total': 155.9}], _mem_res(), rs, reconcile=True)
+    cases.append(('a reversed row at the same number is NOT a disagreement',
+                  len(p_) == 0))
+    # An ungraded row (no scores) still gets its line corrected, with no grade.
+    _nores = _mem_res()
+    _nores[0]['home_score'] = None; _nores[0]['away_score'] = None
+    _nores[0]['spread_result'] = None; _nores[0]['total_result'] = None
+    p_, s_ = plan(_mem_ctx, _nores, rs, reconcile=True)
+    cases.append(('no scores: line corrected, no grade invented',
+                  len(p_) == 1 and p_[0][1].get('close_total') == 157.5
+                  and 'total_result' not in p_[0][1]))
+    # The grading formulas themselves, against the canonical semantics.
+    cases.append(('push is exact, not a rounding band',
+                  _grade_spread(70, 65, -5.0) == 'push'
+                  and _grade_total(80, 76, 156.0) == 'push'))
+    cases.append(('home fav covers only beyond the handicap',
+                  _grade_spread(70, 64, -5.5) == 'home_covered'
+                  and _grade_spread(70, 65, -5.5) == 'away_covered'))
+
     # ── the slug key space (added 2026-11-29 with the per-game fetch) ──
     p = _slug_prefixes(['2026-11-29'])
     cases.append(('ET date asks for its own UTC day AND the next',
@@ -607,6 +776,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--season', default='2026-27')
     ap.add_argument('--apply', action='store_true')
+    ap.add_argument('--reconcile', action='store_true',
+                    help='also correct stored values that disagree with '
+                         'context (context is the close)')
     ap.add_argument('--self-test', action='store_true')
     a = ap.parse_args()
     if a.self_test:
@@ -614,10 +786,13 @@ def main() -> int:
 
     from ncaab_team_resolver import resolve
 
-    print(f'=== backfill NCAAB result spreads · season {a.season} ===')
+    print(f'=== backfill NCAAB result spreads · season {a.season}'
+          f'{" · RECONCILE" if a.reconcile else ""} ===')
     res = _page('ncaab_game_results', {'season': f'eq.{a.season}'},
                 'game_id,game_date,home_team,away_team,home_score,'
-                'away_score,close_spread,close_total')
+                'away_score,close_spread,close_total,'
+                # needed to tell a regrade from a no-op
+                'spread_result,total_result')
     ctx = _page('ncaab_game_context', {'season': f'eq.{a.season}'},
                 'game_date,home_team,away_team,close_spread,close_total',
                 cap=5000)
@@ -760,15 +935,24 @@ def main() -> int:
               f'{resolve(_g.get("away_team"))!r}@'
               f'{resolve(_g.get("home_team"))!r}')
 
-    patches, stats = plan(ctx, played, resolve)
-    print(f'  fillable: {len(patches)}')
+    patches, stats = plan(ctx, played, resolve, reconcile=a.reconcile)
+    print(f'  patchable: {len(patches)}'
+          + ('  [RECONCILE: stale values corrected too]' if a.reconcile
+             else '  [fill NULLs only — pass --reconcile to correct '
+                  'stale values]'))
     for k in sorted(stats):
         print(f'     {k:20s} {stats[k]}')
     if not a.apply:
         for g, p, fl in patches[:10]:
+            # Only say "negated" when a spread is actually in the patch;
+            # the label used to print on any reversed match, including
+            # total-only ones where nothing was negated.
+            _tag = ''
+            if fl:
+                _tag = ('  (REVERSED, spread negated)'
+                        if 'close_spread' in p else '  (REVERSED match)')
             print(f'  [DRY] {g["game_date"]} {g["away_team"][:18]:18s}@'
-                  f'{g["home_team"][:18]:18s} {p}'
-                  + ('  (REVERSED, spread negated)' if fl else ''))
+                  f'{g["home_team"][:18]:18s} {p}{_tag}')
         print('\n  pass --apply to write')
         return 0
     ok = 0
