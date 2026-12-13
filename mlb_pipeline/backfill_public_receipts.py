@@ -425,6 +425,28 @@ PUBLISHABLE_PROP_VIEW = {
 }
 
 
+def _count_prop_reads(sport: str) -> int:
+    """Rows in prop_jerry_reads for this sport, ALL history (-1 = unknown).
+
+    Deliberately not windowed by --days: the question is whether the sport
+    has a prop market at all, and a windowed count would answer "no" for
+    MLB on a quiet Tuesday and silently disarm the gate below.
+    """
+    r = requests.get(
+        f'{SB}/rest/v1/prop_jerry_reads?select=id&sport=eq.{sport}',
+        headers={**H_READ, 'Prefer': 'count=exact', 'Range': '0-0'},
+        timeout=60)
+    if r.status_code not in (200, 206):
+        print(f'  ! prop_jerry_reads count failed {r.status_code}; '
+              f'treating as unknown so the view gate still applies')
+        return -1
+    total = (r.headers.get('content-range') or '').rsplit('/', 1)[-1]
+    try:
+        return int(total)
+    except ValueError:
+        return -1
+
+
 def _publishable_prop_keys(sport: str) -> set:
     """(game_id, player, prop_type, direction) the app would put on screen.
 
@@ -524,6 +546,35 @@ def backfill_prop_jerry(sport: str, dry_run: bool = False) -> int:
     # in its own docstring), and tier-at-read-time agrees with the
     # back-stamped SKIP on 0 of 436 rows. A lower bound on a real record
     # beats an exact count of a board.
+    # == 2026-12-12 . A SPORT WITH NO PROPS NEEDS NO CLASSIFIER ======
+    #
+    # The refusal in _publishable_prop_keys fails closed on an unmapped
+    # sport. That is right when the sport HAS props and the view is
+    # missing. It is wrong for NCAAF, NCAAB and UFC, which have never
+    # produced a single prop read -- 0 rows each, all history, measured
+    # 2026-12-12 -- and on whose boards props are banned by policy. The
+    # gate was demanding a classifier for an empty set.
+    #
+    # The cost was not the red X. `raise SystemExit` is not an Exception,
+    # so it blew straight through main()'s per-source try/except and
+    # killed the SEVEN sources registered after this one. prop_jerry_reads
+    # is simply first in SOURCES. Measured: 102 NCAAB game reads on
+    # 12-11/12-12 carried zero game_read receipts while NBA and NHL
+    # tracked theirs 1:1, and every daily_card run since 12-10 failed.
+    #
+    # Derived from the data rather than a sport list, because a hardcoded
+    # sport list is exactly what left NBA and UFC at 0 receipts on
+    # 2026-10-20. If NCAAB ever starts writing prop reads this refuses
+    # loudly on its first one; if MLB ever loses its view it still
+    # refuses, because MLB has rows. An unknown count (-1) also still
+    # refuses.
+    if not INCLUDE_BOARD_ONLY and sport not in PUBLISHABLE_PROP_VIEW:
+        if _count_prop_reads(sport) == 0:
+            print(f'  - {sport} has no prop reads in any season, so there '
+                  f'is nothing to classify and no publishable view is '
+                  f'needed. Skipping this source (not an error).')
+            return 0
+
     _pub = None if INCLUDE_BOARD_ONLY else _publishable_prop_keys(sport)
     if INCLUDE_BOARD_ONLY:
         print('  ⚠ --include-board-only: writing a receipt for EVERY read '
@@ -1170,16 +1221,36 @@ def main():
     print(f'=== backfill_public_receipts · sport={args.sport} · source={args.source} '
           f'{"(DRY)" if args.dry_run else "(APPLY)"} · {datetime.now().isoformat()} ===')
 
+    # == 2026-12-12 . ONE SOURCE MUST NOT COST THE OTHER SEVEN =======
+    #
+    # This loop caught `Exception`, and `raise SystemExit` -- which three
+    # of these sources use for their fail-closed refusals -- derives from
+    # BaseException, not Exception. So a refusal in the FIRST source
+    # (prop_jerry_reads) terminated the process and the remaining seven
+    # never ran. For NCAAF, NCAAB and UFC that silently cost every
+    # game_read and ledger receipt from 2026-12-10 on.
+    #
+    # Catching SystemExit here alone would be worse: the process would
+    # exit 0 and run_step.sh would record a green step over a source that
+    # never ran -- the `|| echo` defect that script exists to kill. So
+    # the failures are collected, every source still runs, and the exit
+    # code is nonzero at the end if any of them failed.
+    failed = []
     if args.source == 'all':
         for name, fn in SOURCES.items():
             try:
                 fn(args.sport, args.dry_run)
-            except Exception as e:
+            except (Exception, SystemExit) as e:
                 print(f'  ✗ {name} failed: {e}')
+                failed.append(name)
     else:
         SOURCES[args.source](args.sport, args.dry_run)
 
     print(f'\n=== done · {datetime.now().isoformat()} ===')
+    if failed:
+        print(f'  ✗ {len(failed)} of {len(SOURCES)} source(s) failed for '
+              f'{args.sport}: {", ".join(failed)}')
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':
