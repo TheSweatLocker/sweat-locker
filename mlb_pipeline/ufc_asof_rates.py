@@ -83,6 +83,10 @@ DEFAULTS = {'str_acc': 0.45, 'slpm': 3.5, 'sapm': 3.5, 'str_def': 0.55,
             'td_avg': 1.0, 'td_acc': 0.35, 'td_def': 0.60}
 RATE_KEYS = list(DEFAULTS)
 
+# One full round. Below this, per-minute rates are not measurable -- see
+# the note in rates_before.
+MIN_MINUTES_FOR_RATE = 5.0
+
 
 def rates_before(tl_u, date):
     """Career rates from this fighter's fights strictly before `date`.
@@ -113,7 +117,32 @@ def rates_before(tl_u, date):
         out['str_def'] = 1.0 - (osl / osa)
     if ota > 0:
         out['td_def'] = 1.0 - (otl / ota)
-    if mins > 0:
+    # ══ 2026-12-12 · A PER-MINUTE RATE NEEDS A MINUTE ══════════════════
+    # `mins > 0` is not enough of a denominator. Measured over 1,262
+    # fighters once the ESPN history landed: 8 (0.6%) carry a physically
+    # absurd rate (>15 per minute) and EVERY ONE has under 5 total prior
+    # minutes; 7 have exactly one prior fight.
+    #
+    # They are not bad data. Andy Ogle's only fight is Amirkhani's
+    # 8-second flying-knee KO, so he really did land 0 strikes and really
+    # did absorb his share in 0.13 minutes -> sapm 45.0. Bethe Correia's
+    # only fight is the 34-second Rousey KO -> sapm 33.5. Arithmetically
+    # right, useless as a career rate, and worse than the declared default
+    # because it is extreme rather than merely wrong.
+    #
+    # Rates by prior minutes, before this guard:
+    #   < 5 min   n=82   med slpm 2.57  med sapm 4.20  MAX sapm 45.00
+    #   5-15 min  n=114  med slpm 3.16  med sapm 3.26  max sapm 12.82
+    #   15-45 min n=491  med slpm 2.93  med sapm 3.07  max sapm 15.00
+    #   45+ min   n=575  med slpm 3.92  med sapm 2.71  max sapm 10.56
+    # The pathology lives entirely in the first bucket, so the floor is one
+    # full round. Only 7 of 331 carded fighters sit under it.
+    #
+    # The ACCURACY ratios are deliberately left alone: str_acc, td_acc,
+    # str_def and td_def are per-attempt and bounded to [0, 1], so a thin
+    # sample makes them noisy but never absurd, and the per-field fallback
+    # above already handles a zero denominator.
+    if mins >= MIN_MINUTES_FOR_RATE:
         out['slpm'] = sl / mins
         out['sapm'] = osl / mins
         out['td_avg'] = tl_ * 15.0 / mins
