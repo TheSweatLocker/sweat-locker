@@ -359,7 +359,8 @@ def grid_consensus(expert_picks: list, home: str, away: str):
 
 
 def _parse_expert_grid(grid, sport, slate, game_date, find_game_id_fn,
-                       make_pick_fn, url):
+                       make_pick_fn, url, surface: str = 'rl',
+                       keep_final: bool = False):
     """CBS's expert-GRID template -> one consensus pick per game.
 
     ══ 2026-12-11 · cbs HAD 0 NFL ROWS ON A 15-GAME PAGE ══════════════
@@ -382,7 +383,21 @@ def _parse_expert_grid(grid, sport, slate, game_date, find_game_id_fn,
     rows per game could not be stored under it anyway -- the two sides
     would collapse to two rows and the split would be lost.
 
-    A game whose status is FINAL is skipped, as in the other template.
+    A game whose status is FINAL is skipped, as in the other template --
+    UNLESS keep_final, which the week backfill sets because every game in
+    a past week is final.
+
+    == 2026-12-13 . THE SAME CELL IS A SPREAD OR A PRICE ==============
+    `surface` is not cosmetic. CBS serves the grid under two market
+    segments and the number in the cell means a DIFFERENT THING in each:
+
+        against-the-spread/13/   KC -2.5    <- a handicap
+        straight-up/13/          KC -117    <- a MONEYLINE PRICE
+
+    `_GRID_PICK_RE` matches both happily, so reusing the spread path for
+    straight-up would store -372 as `pick_line` and the row would read as
+    a 372-point spread ([[feedback_a_label_is_not_a_market]]). On 'ml' the
+    number goes to `odds_american` and `pick_line` is left None.
     """
     picks, skipped_final, unmatched, no_consensus = [], 0, 0, 0
     for tr in grid.find_all(class_=_GRID_ROW):
@@ -399,7 +414,7 @@ def _parse_expert_grid(grid, sport, slate, game_date, find_game_id_fn,
 
         st = matchup.find(class_=_GRID_STATUS)
         status = (st.get_text(' ', strip=True).lower() if st else '')
-        if any(m in status for m in _FINAL_MARKERS):
+        if (not keep_final) and any(m in status for m in _FINAL_MARKERS):
             skipped_final += 1
             continue
 
@@ -418,18 +433,86 @@ def _parse_expert_grid(grid, sport, slate, game_date, find_game_id_fn,
         if not con:
             no_consensus += 1
             continue
-        side, line, n_for, n_against = con
+        side, num, n_for, n_against = con
         shown = home if side == 'HOME' else away
-        picks.append(make_pick_fn(
-            game_id=gid, sport=str(sport).upper(), game_date=game_date,
-            source='cbs', surface='rl', pick_side=side, pick_line=line,
-            raw_text=f'CBS experts {n_for}-{n_against} {shown} {line:+g}',
-            source_url=url))
+        if surface == 'ml':
+            # The number is the PRICE, not a line. See the docstring.
+            picks.append(make_pick_fn(
+                game_id=gid, sport=str(sport).upper(), game_date=game_date,
+                source='cbs', surface='ml', pick_side=side, pick_line=None,
+                odds_american=int(round(num)),
+                raw_text=f'CBS experts {n_for}-{n_against} {shown} '
+                         f'ML {num:+g}', source_url=url))
+        else:
+            picks.append(make_pick_fn(
+                game_id=gid, sport=str(sport).upper(), game_date=game_date,
+                source='cbs', surface=surface, pick_side=side,
+                pick_line=num,
+                raw_text=f'CBS experts {n_for}-{n_against} {shown} '
+                         f'{num:+g}', source_url=url))
 
-    print(f'  cbs {sport}: {len(picks)} consensus picks from the expert '
-          f'grid · skipped {skipped_final} finished · {unmatched} matched '
-          f'no slate game · {no_consensus} without a majority')
+    print(f'  cbs {sport}: {len(picks)} consensus {surface} picks from the '
+          f'expert grid · skipped {skipped_final} finished · {unmatched} '
+          f'matched no slate game · {no_consensus} without a majority')
     return picks, 200
+
+
+#: CBS market segment -> our `surface`. The segment is a PATH component on
+#: /<slug>/picks/experts/<segment>/<week>/ and it changes what the number
+#: in each cell means (see _parse_expert_grid).
+WEEK_MARKETS = {'against-the-spread': 'rl', 'straight-up': 'ml'}
+
+
+def fetch_cbs_expert_week(sport: str, week: int, market: str, slate: list,
+                          find_game_id_fn, make_pick_fn,
+                          keep_final: bool = True) -> tuple:
+    """One (sport, week, market) page of the CBS expert grid.
+
+    == 2026-12-13 . THE WEEK TOGGLE IS A PATH SEGMENT ==================
+    Andy: "Theress a toggle for each week as well."
+
+    The live fetcher only ever reads the CURRENT week, so every prior week
+    CBS still serves was left on the floor. The toggle is not a query
+    param -- it is a <select name="category-select"> whose option values
+    are literal paths:
+
+        /nfl/picks/experts/against-the-spread/13/
+        /college-football/picks/experts/straight-up/7/
+
+    Weeks offered 2026-12-13: NFL 1-14 (current 14), NCAAF 1-16 (current
+    16), each under both market segments. Week numbering matches our own
+    `week` column exactly -- NFL 14 = 2026-12-10..12-14 and NCAAF 16 =
+    12-15..12-21, which are the two CBS had selected.
+
+    Only the two FOOTBALL properties carry a week toggle; the others are a
+    daily board with no week dimension, so this is NFL/NCAAF only.
+    """
+    from bs4 import BeautifulSoup
+    surface = WEEK_MARKETS.get(market)
+    if not surface:
+        raise ValueError(f'unknown CBS market segment {market!r}; '
+                         f'expected one of {sorted(WEEK_MARKETS)}')
+    slug = LEAGUE_SLUG.get(str(sport).upper())
+    if not slug:
+        return [], 200
+    url = f'{BASE}/{slug}/picks/experts/{market}/{int(week)}/'
+    try:
+        r = requests.get(url, headers=UA, timeout=25)
+    except requests.RequestException as e:
+        print(f'  cbs {sport} wk{week} {market}: fetch failed '
+              f'{type(e).__name__}: {e}')
+        return [], 0
+    if r.status_code != 200:
+        print(f'  cbs {sport} wk{week} {market}: {url} -> {r.status_code}')
+        return [], r.status_code
+    soup = BeautifulSoup(r.text, 'html.parser')
+    grid = soup.find(class_=_GRID_TABLE)
+    if grid is None:
+        print(f'  cbs {sport} wk{week} {market}: no .{_GRID_TABLE} on a 200')
+        return [], 200
+    return _parse_expert_grid(grid, sport, slate, '', find_game_id_fn,
+                              make_pick_fn, url, surface=surface,
+                              keep_final=keep_final)
 
 
 def _self_test() -> int:
