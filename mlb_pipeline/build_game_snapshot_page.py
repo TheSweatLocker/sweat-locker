@@ -1055,10 +1055,27 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
             # (|gap|>=4 -> 51.76%). ~40 buckets tested; the only |z|>2
             # results were NEGATIVE (December 46.53%, n=505, z=-2.63).
             #
+            # 2026-12-13 FOLLOW-UP, after Andy asked the better question --
+            # is it INDICATIVE of actual results, not does it beat the line:
+            # it IS. r=+0.350 against the actual total, R2=0.123, monotonic
+            # across proj quintiles (Q1 136->140 actual, Q5 165->159), and
+            # putting both teams together more than doubles the best single
+            # split (home scoring alone r=+0.235, R2=0.055). So the earlier
+            # "no game-level information" here was wrong: that was a claim
+            # about beating the market, not about predicting scoring.
+            #
+            # The two real defects are scale and redundancy. Calibration
+            # slope is 0.643 (se 0.046, t=-7.68 vs 1.0), so a 1-point gap is
+            # worth 0.64 actual points and the stated gap is ~36% too wide --
+            # which is why the number is now shrunk on the page. And the
+            # partial correlation given the closing line is +0.041 (t=+1.46):
+            # the market has it already. For reference the line itself is
+            # r=+0.498 slope 0.974 (calibrated), and the engine's own
+            # projected_total is r=+0.446 slope 1.337 (under-extended).
+            #
             # The splits above are still worth showing -- they are what the
             # teams did. What had to go is the bare "N over", which read as
-            # an edge and was the one number on this page with a measured
-            # record of not being one. Pace is the missing term: combined
+            # an edge. Pace is the missing term: combined
             # tempo correlates +0.394 with the actual total while this
             # formula ignores matchup pace entirely, and tempo correlates
             # -0.145 with its error. See B331.
@@ -1068,11 +1085,15 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
                   + (f' &mdash; {_gap:.0f} '
                      f'{"above" if proj > ct else "below"} it' if _gap >= 1
                      else '')
-                  + '. <span class="gm">Venue-split arithmetic only, not a '
-                    'projection: season-to-date it misses by 14.5 points on '
-                    'average where the line misses by 12.9, and backing its '
-                    'disagreement has not beaten break-even. Describes the '
-                    'teams, does not forecast the game.</span>')
+                  + '. <span class="gm">Indicative but mis-scaled: it does '
+                    'track real scoring (r=+0.35 vs the actual total, and '
+                    'monotonic across quintiles \u2014 combining both teams '
+                    'more than doubles the information in either side alone), '
+                    'but its calibration slope is 0.64, so its gaps are '
+                    'about a third too wide \u2014 read this one as '
+                    f'<b>{_gap * 0.64:.0f}</b>, not {_gap:.0f}. The closing '
+                    'line already contains nearly all of it (partial r=+0.04), '
+                    'so the gap is context, not an edge.</span>')
         if min(len(fa.a_for), len(fh.h_for)) <= 3:
             v += (' <span class="gm">Thin sample &mdash; one of these splits '
                   'is three games or fewer, so treat it lightly.</span>')
