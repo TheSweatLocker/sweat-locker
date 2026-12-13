@@ -96,6 +96,13 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
+
+      - name: DB slot — wait for a free connection-pool slot (B330)
+        # Caps DB-heavy pipelines at 2 concurrent. Fails open: never skips a
+        # slate, only delays one. See .github/scripts/db_slot.sh for the
+        # measurement this cap came from.
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/db_slot.sh"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

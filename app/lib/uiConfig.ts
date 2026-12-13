@@ -22,14 +22,10 @@
  * avoids "flicker to blank then show section" on cold start.
  */
 import { useEffect, useState } from 'react';
-import { createClient } from '@supabase/supabase-js';
+import { supabase as _supabase } from './sbClient';
 
 // Reuse app-wide Supabase client via env; matches the pattern in
 // app/components/GameDetailV2.tsx to avoid a second client instance.
-const _supabase = createClient(
-  process.env.EXPO_PUBLIC_SUPABASE_URL!,
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!
-);
 
 type ConfigRow = {
   sport: string;

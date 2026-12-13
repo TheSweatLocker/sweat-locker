@@ -19,17 +19,13 @@
  */
 import React, { useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, ActivityIndicator, StyleSheet, ScrollView } from 'react-native';
-import { createClient } from '@supabase/supabase-js';
+import { supabase } from '../lib/sbClient';
 import { THEME, TIER_COLOR, OUTCOME_COLOR } from '../theme';
 import {
   Sport, Period, getDefaultPeriod, getAvailablePeriods,
   getDateRange, sportDb, getResolvedPropsTable, isSportLive,
 } from '../lib/sportPeriods';
 
-const supabase = createClient(
-  process.env.EXPO_PUBLIC_SUPABASE_URL!,
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
-);
 
 const BRAND_GREEN = THEME.win;
 const BRAND_AMBER = THEME.hrb;

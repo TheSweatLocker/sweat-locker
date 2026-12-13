@@ -29,13 +29,9 @@ import {
   StyleSheet, StatusBar,
 } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
-import { createClient } from '@supabase/supabase-js';
+import { supabase } from './lib/sbClient';
 
 import { THEME, TIER_COLOR, OUTCOME_COLOR } from './theme';
-const supabase = createClient(
-  process.env.EXPO_PUBLIC_SUPABASE_URL!,
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
-);
 
 // Brand palette — match RecapCard.tsx
 const BRAND_GREEN = THEME.accent;

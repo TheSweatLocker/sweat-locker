@@ -20,7 +20,7 @@ async function loadRecordScope() {
   } catch {}
 }
 
-import { createClient } from '@supabase/supabase-js';
+import { supabase } from './lib/sbClient';
 import axios from 'axios';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
@@ -87,10 +87,6 @@ import StatusChip from './components/StatusChip';
 //
 // Rotate it regardless — it shipped inside the compromised 1.0.1 bundle.
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL;
-const supabase = createClient(
-  SUPABASE_URL,
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY
-);
 
 /**
  * 2026-09-03 ODDS PROXY WRAPPER (launch-blocker cost-audit fix #2).

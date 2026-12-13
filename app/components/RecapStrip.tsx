@@ -22,14 +22,10 @@
  */
 import React, { useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
-import { createClient } from '@supabase/supabase-js';
+import { supabase } from '../lib/sbClient';
 import { Sport, isSportLive } from '../lib/sportPeriods';
 
 import { THEME, TIER_COLOR, OUTCOME_COLOR } from '../theme';
-const supabase = createClient(
-  process.env.EXPO_PUBLIC_SUPABASE_URL!,
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
-);
 
 const BRAND_GREEN = THEME.accent;
 const BRAND_AMBER = THEME.hrb;

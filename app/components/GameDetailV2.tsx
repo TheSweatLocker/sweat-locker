@@ -26,7 +26,7 @@
  */
 import React, {useState, useMemo, useEffect} from 'react';
 import {View, Text, TouchableOpacity, ScrollView, StyleSheet, Platform, Alert} from 'react-native';
-import {createClient} from '@supabase/supabase-js';
+import { supabase as sharedSupabase } from '../lib/sbClient';
 import Explainer from './Explainer';
 import { personaFor, scrubSourceNames } from '../lib/sourcePersona';
 import { abbrev as teamAbbrev } from '../lib/teamAbbrev';
@@ -95,7 +95,7 @@ function sb() {
   const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
   const key = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
   if (!url || !key) return null;
-  _sb = createClient(url, key);
+  _sb = sharedSupabase;
   return _sb;
 }
 

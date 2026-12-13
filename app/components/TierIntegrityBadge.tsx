@@ -17,13 +17,9 @@
  */
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
-import { createClient } from '@supabase/supabase-js';
+import { supabase } from '../lib/sbClient';
 
 import { THEME, TIER_COLOR, OUTCOME_COLOR } from '../theme';
-const supabase = createClient(
-  process.env.EXPO_PUBLIC_SUPABASE_URL!,
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
-);
 
 const BRAND_AMBER = THEME.hrb;
 const RED = THEME.loss;
