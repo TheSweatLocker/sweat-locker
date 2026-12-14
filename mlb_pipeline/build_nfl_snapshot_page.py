@@ -81,6 +81,7 @@ sys.path.insert(0, str(_HERE))
 from build_game_snapshot_page import (                         # noqa: E402
     SB, H, esc, f, gm, num, pct, plain, ts,
 )
+import factor_doc_template as _tpl                            # noqa: E402
 
 # ══ 2026-12-14 · NFL SPELLS THE SPREAD THE OTHER WAY ROUND ════════════════
 # `spread_cover` from build_game_snapshot_page is NOT imported, and must not
@@ -165,6 +166,26 @@ FACTOR_ROWS = (
     ('Top-100 players', 'home_top100_count', 'away_top100_count', True),
 )
 
+#: Section each factor row belongs under, so the stat table carries the
+#: same `tr.sec` bands the NCAAB doc does rather than one flat list of 20.
+FACTOR_SECTIONS = (
+    ('SCORING AND YARDS ALLOWED', ('Points allowed / game',
+                                   'Yards allowed / game')),
+    ('EPA', ('Pass EPA / game', 'Rush EPA / game', 'Pass EPA allowed',
+             'Rush EPA allowed')),
+    ('YARDS', ('Pass yards / game', 'Rush yards / game',
+               'Pass yards allowed', 'Rush yards allowed')),
+    ('PRESSURE AND TURNOVERS', ('Sacks / game', 'Sacks suffered / game',
+                                'Interceptions thrown / game',
+                                'Takeaway ints / game',
+                                'Forced fumbles / game')),
+    ('DISCIPLINE AND ACCURACY', ('Penalty yards / game',
+                                 'Completion % over expected')),
+    ('ROSTER AND REST', ('Days rest', 'Sweat Stats overall',
+                         'Sweat Stats offence', 'Sweat Stats defence',
+                         'Top-100 players')),
+)
+
 #: Factors whose column is a SEASON-TO-DATE aggregate with no prior-game
 #: bound. Where features_computed_at is after kickoff these include the game
 #: itself -- see the module docstring. Rest and roster counts are excluded:
@@ -190,31 +211,10 @@ PROJ_TOTALS = (
     ('panel_pred_total', 'total (panel)'),
 )
 
-CSS = """
-body{font:14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
- margin:0;padding:24px;background:#0f1115;color:#e6e8ec;max-width:1180px}
-h1,h2{color:#fff;margin:28px 0 8px}h1{margin-top:0;font-size:24px}
-h2{font-size:17px;border-bottom:1px solid #262a33;padding-bottom:6px}
-h3{margin:4px 0 2px;font-size:16px;color:#fff}
-table{border-collapse:collapse;width:100%;margin:6px 0 14px}
-th,td{padding:4px 8px;text-align:right;border-bottom:1px solid #1d2129}
-th{text-align:left;font-weight:500;color:#aab1bd}
-td.bl{border-left:1px solid #262a33}
-td.win{color:#4ade80;font-weight:600}
-.n{color:#8b93a1}.gm{color:#8b93a1;font-size:12px}
-.card{background:#151821;border:1px solid #222733;border-radius:8px;
- padding:14px 16px;margin:12px 0}
-.hd{display:flex;justify-content:space-between;align-items:baseline;
- gap:12px;flex-wrap:wrap}
-.px{color:#aab1bd;font-size:13px}
-.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;
- border:1px solid #2d3340;color:#aab1bd;margin-left:6px}
-.warn{border-color:#5a4520;color:#fbbf24}
-.ok{border-color:#1f4d2e;color:#4ade80}
-.eng{color:#c7ccd6;margin:6px 0}
-p.note{color:#8b93a1;font-size:13px}
-code{background:#1a1e26;padding:1px 5px;border-radius:4px}
-"""
+# The page styling is NOT here. It lives in factor_doc_template, which
+# every sport's board imports, because four copies of 200 lines of CSS
+# are four docs that drift apart inside a fortnight -- and Andy reads
+# them back to back.
 
 
 def et_today() -> str:
@@ -327,7 +327,14 @@ def flow_line(c, ht, at) -> str:
             + when + '</p>\n')
 
 
-def row_html(label, a_val, h_val, higher_better, flag='') -> str:
+def row_html(label, a_val, h_val, higher_better, flag='',
+             a_name='', h_name='') -> str:
+    """One factor row in the shared `table.st` shape.
+
+    The fourth cell is the NCAAB doc's "better" column -- the team name,
+    with the gap as supporting text -- so a reader moving between the two
+    docs reads the same table rather than relearning the layout.
+    """
     av, hv = f(a_val), f(h_val)
     if av is None and hv is None:
         return ''
@@ -341,19 +348,22 @@ def row_html(label, a_val, h_val, higher_better, flag='') -> str:
 
     dp = max(_dp(av), _dp(hv))
 
-    def _fmt(v):
-        if v is None:
-            return '&mdash;'
-        t = f'{v:.{dp}f}'
+    def _trim(t):
         return t.rstrip('0').rstrip('.') if '.' in t else t
 
-    gap = ('' if None in (av, hv) else
-           (lambda t: t.rstrip('0').rstrip('.') if '.' in t else t)(
-               f'{abs(av - hv):.{dp}f}'))
-    return (f'      <tr><th>{esc(label)}{flag}</th>'
-            f'<td class="bl{" win" if win == "a" else ""}">{_fmt(av)}</td>'
-            f'<td class="{"win" if win == "h" else ""}">{_fmt(hv)}</td>'
-            f'<td class="n gm">{esc(gap)}</td></tr>\n')
+    def _fmt(v):
+        return '&mdash;' if v is None else _trim(f'{v:.{dp}f}')
+
+    gap = '' if None in (av, hv) else _trim(f'{abs(av - hv):.{dp}f}')
+    who = esc(h_name if win == 'h' else a_name) if win else ''
+    if gap:
+        who += (f' <span class="gm">gap {gap}</span>' if who
+                else f'<span class="gm">gap {gap}</span>')
+    aw = ' class="win"' if win == 'a' else ''
+    hw = ' class="win"' if win == 'h' else ''
+    return (f'            <tr><th>{esc(label)}{flag}</th>'
+            f'<td{aw}>{_fmt(av)}</td><td{hw}>{_fmt(hv)}</td>'
+            f'<td class="who">{who}</td></tr>\n')
 
 
 def qb_block(c, ht, at) -> str:
@@ -366,12 +376,12 @@ def qb_block(c, ht, at) -> str:
     hq, aq = c.get('home_qb_name'), c.get('away_qb_name')
     if not hq and not aq:
         return ''
-    L = [f'      <p class="eng">QB: {esc(at)} '
-         f'<b>{esc(aq or "unknown")}</b>'
-         + (' <span class="tag">top 10</span>'
+    L = ['        <p class="cap">Quarterbacks</p>\n',
+         f'        <p class="ours">{esc(at)} <b>{esc(aq or "unknown")}</b>'
+         + (' <span class="ok-pill">top 10</span>'
             if c.get('away_qb_top10_flag') else '')
          + f' &middot; {esc(ht)} <b>{esc(hq or "unknown")}</b>'
-         + (' <span class="tag">top 10</span>'
+         + (' <span class="ok-pill">top 10</span>'
             if c.get('home_qb_top10_flag') else '') + '</p>\n']
     rows = ''
     for lbl, hc, ac, hb in (
@@ -385,11 +395,15 @@ def qb_block(c, ht, at) -> str:
              'away_qb_vs_team_recent_qb_rating', True),
             ('Recent INT avg vs opp', 'home_qb_vs_team_recent_int_avg',
              'away_qb_vs_team_recent_int_avg', False)):
-        rows += row_html(lbl, c.get(ac), c.get(hc), hb)
+        r = row_html(lbl, c.get(ac), c.get(hc), hb, a_name=at, h_name=ht)
+        # the side rail uses table.bn, which has three cells, not four
+        rows += r.replace('<td class="who">', '<td class="gm">')
     if rows:
-        L.append('      <table><tr><th>QB vs this opponent</th>'
+        L.append('        <table class="bn">\n'
+                 '          <thead><tr><th>vs this opponent</th>'
                  f'<th class="bl">{esc(at)}</th><th>{esc(ht)}</th>'
-                 '<th class="gm">gap</th></tr>\n' + rows + '</table>\n')
+                 '<th></th></tr></thead>\n          <tbody>\n'
+                 + rows + '          </tbody>\n        </table>\n')
     return ''.join(L)
 
 
@@ -405,16 +419,23 @@ def situation_block(c) -> str:
         bits.append(f'{t:.0f}&deg;F')
     if w is not None:
         bits.append(f'wind {w:.0f} mph'
-                    + (' <span class="tag warn">15+</span>' if w >= 15 else ''))
+                    + (' <span class="warn-pill">15+</span>' if w >= 15
+                       else ''))
     wk = c.get('season_week') or c.get('week')
     if wk:
         bits.append(f'week {esc(wk)}')
     if not bits:
         return ''
-    return '      <p class="gm">' + ' &middot; '.join(bits) + '</p>\n'
+    return '    <p class="venue">' + ' &middot; '.join(bits) + '</p>\n'
 
 
 def game_card(c, forms) -> str:
+    """One fixture, in the shared factor-doc shape.
+
+    Same markup vocabulary as the NCAAB doc -- `article.game` with a
+    `.tip`/`.at` header, the market as `.mkt`, then `.cols` splitting a
+    sectioned `table.st` from a `.side` rail.
+    """
     ht, at = c.get('home_team'), c.get('away_team')
     cs, os_ = f(c.get('close_spread')), f(c.get('open_spread'))
     ct, ot = f(c.get('close_total')), f(c.get('open_total'))
@@ -424,10 +445,11 @@ def game_card(c, forms) -> str:
 
     L = []
     A = L.append
-    A('    <div class="card">\n')
-    A(f'      <div class="hd"><h3>{esc(at)} @ {esc(ht)}</h3>'
-      f'<span class="px">{kick.strftime("%a %H:%M UTC") if kick else "?"}'
-      f'</span></div>\n')
+    A('  <article class="game">\n    <header>\n')
+    if kick:
+        A(f'      <span class="tip">{kick.strftime("%a %H:%M")} UTC</span>\n')
+    A(f'      <h3>{esc(at)} <span class="at">at</span> {esc(ht)}</h3>\n'
+      '    </header>\n\n')
 
     px = []
     if cs is not None:
@@ -435,20 +457,85 @@ def game_card(c, forms) -> str:
         # the convention note at the imports). Betting display is the home
         # team's own line, so it is negated here: cs=+7 renders "KC -7".
         # Printing cs raw would show every favourite as a dog.
-        px.append(f'{esc(ht)} {-cs:+.1f}'
+        px.append(f'<b>{esc(ht)} {-cs:+.1f}</b>'
                   + (f' (open {-os_:+.1f})' if os_ is not None
                      and abs(os_ - cs) > 1e-9 else ''))
     if ct is not None:
         px.append(f'total {ct:.1f}'
                   + (f' (open {ot:.1f})' if ot is not None
                      and abs(ot - ct) > 1e-9 else ''))
-    if hml is not None or aml is not None:
-        px.append(f'ML {num(aml, 0)} / {num(hml, 0)}')
     if px:
-        A(f'      <p class="px">{esc(" &middot; ".join(px))}</p>\n'
-          .replace('&amp;middot;', '&middot;'))
-
+        A('    <p class="mkt">' + ' &middot; '.join(px) + '.</p>\n')
     A(situation_block(c))
+
+    # ---- the stat table, sectioned like the NCAAB doc ---------------------
+    by_label = {lbl: (hc, ac, hb) for lbl, hc, ac, hb in FACTOR_ROWS}
+    placed = set()
+    blocks = []
+    for sec_name, labels in FACTOR_SECTIONS:
+        rows = ''
+        for lbl in labels:
+            if lbl not in by_label:
+                continue
+            hc, ac, hb = by_label[lbl]
+            placed.add(lbl)
+            flag = ''
+            if lbl in REWRITTEN and pre is False:
+                flag = ' <span class="warn-pill">post-kick</span>'
+            rows += row_html(lbl, c.get(ac), c.get(hc), hb, flag,
+                             a_name=at, h_name=ht)
+        if rows:
+            blocks.append(f'            <tr class="sec"><td colspan="4">'
+                          f'{sec_name}</td></tr>\n' + rows)
+    # A factor added to FACTOR_ROWS but never filed under a section still
+    # prints: a new column must not go missing because this grouping was
+    # not updated with it.
+    spare = ''
+    for lbl, hc, ac, hb in FACTOR_ROWS:
+        if lbl in placed:
+            continue
+        flag = ''
+        if lbl in REWRITTEN and pre is False:
+            flag = ' <span class="warn-pill">post-kick</span>'
+        spare += row_html(lbl, c.get(ac), c.get(hc), hb, flag,
+                          a_name=at, h_name=ht)
+    if spare:
+        blocks.append('            <tr class="sec"><td colspan="4">'
+                      'OTHER FACTORS</td></tr>\n' + spare)
+
+    A('\n    <div class="cols">\n      <div class="statwrap">\n')
+    if blocks:
+        A('        <table class="st">\n'
+          '          <thead><tr><th></th>\n'
+          f'            <th>{esc(at)}<span class="q2">away</span></th>\n'
+          f'            <th>{esc(ht)}<span class="q2">home</span></th>\n'
+          '            <th>better</th></tr></thead>\n          <tbody>\n'
+          + ''.join(blocks)
+          + '          </tbody>\n        </table>\n')
+        if pre is False:
+            A('        <p class="warn">Season-to-date rows are marked '
+              '<b>post-kick</b>: this game\'s features were computed after '
+              'kickoff, and the NFL feature writer has no prior-game bound, '
+              'so those numbers include this game. Read them as description, '
+              'not as a pre-game signal.</p>\n')
+        elif pre is None:
+            A('        <p class="note">Stats timing unknown &mdash; '
+              '<code>features_computed_at</code> or <code>kickoff_utc</code> '
+              'is missing on this row, so nothing is claimed either '
+              'way.</p>\n')
+    A('      </div>\n\n')
+
+    # ---- the side rail ----------------------------------------------------
+    A('      <div class="side">\n')
+    if hml is not None or aml is not None:
+        # An American moneyline must carry its sign: `num()` drops the
+        # plus, so a +237 underdog rendered as a bare "237" and reads like
+        # a favourite at a glance.
+        def _ml(v):
+            return '&mdash;' if v is None else f'{v:+.0f}'
+        A('        <p class="cap">Moneyline</p>\n'
+          f'        <p class="ml">{esc(at)} {_ml(aml)} '
+          f'&nbsp;&middot;&nbsp; {esc(ht)} {_ml(hml)}</p>\n')
 
     # projections against the market price
     proj = ''
@@ -456,24 +543,24 @@ def game_card(c, forms) -> str:
         v = f(c.get(col))
         if v is None:
             continue
-        edge = ('' if cs is None else
-                f' &middot; {abs(v - cs):.1f} off the close')
-        proj += (f'      <tr><th>{esc(lbl)}</th>'
+        edge = ('' if cs is None else f'{abs(v - cs):.1f} off the close')
+        proj += (f'          <tr><th>{esc(lbl)}</th>'
                  f'<td class="bl">{-v:+.1f}</td>'
-                 f'<td class="n gm" colspan="2">{edge}</td></tr>\n')
+                 f'<td class="gm">{edge}</td></tr>\n')
     for col, lbl in PROJ_TOTALS:
         v = f(c.get(col))
         if v is None:
             continue
-        edge = ('' if ct is None else
-                f' &middot; {abs(v - ct):.1f} off the close')
-        proj += (f'      <tr><th>{esc(lbl)}</th>'
+        edge = ('' if ct is None else f'{abs(v - ct):.1f} off the close')
+        proj += (f'          <tr><th>{esc(lbl)}</th>'
                  f'<td class="bl">{v:.1f}</td>'
-                 f'<td class="n gm" colspan="2">{edge}</td></tr>\n')
+                 f'<td class="gm">{edge}</td></tr>\n')
     if proj:
-        A('      <table><tr><th>Model</th><th class="bl">projection</th>'
-          '<th class="gm" colspan="2">vs market</th></tr>\n'
-          + proj + '</table>\n')
+        A('        <p class="cap">Our own number</p>\n'
+          '        <table class="bn">\n'
+          '          <thead><tr><th>Model</th><th class="bl">projection</th>'
+          '<th>vs market</th></tr></thead>\n          <tbody>\n'
+          + proj + '          </tbody>\n        </table>\n')
 
     # team form from finals, not from the rewritten *_last4 columns
     fh, fa = forms.get(ht), forms.get(at)
@@ -490,34 +577,16 @@ def game_card(c, forms) -> str:
                     + (f' ({_p * 100:.1f}%)' if _p is not None else ''))
             return (f'{d["w"]}-{d["l"]} SU &middot; {_ats} &middot; '
                     f'{d["ov"]}-{d["un"]} O/U on {gm(d["n"])}')
-        A(f'      <p class="eng">Form from finals before this game &mdash; '
-          f'{esc(at)} {_rec(fa)}; {esc(ht)} {_rec(fh)}</p>\n')
+        A('        <p class="cap">Form, from final scores only</p>\n'
+          f'        <p class="ours">{esc(at)} {_rec(fa)}</p>\n'
+          f'        <p class="ours">{esc(ht)} {_rec(fh)}</p>\n')
 
     A(qb_block(c, ht, at))
 
-    rows = ''
-    for lbl, hc, ac, hb in FACTOR_ROWS:
-        flag = ''
-        if lbl in REWRITTEN and pre is False:
-            flag = ' <span class="tag warn">post-kick</span>'
-        rows += row_html(lbl, c.get(ac), c.get(hc), hb, flag)
-    if rows:
-        A(f'      <table><tr><th>Factor</th><th class="bl">{esc(at)}</th>'
-          f'<th>{esc(ht)}</th><th class="gm">gap</th></tr>\n'
-          + rows + '</table>\n')
-        if pre is False:
-            A('      <p class="note">Season-to-date rows are marked '
-              '<b>post-kick</b>: this game\'s features were computed after '
-              'kickoff, and the NFL feature writer has no prior-game bound, '
-              'so those numbers include this game. Read them as description, '
-              'not as a pre-game signal.</p>\n')
-        elif pre is None:
-            A('      <p class="note">Stats timing unknown &mdash; '
-              '<code>features_computed_at</code> or <code>kickoff_utc</code> '
-              'is missing on this row, so nothing is claimed either way.</p>\n')
-
-    A(flow_line(c, ht, at))
-    A('    </div>\n')
+    fl = flow_line(c, ht, at)
+    if fl.strip():
+        A('        <p class="cap">Money flow</p>\n' + fl)
+    A('      </div>\n    </div>\n  </article>\n')
     return ''.join(L)
 
 
@@ -551,14 +620,16 @@ def build(date: str, out_path: Path) -> int:
 
     L = []
     A = L.append
-    A('<!doctype html><html><head><meta charset="utf-8">'
-      '<meta name="viewport" content="width=device-width,initial-scale=1">'
-      f'<title>NFL Factor Board {esc(date)}</title>'
-      f'<style>{CSS}</style></head><body>\n')
-    A(f'<h1>NFL factor board &mdash; {esc(date)}</h1>\n')
-    A(f'<p class="note">{len(ctx)} game(s). Built '
+    # The shared head carries the fonts, the light/dark variables and the
+    # claude:search tag the artifact host requires right after <title>.
+    A(_tpl.doc_head('NFL', f'NFL Factor Board {esc(date)}'))
+    A('<div class="wrap">\n<header class="top">\n')
+    A('  <p class="eyebrow">Sweat Stats &middot; factor doc</p>\n')
+    A(f'  <h1>NFL factor board &mdash; {esc(date)}</h1>\n')
+    A(f'  <p class="dek">{len(ctx)} game(s). Built '
       f'{dt.datetime.now(dt.timezone.utc).isoformat()[:19]}Z. All times UTC.'
       f'</p>\n')
+    A('</header>\n')
 
     A('<h2>What is measured, and what is not</h2>\n')
     A('<p class="note">Write-lag measured on 224 <code>nfl_game_context</code>'
@@ -594,7 +665,14 @@ def build(date: str, out_path: Path) -> int:
     A(f'<h2>All {len(ctx)} games</h2>\n')
     for c in ctx:
         A(game_card(c, forms))
-    A('</body></html>\n')
+    A('<footer>\n'
+      '  <p>Built by build_nfl_snapshot_page.py. Every figure is queried at\n'
+      ' build time; none of it is stored prose. Form and record\n'
+      ' splits are rebuilt from final scores strictly before the\n'
+      ' slate date, so they cannot contain the game they\n'
+      ' describe.</p>\n'
+      '</footer>\n')
+    A('</div>\n</body>\n</html>\n')
 
     out_path.write_text(''.join(L), encoding='utf-8')
     print(f'  wrote {out_path} ({out_path.stat().st_size:,} bytes)')
@@ -634,18 +712,47 @@ def self_test() -> int:
     chk(not any('adden' in lbl for lbl, *_ in FACTOR_ROWS),
         'no factor label leaks the internal ratings name')
 
-    # direction marking
-    r = row_html('x', 10, 20, True)
-    chk('win' in r and r.index('win') > r.index('class="bl'),
-        'higher-better marks the home side when home is higher')
-    chk('win' not in row_html('x', 5, 5, True),
+    # Direction marking. `'win' in html` is NOT enough: it passes just as
+    # happily when the mark lands on the WRONG side, which is the only way
+    # this function can be wrong. These assert WHICH of the two value cells
+    # carries it -- away cell first, home cell second.
+    def _marked(html_row):
+        """('a'|'h'|None) -- which value cell carries class="win"."""
+        import re as _re
+        cells = _re.findall(r'<td([^>]*)>', html_row)
+        if len(cells) < 2:
+            return None
+        if 'win' in cells[0]:
+            return 'a'
+        if 'win' in cells[1]:
+            return 'h'
+        return None
+
+    chk(_marked(row_html('x', 10, 20, True, a_name='A', h_name='H')) == 'h',
+        'higher-better marks the HOME cell when home is higher')
+    chk(_marked(row_html('x', 20, 10, True, a_name='A', h_name='H')) == 'a',
+        'higher-better marks the AWAY cell when away is higher')
+    chk(_marked(row_html('Points allowed / game', 30, 17, False,
+                         a_name='A', h_name='H')) == 'h',
+        'lower-better marks the HOME cell when home allows fewer')
+    chk(_marked(row_html('Points allowed / game', 17, 30, False,
+                         a_name='A', h_name='H')) == 'a',
+        'lower-better marks the AWAY cell when away allows fewer')
+    chk(_marked(row_html('x', 5, 5, True)) is None,
         'a tie marks neither side')
-    chk('win' not in row_html('x', 5, 9, None),
+    chk(_marked(row_html('x', 5, 9, None)) is None,
         'a directionless factor marks neither side')
     chk(row_html('x', None, None, True) == '',
         'both sides missing -> no row at all')
     chk('&mdash;' in row_html('x', None, 3, True),
         'one side missing renders an em dash, not a zero')
+    chk('Chiefs' in row_html('x', 10, 20, True, a_name='Raiders',
+                             h_name='Chiefs'),
+        'the better column names the credited team')
+    _r = row_html('x', 10, 20, True, a_name='A', h_name='H')
+    chk('class="who"' in _r and 'class="bl"' not in _r,
+        'rows use the shared table.st vocabulary, not the old bl/n cells')
+    chk('gap 10' in _r, 'the better column carries the gap')
 
     # form from finals
     res = [{'game_date': '2026-12-01', 'home_team': 'KC', 'away_team': 'LV',

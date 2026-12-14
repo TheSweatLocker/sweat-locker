@@ -65,14 +65,28 @@ sys.path.insert(0, str(_HERE))
 # Shared helpers — imported, not copied. A second copy of spread_cover or of
 # the pager is a second thing to keep in step.
 from build_game_snapshot_page import (                         # noqa: E402
-    SB, H, best_board, esc, f, gm, mean, num, page, pct, plain,
+    SB, H, best_board, esc, et_clock, f, gm, mean, num, page, pct, plain,
     spread_cover, ts,
 )
 from spread_convention import lean_home                        # noqa: E402
+import factor_doc_template as _tpl                            # noqa: E402
 
 CTX_TABLE = 'nba_game_context'
 RES_TABLE = 'nba_game_results'
 TIP_COL = 'commence_time_utc'
+
+#: Section each factor row belongs under, so the stat table carries the
+#: same `tr.sec` bands the NCAAB doc does rather than one flat list.
+FACTOR_SECTIONS = (
+    ('SHOOTING', ('Effective FG%', 'Opponent eFG% allowed',
+                  'Free-throw rate')),
+    ('BALL CONTROL AND THE GLASS', ('Turnover rate', 'Turnovers forced',
+                                    'Offensive rebound%')),
+    ('EFFICIENCY AND PACE', ('Offensive rating', 'Defensive rating',
+                             'Net rating', 'Pace')),
+    ('SITUATION', ('Days rest', 'Injury impact (lower better)',
+                   'Strength of schedule')),
+)
 
 #: (label, home column, away column, higher-is-better)
 #: Only columns that exist on nba_game_context, checked 2026-12-08.
@@ -284,10 +298,16 @@ def hitfmt(w, l) -> str:
     return '-' if v is None else f'{100.0 * v:.1f}%'
 
 
-def row_html(label, a_val, h_val, higher_better, note='') -> str:
-    """One factor row. The winner is marked only when a side is actually
-    ahead; `higher_better=None` means the factor has no direction (pace), so
-    nothing is marked rather than a direction being invented."""
+def row_html(label, a_val, h_val, higher_better, note='',
+             a_name='', h_name='') -> str:
+    """One factor row in the shared `table.st` shape.
+
+    The better side is marked with `td.win`; `higher_better=None` means the
+    factor has no direction (pace), so nothing is marked rather than a
+    direction being invented. The fourth cell is the NCAAB doc's "better"
+    column -- the team name, with the gap as supporting text -- so a reader
+    moving between the two docs reads the same table.
+    """
     av, hv = f(a_val), f(h_val)
     if av is None and hv is None:
         return ''
@@ -303,35 +323,51 @@ def row_html(label, a_val, h_val, higher_better, note='') -> str:
 
     dp = max(_dp(av), _dp(hv))
 
-    def _fmt(v):
-        if v is None:
-            return '&mdash;'
-        t = f'{v:.{dp}f}'
+    def _trim(t):
         return t.rstrip('0').rstrip('.') if '.' in t else t
 
-    gap = ('' if None in (av, hv)
-           else (lambda t: t.rstrip('0').rstrip('.') if '.' in t else t)(
-               f'{abs(av - hv):.{dp}f}'))
-    return (f'      <tr><th>{esc(label)}</th>'
-            f'<td class="bl{" win" if win == "a" else ""}">'
-            f'{_fmt(av)}</td>'
-            f'<td class="{"win" if win == "h" else ""}">{_fmt(hv)}</td>'
-            f'<td class="n gm">{esc(gap)}</td></tr>\n')
+    def _fmt(v):
+        return '&mdash;' if v is None else _trim(f'{v:.{dp}f}')
+
+    gap = '' if None in (av, hv) else _trim(f'{abs(av - hv):.{dp}f}')
+    who = ''
+    if win:
+        who = esc(h_name if win == 'h' else a_name)
+    if gap:
+        who += f' <span class="gm">gap {gap}</span>' if who \
+            else f'<span class="gm">gap {gap}</span>'
+    if note:
+        who += f' <span class="gm">{esc(note)}</span>'
+    aw = ' class="win"' if win == 'a' else ''
+    hw = ' class="win"' if win == 'h' else ''
+    return (f'            <tr><th>{esc(label)}</th>'
+            f'<td{aw}>{_fmt(av)}</td><td{hw}>{_fmt(hv)}</td>'
+            f'<td class="who">{who}</td></tr>\n')
 
 
 def game_card(c, forms, bd, rec) -> str:
+    """One fixture, in the shared factor-doc shape.
+
+    Same markup vocabulary as the NCAAB doc -- `article.game` with a
+    `.tip`/`.at` header, the market as `.mkt`, then `.cols` splitting a
+    sectioned `table.st` from a `.side` rail -- because Andy reads these
+    back to back and a second layout is a second thing to learn.
+    """
     ht, at = c.get('home_team'), c.get('away_team')
     cs, ct = f(c.get('close_spread')), f(c.get('close_total'))
     os_, ot = f(c.get('open_spread')), f(c.get('open_total'))
     aml, hml = f(c.get('away_ml_close')), f(c.get('home_ml_close'))
     L = []
     A = L.append
-    tipt = ts(c.get(TIP_COL))
-    tip = tipt.strftime('%H:%M UTC') if tipt else '?'
-    A(f'  <article class="game">\n    <h3>{esc(at)} @ {esc(ht)} '
-      f'<span class="gm">{esc(tip)}</span></h3>\n')
 
-    # ── the market, favourite-first. Printing BOTH sides and checking them
+    tip = et_clock(c.get(TIP_COL))
+    A('  <article class="game">\n    <header>\n')
+    if tip:
+        A(f'      <span class="tip">{esc(tip)} ET</span>\n')
+    A(f'      <h3>{esc(at)} <span class="at">at</span> {esc(ht)}</h3>\n'
+      '    </header>\n\n')
+
+    # -- the market, favourite-first. Printing BOTH sides and checking them
     # against the moneyline is what catches a flipped sign before it ships
     # ([[feedback_the_moneyline_is_the_check_on_a_spread_sign]]).
     if cs is not None:
@@ -347,73 +383,105 @@ def game_card(c, forms, bd, rec) -> str:
             mk.append(f'Total is {ct:.1f}'
                       + ('' if ot is None or abs(ct - ot) < 1e-9
                          else f' (opened {ot:.1f})'))
-        A(f'      <p class="mkt">{". ".join(mk)}.</p>\n')
+        A(f'    <p class="mkt">{". ".join(mk)}.</p>\n')
+
+    # -- the stat table, sectioned like the NCAAB doc -----------------------
+    A('\n    <div class="cols">\n      <div class="statwrap">\n'
+      '        <table class="st">\n'
+      '          <thead><tr><th></th>\n'
+      f'            <th>{esc(at)}<span class="q2">away</span></th>\n'
+      f'            <th>{esc(ht)}<span class="q2">home</span></th>\n'
+      '            <th>better</th></tr></thead>\n          <tbody>\n')
+    by_label = {lbl: (hk, ak, hb) for lbl, hk, ak, hb in FACTOR_ROWS}
+    placed = set()
+    for sec_name, labels in FACTOR_SECTIONS:
+        rows = []
+        for lbl in labels:
+            if lbl not in by_label:
+                continue
+            hk, ak, hb = by_label[lbl]
+            placed.add(lbl)
+            rows.append(row_html(lbl, c.get(ak), c.get(hk), hb,
+                                 a_name=at, h_name=ht))
+        rows = [r for r in rows if r]
+        if rows:
+            A(f'            <tr class="sec"><td colspan="4">{sec_name}'
+              '</td></tr>\n')
+            A(''.join(rows))
+    # Any factor added to FACTOR_ROWS without being filed under a section
+    # still prints -- a new column must never go missing just because this
+    # grouping was not updated with it.
+    spare = [lbl for lbl, _h, _a, _b in FACTOR_ROWS if lbl not in placed]
+    if spare:
+        rows = []
+        for lbl in spare:
+            hk, ak, hb = by_label[lbl]
+            rows.append(row_html(lbl, c.get(ak), c.get(hk), hb,
+                                 a_name=at, h_name=ht))
+        rows = [r for r in rows if r]
+        if rows:
+            A('            <tr class="sec"><td colspan="4">OTHER FACTORS'
+              '</td></tr>\n')
+            A(''.join(rows))
+    hb2, ab2 = c.get('home_is_b2b'), c.get('away_is_b2b')
+    if hb2 is not None or ab2 is not None:
+        # back-to-back is a flag, not a quantity, so no winner is marked
+        A('            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>\n'
+          f'            <tr><th>Back-to-back</th>'
+          f'<td>{"yes" if ab2 else "no"}</td>'
+          f'<td>{"yes" if hb2 else "no"}</td>'
+          f'<td class="who"></td></tr>\n')
+    A('          </tbody>\n        </table>\n      </div>\n\n')
+
+    # -- the side rail ------------------------------------------------------
+    A('      <div class="side">\n')
     if aml is not None and hml is not None:
-        A(f'      <p class="ml">{esc(at)} {aml:+.0f} &nbsp;&middot;&nbsp; '
+        A('        <p class="cap">Moneyline</p>\n'
+          f'        <p class="ml">{esc(at)} {aml:+.0f} &nbsp;&middot;&nbsp; '
           f'{esc(ht)} {hml:+.0f}</p>\n')
 
-    # ── our own number, via the ONE sanctioned combiner
+    # our own number, via the ONE sanctioned combiner
     ps = f(c.get('projected_spread'))
     lh = lean_home('NBA', ps, cs) if (ps is not None and cs is not None) \
         else None
-    if lh is not None:
-        toward = ht if lh > 0 else at
-        A(f'      <p class="ours">Our number is <b>{abs(lh):.1f} points '
-          f'toward {esc(toward)}</b> versus the market.</p>\n')
     pt = f(c.get('projected_total'))
-    if pt is not None and ct is not None:
-        A(f'      <p class="ours">We project <b>{pt:.1f}</b> total against a '
-          f'market {ct:.1f} &mdash; {abs(pt - ct):.1f} toward the '
-          f'<b>{"over" if pt > ct else "under"}</b>.</p>\n')
+    if lh is not None or (pt is not None and ct is not None):
+        A('        <p class="cap">Our own number</p>\n')
+        if lh is not None:
+            toward = ht if lh > 0 else at
+            A(f'        <p class="ours">Our number is <b>{abs(lh):.1f} '
+              f'points toward {esc(toward)}</b> versus the market.</p>\n')
+        if pt is not None and ct is not None:
+            A(f'        <p class="ours">We project <b>{pt:.1f}</b> total '
+              f'against a market {ct:.1f} &mdash; {abs(pt - ct):.1f} toward '
+              f'the <b>{"over" if pt > ct else "under"}</b>.</p>\n')
 
-    # ── the factor table
-    A('      <table class="bn">\n        <thead><tr><th></th>'
-      f'<th class="bl">{esc(at)}</th><th>{esc(ht)}</th>'
-      '<th class="n">gap</th></tr></thead>\n      <tbody>\n')
-    for label, hk, ak, hb in FACTOR_ROWS:
-        A(row_html(label, c.get(ak), c.get(hk), hb))
-    # back-to-back is a flag, not a quantity
-    hb2, ab2 = c.get('home_is_b2b'), c.get('away_is_b2b')
-    if hb2 is not None or ab2 is not None:
-        A(f'      <tr><th>Back-to-back</th>'
-          f'<td class="bl">{"yes" if ab2 else "no"}</td>'
-          f'<td>{"yes" if hb2 else "no"}</td><td class="n gm"></td></tr>\n')
-    A('      </tbody>\n      </table>\n')
-
-    # ── form, rebuilt from final scores (the leak-free part of the page)
+    # form, rebuilt from final scores (the leak-free part of the page)
     fa = forms.get(at) or {}
     fh = forms.get(ht) or {}
     if fa or fh:
-        A('      <table class="bn">\n        <thead><tr><th></th>'
-          f'<th class="bl">{esc(at)}</th><th>{esc(ht)}</th>'
-          '<th class="n">gap</th></tr></thead>\n      <tbody>\n')
-        for lbl, key in (('Won-lost', 'w'), ('Against the spread', 'aw'),
-                         ('Overs and unders', 'ov')):
-            if key == 'w':
-                av = f'{fa.get("w", 0)}-{fa.get("l", 0)}'
-                hv = f'{fh.get("w", 0)}-{fh.get("l", 0)}'
-            elif key == 'aw':
-                av = f'{fa.get("aw", 0)}-{fa.get("al", 0)}'
-                hv = f'{fh.get("aw", 0)}-{fh.get("al", 0)}'
-            else:
-                av = f'{fa.get("ov", 0)}-{fa.get("un", 0)}'
-                hv = f'{fh.get("ov", 0)}-{fh.get("un", 0)}'
-            A(f'      <tr><th>{esc(lbl)}</th><td class="bl">{esc(av)}</td>'
-              f'<td>{esc(hv)}</td><td class="n gm"></td></tr>\n')
+        A('        <p class="cap">Form, from final scores only</p>\n'
+          '        <table class="bn">\n          <thead><tr><th></th>'
+          f'<th class="bl">{esc(at)}</th><th>{esc(ht)}</th></tr></thead>\n'
+          '          <tbody>\n')
+        for lbl, kw, kl in (('Won-lost', 'w', 'l'),
+                            ('Against the spread', 'aw', 'al'),
+                            ('Overs and unders', 'ov', 'un')):
+            av = f'{fa.get(kw, 0)}-{fa.get(kl, 0)}'
+            hv = f'{fh.get(kw, 0)}-{fh.get(kl, 0)}'
+            A(f'          <tr><th>{esc(lbl)}</th>'
+              f'<td class="bl">{esc(av)}</td><td>{esc(hv)}</td></tr>\n')
         for lbl, k in (('Points scored', 'pf'), ('Points allowed', 'pa')):
             am, hm = mean(fa.get(k) or []), mean(fh.get(k) or [])
-            A(f'      <tr><th>{esc(lbl)}</th>'
-              f'<td class="bl">{num(am)} <span class="gm">'
-              f'{len(fa.get(k) or [])} gm</span></td>'
-              f'<td>{num(hm)} <span class="gm">'
-              f'{len(fh.get(k) or [])} gm</span></td>'
-              f'<td class="n gm"></td></tr>\n')
-        A('      </tbody>\n      </table>\n')
+            A(f'          <tr><th>{esc(lbl)}</th>'
+              f'<td class="bl">{num(am)}{gm(len(fa.get(k) or []))}</td>'
+              f'<td>{num(hm)}{gm(len(fh.get(k) or []))}</td></tr>\n')
+        A('          </tbody>\n        </table>\n')
 
-    # ── best number on the board
+    # best number on the board
     if bd:
         parts = []
-        for k, lbl in (('spread', 'spread'), ('total', 'total')):
+        for k, _lbl in (('spread', 'spread'), ('total', 'total')):
             for side in ('home', 'away', 'over', 'under'):
                 e = bd.get((k, side))
                 if not e:
@@ -425,12 +493,14 @@ def game_card(c, forms, bd, rec) -> str:
                              + (f' ({e["price"]:+.0f})'
                                 if e.get('price') is not None else ''))
         if parts:
-            A('      <p class="gm">Best posted: ' + '; '.join(parts)
-              + '.</p>\n')
+            A('        <p class="cap">Best number, and where</p>\n'
+              '        <p class="oline">' + '; '.join(parts) + '.</p>\n')
 
-    A(flow_line(c, ht, at))
+    fl = flow_line(c, ht, at)
+    if fl.strip():
+        A('        <p class="cap">Money flow</p>\n' + fl)
 
-    # ── the engine, with the surface's own record beside it
+    # the engine, with the surface's own record beside it
     pp = c.get('primary_play') or {}
     if isinstance(pp, str):
         try:
@@ -443,55 +513,18 @@ def game_card(c, forms, bd, rec) -> str:
                 f'({hitfmt(w, l)}) at stored prices on n={n}, {roi:+.2f}% '
                 f'ROI.</span>' if n else
                 ' <span class="gm">No priced NBA read record yet.</span>')
-        A(f'      <p class="eng">Engine says <b>{esc(pp.get("label"))}</b> '
+        A('        <p class="cap">The engine</p>\n'
+          f'        <p class="eng">Engine says <b>{esc(pp.get("label"))}</b> '
           f'&mdash; {esc(pp.get("tier"))}, conviction '
           f'{esc(c.get("sweat_score"))}.{tail}</p>\n')
-    A('  </article>\n')
+    A('      </div>\n    </div>\n  </article>\n')
     return ''.join(L)
 
 
-CSS = """
-:root{--bg:#f7f6f3;--ink:#17171a;--mut:#6c6c74;--line:#dcdad4;
---card:#fff;--acc:#1f5c4a;--warn:#8a3b1e;--win:#e8f1ec;}
-:root:not([data-theme="light"]){}
-@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
---bg:#14151a;--ink:#eceae4;--mut:#9a9aa4;--line:#2c2e36;--card:#1b1d23;
---acc:#6fcfae;--warn:#e0956f;--win:#1e2b26;}}
-:root[data-theme="dark"]{--bg:#14151a;--ink:#eceae4;--mut:#9a9aa4;
---line:#2c2e36;--card:#1b1d23;--acc:#6fcfae;--warn:#e0956f;--win:#1e2b26;}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);
-font:16px/1.6 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-padding-block:2rem;padding-left:16px;padding-right:16px;}
-.wrap{max-width:60rem;margin:0 auto}
-h1{font-size:1.65rem;margin:0 0 .2rem;letter-spacing:-.01em;text-wrap:balance}
-h2{font-size:1.15rem;margin:2.2rem 0 .6rem;color:var(--acc);
-border-top:1px solid var(--line);padding-top:1.1rem}
-h3{font-size:1rem;margin:0 0 .5rem}
-p{margin:.4rem 0}
-.sub{color:var(--mut);margin:0 0 1.4rem}
-.game{background:var(--card);border:1px solid var(--line);border-radius:10px;
-padding:1rem 1.1rem;margin:0 0 1rem}
-.mkt,.ml,.ours,.eng,.flow{font-size:.9rem;margin:.35rem 0}
-.gm{color:var(--mut);font-size:.84rem}
-.warn{color:var(--warn)}
-table.bn{width:100%;border-collapse:collapse;margin:.6rem 0;font-size:.87rem;
-font-variant-numeric:tabular-nums}
-table.bn th,table.bn td{border-bottom:1px solid var(--line);
-padding:.3rem .45rem;text-align:right}
-table.bn th:first-child{text-align:left;font-weight:500;color:var(--mut)}
-td.bl{border-left:1px solid var(--line)}
-td.win{background:var(--win);font-weight:600}
-.n{text-align:right}
-table.lx{width:100%;border-collapse:collapse;font-size:.85rem;
-font-variant-numeric:tabular-nums}
-table.lx th,table.lx td{border-bottom:1px solid var(--line);
-padding:.32rem .5rem;text-align:left}
-table.lx td.n,table.lx th.n{text-align:right}
-tr.keep td{background:var(--win)}
-tr.dead td{color:var(--mut)}
-.scroll{overflow-x:auto}
-"""
+# The page styling is NOT here. It lives in factor_doc_template, which
+# every sport's board imports, because four copies of 200 lines of CSS
+# are four docs that drift apart inside a fortnight -- and Andy reads
+# them back to back.
 
 
 def build(date: str, out_path: Path) -> int:
@@ -541,14 +574,16 @@ def build(date: str, out_path: Path) -> int:
 
     L = []
     A = L.append
-    A('<!doctype html>\n<html lang="en"><head><meta charset="utf-8">\n'
-      '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
-      '<title>NBA Factor Snapshot</title>\n<style>' + CSS + '</style>\n'
-      '</head><body><div class="wrap">\n')
-    A(f'<h1>NBA factors &mdash; {esc(date)}</h1>\n')
-    A(f'<p class="sub">{len(ctx)} game(s). Built '
+    # The shared head carries the fonts, the light/dark variables and the
+    # claude:search tag the artifact host requires right after <title>.
+    A(_tpl.doc_head('NBA', 'NBA Factor Snapshot'))
+    A('<div class="wrap">\n<header class="top">\n')
+    A('  <p class="eyebrow">Sweat Stats &middot; factor doc</p>\n')
+    A(f'  <h1>NBA factors &mdash; {esc(date)}</h1>\n')
+    A(f'  <p class="dek">{len(ctx)} game(s). Built '
       f'{now.strftime("%H:%M")} UTC. Every number on this page comes from a '
       f'query made in this build &mdash; none of it is stored prose.</p>\n')
+    A('</header>\n')
 
     A('<h2>What is measured, and what is not</h2>\n')
     A('<p>Form, against-the-spread and over/under records below are rebuilt '
@@ -609,7 +644,14 @@ def build(date: str, out_path: Path) -> int:
     ctx.sort(key=lambda c: str(c.get(TIP_COL) or ''))
     for c in ctx:
         A(game_card(c, forms, board.get(c['game_id']) or {}, rec))
-    A('</div></body></html>\n')
+    A('<footer>\n'
+      '  <p>Built by build_nba_snapshot_page.py. Every figure is queried at\n'
+      ' build time; none of it is stored prose. Form and record\n'
+      ' splits are rebuilt from final scores strictly before the\n'
+      ' slate date, so they cannot contain the game they\n'
+      ' describe.</p>\n'
+      '</footer>\n')
+    A('</div>\n</body>\n</html>\n')
     out_path.write_text(''.join(L), encoding='utf-8')
     print(f'  wrote {out_path} ({out_path.stat().st_size:,} bytes)')
     return 0
@@ -666,18 +708,49 @@ def self_test() -> int:
     chk('C' not in F or F['C']['w'] + F['C']['l'] == 0,
         'a team only appearing on the slate date has no record yet')
 
-    # row_html direction handling
-    chk('win' in row_html('x', 1.0, 2.0, True),
-        'higher-is-better marks the bigger value')
-    r_low = row_html('Defensive rating', 110.0, 105.0, False)
-    chk('win' in r_low and r_low.index('win') > 0,
-        'lower-is-better marks the smaller value')
-    chk('win' not in row_html('Pace', 100.0, 102.0, None),
+    # row_html direction handling. `'win' in html` is NOT enough: it passes
+    # just as happily when the mark lands on the WRONG side, which is the
+    # only way this function can actually be wrong. These assert WHICH of
+    # the two value cells carries it, away-cell first, home-cell second.
+    def _marked(html_row):
+        """('a'|'h'|None) -- which value cell carries class="win"."""
+        import re as _re
+        cells = _re.findall(r'<td([^>]*)>', html_row)
+        # cells are away, home, who
+        if len(cells) < 2:
+            return None
+        if 'win' in cells[0]:
+            return 'a'
+        if 'win' in cells[1]:
+            return 'h'
+        return None
+
+    chk(_marked(row_html('x', 1.0, 2.0, True, a_name='A', h_name='H')) == 'h',
+        'higher-is-better marks the HOME cell when home is bigger')
+    chk(_marked(row_html('x', 2.0, 1.0, True, a_name='A', h_name='H')) == 'a',
+        'higher-is-better marks the AWAY cell when away is bigger')
+    chk(_marked(row_html('Defensive rating', 110.0, 105.0, False,
+                         a_name='A', h_name='H')) == 'h',
+        'lower-is-better marks the HOME cell when home is smaller')
+    chk(_marked(row_html('Defensive rating', 105.0, 110.0, False,
+                         a_name='A', h_name='H')) == 'a',
+        'lower-is-better marks the AWAY cell when away is smaller')
+    chk(_marked(row_html('Pace', 100.0, 102.0, None)) is None,
         'a directionless factor marks NO winner rather than guessing')
     chk(row_html('x', None, None, True) == '',
         'a row with no data on either side is omitted entirely')
-    chk('win' not in row_html('x', 2.0, 2.0, True),
+    chk(_marked(row_html('x', 2.0, 2.0, True)) is None,
         'an exact tie marks no winner')
+    # the "better" column must NAME the side it credits, not just mark it
+    chk('Hornets' in row_html('x', 1.0, 2.0, True, a_name='Hawks',
+                              h_name='Hornets'),
+        'the better column names the credited team')
+    chk('gap 1' in row_html('x', 1.0, 2.0, True, a_name='A', h_name='H'),
+        'the better column carries the gap')
+    # the row must be emitted in the shared table.st shape, not table.bn
+    _r = row_html('x', 1.0, 2.0, True, a_name='A', h_name='H')
+    chk('class="who"' in _r and 'class="bl"' not in _r,
+        'rows use the shared table.st vocabulary, not the old bl/n cells')
 
     # flow line must never invent a rate, and must flag a post-tip capture
     c = {'oddscrowd_snapshot': {'rl': {'pick': 'HOME', 'money': 70,
