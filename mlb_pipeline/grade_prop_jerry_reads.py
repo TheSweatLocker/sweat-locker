@@ -379,8 +379,67 @@ def run_for_sport(sport: str, gd: str, dry_run: bool = False) -> int:
     return graded
 
 
+def find_open_dates(include_pass: bool = False) -> list[tuple[str, str]]:
+    """(sport, game_date) pairs that still hold an ungraded read.
+
+    ══ 2026-12-14 · A FIXED BACKFILL WINDOW CANNOT CATCH A VARIABLE LAG ════
+    `main()` grades yesterday + `backfill_days` (default 3), which assumes
+    the source props row resolves within four days of the game. Measured:
+    `nba_pipeline_props` for 2026-11-05 carries `resolved_at`
+    2026-11-15T08:15Z -- TEN days after the game. By then this grader had
+    not looked at 11-05 for six days and never would again, so 10
+    actionable NBA LEAN reads (ast_under / pra_under, ids 215515-215557)
+    sat at result=NULL permanently while all 348 of their source rows were
+    graded 175-173. They are invisible in every record that counts
+    prop_jerry_reads.
+
+    The window is the wrong question. Ask the table which dates are still
+    open and grade those, however old.
+
+    PASS reads are excluded by default and that is deliberate, not an
+    oversight: 30,190 of them carry a NULL result, they grade to NO_ACTION
+    which is not an outcome, and sweeping them would be 30k writes that
+    move no record. Pass include_pass=True to tidy them anyway.
+    """
+    targets: set[tuple[str, str]] = set()
+    cutoff = yesterday_et()
+    for sport in PROPS_TABLE:
+        off = 0
+        while True:
+            params = {
+                'select': 'sport,game_date',
+                'sport': f'eq.{sport}',
+                'result': 'is.null',
+                'game_date': f'lte.{cutoff}',
+                'order': 'game_date.asc',
+                'limit': '1000', 'offset': str(off),
+            }
+            if not include_pass:
+                params['call_verdict'] = 'neq.PASS'
+            try:
+                r = requests.get(f'{SB}/rest/v1/prop_jerry_reads',
+                                 headers=H_READ, params=params, timeout=30)
+            except requests.exceptions.RequestException as _e:
+                print(f'  ⚠ sweep scan failed for {sport}: {_e}')
+                break
+            if r.status_code != 200:
+                print(f'  ⚠ sweep scan {sport}: HTTP {r.status_code} {r.text[:160]}')
+                break
+            body = r.json()
+            if not isinstance(body, list) or not body:
+                break
+            for row in body:
+                if row.get('game_date'):
+                    targets.add((sport, row['game_date']))
+            off += len(body)
+            if len(body) < 1000:
+                break
+    return sorted(targets, key=lambda t: (t[1], t[0]))
+
+
 def main(game_date: str | None = None, dry_run: bool = False,
-         backfill_days: int = 3):
+         backfill_days: int = 3, sweep: bool = False,
+         sweep_include_pass: bool = False, sport: str | None = None):
     """Grade prop_jerry_reads. Default runs on yesterday + backfill_days prior
     to catch late-arriving results (games delayed, rows created after cron,
     grader schedule misses).
@@ -388,6 +447,27 @@ def main(game_date: str | None = None, dry_run: bool = False,
     Coverage audit 2026-08-06 found 2 ungraded rows on 8/1 that survived the
     1-day-only grader (previous behavior). Backfill window catches those.
     """
+    # ══ 2026-12-14 · --sport EXISTED IN THE CALLER, NOT IN THE PARSER ══════
+    # `.github/workflows/nfl_pipeline.yml` has invoked
+    # `grade_prop_jerry_reads.py --sport NFL` since the NFL surface shipped.
+    # argparse had no such flag, so every run exited 2 on "unrecognized
+    # arguments" BEFORE grading anything. The step carries
+    # continue-on-error: true and GitHub runs `run:` blocks under `bash -e`,
+    # so the non-zero exit also aborted the rest of that step -- the
+    # aggregate_daily_records roll-up two lines below never executed either,
+    # and nothing surfaced as a failure. NFL reads were graded only by the
+    # MLB workflow's unflagged call, which loops every sport in PROPS_TABLE.
+    # Accepting the flag is the fix: it is what the call site always meant.
+    if sport:
+        want = sport.strip().upper()
+        if want not in PROPS_TABLE:
+            print(f'  ⚠ --sport {want} is not in PROPS_TABLE '
+                  f'({", ".join(PROPS_TABLE)}) — nothing to grade')
+            return
+        sports = [want]
+    else:
+        sports = list(PROPS_TABLE.keys())
+
     if game_date:
         # Explicit date — just that one
         dates = [game_date]
@@ -399,10 +479,21 @@ def main(game_date: str | None = None, dry_run: bool = False,
         dates = [(base_d - timedelta(days=i)).isoformat() for i in range(backfill_days + 1)]
 
     total = 0
+    if sweep:
+        pairs = [(sp, gd) for sp, gd in
+                 find_open_dates(include_pass=sweep_include_pass)
+                 if sp in sports]
+        print(f'=== grade_prop_jerry_reads · SWEEP'
+              f'{" · dry-run" if dry_run else ""} · {len(pairs)} open (sport, date) '
+              f'pair(s){" incl. PASS" if sweep_include_pass else ""} ===')
+        for sport, gd in pairs:
+            total += run_for_sport(sport, gd, dry_run=dry_run)
+        print(f'\n=== swept {total} prop_jerry_reads across {len(pairs)} pair(s) ===')
+        return
     for gd in dates:
         print(f'=== grade_prop_jerry_reads · {gd}{" · dry-run" if dry_run else ""} ===')
-        for sport in PROPS_TABLE.keys():
-            total += run_for_sport(sport, gd, dry_run=dry_run)
+        for sp in sports:
+            total += run_for_sport(sp, gd, dry_run=dry_run)
     print(f'\n=== graded {total} prop_jerry_reads total across {len(dates)} date(s) ===')
 
 
@@ -412,5 +503,16 @@ if __name__ == '__main__':
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--backfill-days', type=int, default=3,
                    help='Days prior to yesterday to also re-grade (catches late-arriving results). Default 3.')
+    p.add_argument('--sweep', action='store_true',
+                   help='Grade every (sport, date) that still holds an ungraded '
+                        'ACTIONABLE read, however old. Use when a source props '
+                        'table graded later than the backfill window.')
+    p.add_argument('--sweep-include-pass', action='store_true',
+                   help='With --sweep, also tidy PASS reads to NO_ACTION '
+                        '(30k+ writes, moves no record).')
+    p.add_argument('--sport', help='Grade only this sport (MLB/NFL/NBA). '
+                                   'Default: every sport in PROPS_TABLE.')
     args = p.parse_args()
-    main(game_date=args.date, dry_run=args.dry_run, backfill_days=args.backfill_days)
+    main(game_date=args.date, dry_run=args.dry_run, backfill_days=args.backfill_days,
+         sweep=args.sweep, sweep_include_pass=args.sweep_include_pass,
+         sport=args.sport)

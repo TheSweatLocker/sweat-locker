@@ -1559,6 +1559,16 @@ jobs:
           cd mlb_pipeline
           python grade_jerry_reads.py
           python grade_prop_jerry_reads.py
+          # 2026-12-14: the line above grades yesterday + a 3-day backfill,
+          # which assumes the source props row resolves inside four days.
+          # nba_pipeline_props for 2026-11-05 resolved on 11-15 -- ten days
+          # late -- so 10 actionable NBA LEAN reads stayed result=NULL
+          # permanently and were invisible to every prop record. --sweep
+          # asks which (sport, date) pairs still hold an ungraded ACTIONABLE
+          # read and grades those, however old, so a variable source lag
+          # can no longer outrun a fixed window. PASS reads are excluded:
+          # they grade to NO_ACTION, which moves no record.
+          python grade_prop_jerry_reads.py --sweep
 
       # 2026-08-16: nightly Playbook rescore. Reads resolved evidence from
       # the past 30 days and refreshes signal_registry hit rates + tiers +
