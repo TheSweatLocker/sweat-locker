@@ -334,6 +334,147 @@ def side_factors(g):
     return v
 
 
+#: The gap-shaped side factors, as (factor name, builder). Each builder
+#: returns the SIGNED magnitude whose sign is the factor's direction:
+#: positive points at HOME, negative at AWAY -- exactly what `put()` reduces
+#: to +1/-1 inside `side_factors`. Names are spelled to match `side_factors`
+#: so the two can be joined, and `test_side_gaps_match_side_factors.py`
+#: asserts the signs agree on every real slate row rather than trusting it.
+#:
+#: Money-flow factors are deliberately absent: a money percentage is not a
+#: gap between the two teams and "biggest on the board" is meaningless for
+#: it. `oddscrowd_snapshot` already carries those numbers raw.
+_SIDE_GAP_SPEC = (
+    ('our projection edge', lambda g, gap: f(g.get('edge_home'))),
+    ('my rating vs market', lambda g, gap: f(g.get('my_disagreement'))),
+    ('my rating gap (raw)', lambda g, gap: gap('my_home_rating',
+                                               'my_away_rating')),
+    ('adj_em vs market', lambda g, gap: f(g.get('adj_em_vs_market'))),
+    ('my SOS gap', lambda g, gap: gap('my_home_sos', 'my_away_sos')),
+    ('feed SOS gap', lambda g, gap: gap('home_sos', 'away_sos')),
+    ('feed SOR gap', lambda g, gap: gap('home_sor', 'away_sor')),
+    ('own eFG gap', lambda g, gap: gap('home_efg_o', 'away_efg_o')),
+    ('eFG defence (lower better)', lambda g, gap: _neg(gap('home_efg_d',
+                                                          'away_efg_d'))),
+    ('eFG crossed', lambda g, gap: gap('efg_cross_home', 'efg_cross_away')),
+    ('turnover edge', lambda g, gap: _neg(gap('to_home', 'to_away'))),
+    ('off-reb edge', lambda g, gap: gap('or_home', 'or_away')),
+    ('FT-rate edge', lambda g, gap: gap('ftr_home', 'ftr_away')),
+    ('offence rating gap', lambda g, gap: gap('home_adj_oe', 'away_adj_oe')),
+    ('defence rating gap', lambda g, gap: _neg(gap('home_adj_de',
+                                                   'away_adj_de'))),
+    ('height edge', lambda g, gap: gap('home_ht', 'away_ht')),
+    ('rest edge', lambda g, gap: gap('home_rest', 'away_rest')),
+    ('stored cover% gap', lambda g, gap: gap('home_cover_pct',
+                                             'away_cover_pct')),
+    ('my win% gap', lambda g, gap: _recgap(g, 'my_home_su', 'my_away_su')),
+    ('my season ATS gap', lambda g, gap: _recgap(g, 'my_home_ats',
+                                                 'my_away_ats')),
+    ('my venue ATS gap', lambda g, gap: _recgap(g, 'my_home_ats_venue',
+                                                'my_away_ats_venue')),
+    ('h2h avg margin',
+     lambda g, gap: (f(pick(g, 'h2h_margin'))
+                     if f(pick(g, 'h2h_games')) else None)),
+    ('line move (toward)', lambda g, gap: _neg(f(g.get('spread_move')))),
+)
+
+
+def _neg(x):
+    return None if x is None else -x
+
+
+def _recgap(g, hk, ak):
+    a, b = recpct(g.get(hk)), recpct(g.get(ak))
+    return None if None in (a, b) else a - b
+
+
+def side_gaps(g):
+    """{factor name: signed magnitude}. The MAGNITUDE `side_factors` throws away.
+
+    == 2026-12-13 · A DIRECTION IS NOT A MARGIN, AND WE STORED ONLY THE
+    == DIRECTION ===========================================================
+    ANDY: "i need the engine to be thinking like the other agent and myself
+    are" -> "yes widen pretip_snapshot with the gaps and ranks".
+
+    The owner card's reasoning is written in magnitudes and in RANKS:
+    "rebounding 18.8, biggest on the board", "free throws 23.4", "both
+    factors agree on the underdog (9.4 and 10.9)". `pretip_snapshot` stored
+    `{name: +1|-1}` and nothing else, so none of that was ever a number in
+    this table -- and "biggest on the board" was not recoverable AT ALL,
+    because it is a rank against the night's own slate and nothing persisted
+    the slate it was ranked against.
+
+    That is why B345 could test six forms of the stated rule (direction,
+    absolute gap band, per-night rank, combined rank, line move, dog/fav)
+    only by RECONSTRUCTING gaps from the context row -- which is valid for
+    the ratings columns (`updated_at` late on 1.5%) but is exactly the
+    post-hoc read the pre-tip snapshot exists to avoid. With gaps stored,
+    the rule as Andy states it becomes measurable in its own terms, from
+    evidence captured before tip.
+
+    Sign convention is `side_factors`': positive points at HOME. The
+    builders live in `_SIDE_GAP_SPEC` and use the SAME `gap()`/`pick()`
+    plumbing, and a test asserts sign agreement on real rows -- a second
+    definition of the same quantity is a drift bug waiting to happen, so it
+    is pinned rather than hoped for.
+
+    A factor with no value is ABSENT, never 0.0 -- the same rule
+    `side_factors` follows, for the same reason: a missing column must not
+    read as "the teams are level".
+    """
+    def gap(a, b):
+        x, y = f(pick(g, a)), f(pick(g, b))
+        return None if None in (x, y) else x - y
+
+    out = {}
+    for name, build_fn in _SIDE_GAP_SPEC:
+        try:
+            v = build_fn(g, gap)
+        except (TypeError, ValueError):
+            v = None
+        if v is not None:
+            out[name] = float(v)
+    return out
+
+
+def rank_gaps(games_gaps):
+    """Rank every factor's |gap| across one night's slate. 1 = biggest.
+
+    `games_gaps` is {game_key: {factor: signed gap}}. Returns
+    {game_key: {factor: {'gap', 'abs', 'favours', 'rank', 'of'}}}.
+
+    `of` travels with every rank on purpose: rank 1 of 3 and rank 1 of 113
+    are not the same claim, and a stored rank without its field size cannot
+    tell them apart ([[feedback_sample_size_with_pct]]). Ties share the
+    better rank, so two identical gaps are both "joint 4th" rather than one
+    of them being silently demoted.
+    """
+    pool = collections.defaultdict(list)
+    for gk, d in games_gaps.items():
+        for name, v in d.items():
+            pool[name].append(abs(v))
+    order = {name: sorted(vals, reverse=True) for name, vals in pool.items()}
+    out = {}
+    for gk, d in games_gaps.items():
+        e = {}
+        for name, v in d.items():
+            a = abs(v)
+            seq = order[name]
+            # A ZERO GAP HAS NO DIRECTION. Caught on the live 12-13
+            # board: `rest edge` stored gap 0.0 with favours 'AWAY',
+            # because `1 if v > 0 else -1` maps 0.0 to -1. A level matchup
+            # recorded as favouring the away side is a fabricated lean, and
+            # `side_factors` abstains on exactly this case (put() drops a
+            # zero). The measurement is kept -- "these teams are level" is
+            # real information -- but it is not given a side.
+            e[name] = {'gap': round(v, 4), 'abs': round(a, 4),
+                       'favours': (SIDE_WORD.get(1 if v > 0 else -1)
+                                   if v != 0 else None),
+                       'rank': seq.index(a) + 1, 'of': len(seq)}
+        out[gk] = e
+    return out
+
+
 def total_factors(g):
     v = {}
 
@@ -468,6 +609,20 @@ FACTORS_BY_SPORT = {
     'NCAAB': (lambda g: side_factors(g), lambda g: total_factors(g)),
     'NBA':   (nba_side_factors, nba_total_factors),
 }
+
+
+#: Which gap builder each sport uses. NBA's factors are a different column
+#: shape (`nba_side_factors`), so `side_gaps` would silently return {} for
+#: it -- absent rather than wrong, but indistinguishable from "no data". A
+#: sport absent here is SAID to be absent instead.
+GAPS_BY_SPORT = {
+    'NCAAB': side_gaps,
+}
+
+
+def side_gaps_for(sport, g):
+    fn = GAPS_BY_SPORT.get(str(sport or '').upper())
+    return fn(g) if fn else None
 
 
 def side_factors_for(sport, g):
@@ -641,15 +796,35 @@ def snapshot(date, sport, dry=False):
                if c.get('game_time_et') and c.get('team_form_enriched_at')
                and str(c['team_form_enriched_at']) >= str(c['game_time_et']))
     games = {}
+    gaps_by_key = {}
     for c in ctx:
         g = dict(c)
         g.update({'away': c.get('away_team'), 'home': c.get('home_team')})
         key = f"{nz(c.get('away_team'))}|{nz(c.get('home_team'))}"
         games[key] = {'side': side_factors_for(sport, g),
                       'total': total_factors_for(sport, g)}
+        _g = side_gaps_for(sport, g)
+        if _g is not None:
+            gaps_by_key[key] = _g
+    # ══ 2026-12-13 · THE MAGNITUDE AND ITS RANK ON THE BOARD ════════════
+    # Directions alone could not express the reasoning these snapshots are
+    # meant to evidence: "rebounding 18.8, biggest on the board". The rank
+    # is computed HERE because it is a property of the night's whole slate,
+    # and nothing downstream can reconstruct a slate that has since been
+    # rewritten. Attached as a sibling of `side`/`total`; `build()` reads
+    # only those two keys, so this is additive.
+    if gaps_by_key:
+        for key, e in rank_gaps(gaps_by_key).items():
+            games[key]['gaps'] = e
     nvotes = sum(len(v['side']) + len(v['total']) for v in games.values())
+    ngaps = sum(len(v.get('gaps') or {}) for v in games.values())
     print(f'=== pre-tip snapshot · {sport} · {date} ===')
     print(f'  {len(games)} game(s), {nvotes} factor direction(s) captured')
+    if sport.upper() in GAPS_BY_SPORT:
+        print(f'  {ngaps} gap magnitude(s) with their rank on this board')
+    else:
+        print(f'  NO gap magnitudes: {sport} is not in GAPS_BY_SPORT '
+              f'(its factors are a different column shape). Directions only.')
     print(f'  late-stamped RIGHT NOW: {late} of {len(ctx)}'
           + ('  <-- already contaminated before tip; the snapshot records '
              'that' if late else '  (clean)'))

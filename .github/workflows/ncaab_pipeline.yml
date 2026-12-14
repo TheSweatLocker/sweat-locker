@@ -1973,7 +1973,7 @@ jobs:
       # tipped -- which is exactly the right moment. `catchup` covers a
       # missed slot. The script now refuses to replace a fuller or cleaner
       # stored snapshot, so running at several hours cannot degrade it.
-      - name: Freeze tonight's factor directions (pre-tip)
+      - name: Freeze tonight's factor directions and gaps (pre-tip)
         if: contains(fromJSON('["full","card_only","catchup"]'), steps.effective_mode.outputs.mode)
         continue-on-error: true
         env:
