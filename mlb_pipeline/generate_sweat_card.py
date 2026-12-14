@@ -7057,7 +7057,25 @@ def build_card():
         try:
             from public_receipt import capture as _capture
             from public_receipt import sweat_card_rows as _sc_rows
-            _capture(_sc_rows(card, today), surface='sweat_card')
+            # ══ 2026-12-13 · HAND-CURATION MODE ══════════════════════════
+            # While the owner publishes the card himself, this cron must not
+            # put ANY pick on the surface. On 12-13 it published 7 engine
+            # plays at 04:32-07:41, ten hours before he declared his 9 at
+            # 14:45 -- log_owner_card only appends, so both sets stood, with
+            # McNeese on the card twice at two different numbers. Neither
+            # existing lock could help: _owner_curated and _release both
+            # need the owner's card to already exist.
+            # The card itself is still built and still written to
+            # jerry_cache as a draft; only RECEIPT publication stops.
+            # jerry_reads is a different writer entirely and is untouched.
+            from owner_curation_lock import owner_publishes_cards
+            if owner_publishes_cards(today, 'sweat_card'):
+                print(f"  ⏸ hand-curation mode: NOT publishing sweat_card "
+                      f"receipts for {today} — log_owner_card.py is the only "
+                      f"writer while this is on (owner_curation_lock."
+                      f"HAND_CURATED_FROM)")
+            else:
+                _capture(_sc_rows(card, today), surface='sweat_card')
         except Exception as _e:
             print(f"  ⚠ live receipt capture (sweat_card) failed: {_e}")
     else:

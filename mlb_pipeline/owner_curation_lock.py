@@ -86,6 +86,59 @@ RELEASE = '_release'
 RELEASE_GATE_ACTIVE_FROM = '2026-12-11'
 
 
+#: == 2026-12-13 · HAND-CURATION MODE: THE OWNER PUBLISHES THE CARD =======
+#:
+#: ANDY: "as of rigth now i want ot add the sweat card personanlly with no
+#: overwirtes" -> "yes void those engine rows and stop the generators from
+#: publishing" -> "I want to hand curate until we cna get it right but jerry
+#: reads need to keep happening".
+#:
+#: WHY A THIRD KEY WAS NEEDED. `_owner_curated` is publish-then-protect and
+#: `_release` is approve-before-showing; BOTH require the owner's card to
+#: already exist. On 12-13 the crons published the engine's picks at
+#: 04:32-07:41 and he declared at 14:45, so for ten hours there was nothing
+#: to protect and nothing to withhold -- the engine's receipts were simply
+#: on the surface first, and `log_owner_card` only ever APPENDS. Seven
+#: engine plays ended up on the Sweat Card and four on the Sharp, McNeese
+#: among them at a different number than the one he took.
+#:
+#: WHAT THIS GATES: card RECEIPT publication by the two card generators, for
+#: dates on or after HAND_CURATED_FROM.
+#:
+#: WHAT IT MUST NEVER GATE -- he was explicit: "jerry reads need to keep
+#: happening". Per-game reads come from generate_<sport>_game_reads.py and
+#: write jerry_reads; this flag is not read there and must not be. Nor does
+#: it touch the props board, the ledger, yesterday's recap, graded receipts,
+#: or any other surface's receipts (dawg, fade, prop_jerry). It is scoped to
+#: sweat_card and sharp_card receipts and nothing else.
+#:
+#: A DATE, NOT A BOOLEAN, for the same reason RELEASE_GATE_ACTIVE_FROM is:
+#: prospective and auditable, and it cannot retroactively rewrite what was
+#: already published. Set to None to hand card publication back to the
+#: engine.
+HAND_CURATED_FROM = '2026-12-13'
+
+#: The surfaces hand-curation owns. A surface absent here is unaffected.
+HAND_CURATED_SURFACES = ('sweat_card', 'sharp_card')
+
+
+def owner_publishes_cards(card_date=None, surface=None) -> bool:
+    """True when the OWNER, not a cron, publishes this card's receipts.
+
+    Callers are the two card generators, immediately before they capture
+    receipts. Returning True means: build the card, write the jerry_cache
+    payload as a draft exactly as before, but do NOT publish receipts --
+    `log_owner_card.py` is the only writer of those while this is on.
+    """
+    if not HAND_CURATED_FROM:
+        return False
+    if surface is not None and str(surface) not in HAND_CURATED_SURFACES:
+        return False
+    if not card_date:
+        return True
+    return str(card_date)[:10] >= HAND_CURATED_FROM
+
+
 def is_released(data, card_date=None) -> bool:
     """True when this payload's forward-looking picks may reach a user."""
     if not isinstance(data, dict):

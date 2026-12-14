@@ -130,6 +130,23 @@ def _et_today() -> str:
             - _et_shift_dst()).date().isoformat()
 
 
+def _is_owner_curated(blob) -> bool:
+    """True when this payload was hand-filled. Delegates to the one module
+    that owns the question so a second definition cannot drift from it."""
+    try:
+        from owner_curation_lock import is_owner_curated
+    except Exception:                                       # noqa: BLE001
+        # Fail CLOSED: if the lock cannot be imported we must not conclude
+        # "not curated" and start appending to someone's hand-made card.
+        return bool(isinstance(blob, dict) and blob.get('_owner_curated'))
+    return is_owner_curated(blob)
+
+
+def _is_owner_receipt(x) -> bool:
+    a = x.get('audit') if isinstance(x, dict) else None
+    return isinstance(a, dict) and bool(a.get('declared_by'))
+
+
 def norm(lbl) -> str:
     """Compare a receipt label to a blob pick on the text alone, lowercased
     and whitespace-collapsed. No number stripping: the NUMBER is part of the
@@ -242,7 +259,11 @@ def run_date(date: str, apply: bool) -> int:
                       params={'select': 'id,sport,market,tier,pick_label,'
                                         'pick_line,pick_odds,result,'
                                         'published_at,game_id,matchup,'
-                                        'conviction,player_name,prop_type',
+                                        'conviction,player_name,prop_type,'
+                                        # `audit` carries declared_by, which
+                                        # is how an owner receipt is told
+                                        # from an engine one.
+                                        'audit',
                               'game_date': f'eq.{date}',
                               'surface': 'eq.sweat_card',
                               'order': 'published_at.asc'})
@@ -285,7 +306,49 @@ def run_date(date: str, apply: bool) -> int:
                          or _pb.get('pick') or '')
         added = []
         _skipped_potd = []
-        for x in receipts:
+        # ══ 2026-12-13 · AN OWNER-CURATED CARD IS NOT A CARD WITH GAPS ═══
+        # ANDY: "what i see on Sweat Card is not what was discussed today
+        # CLE ML KC ML HOU ML Isaiah Joe PRA Under 24.5 and Mcneese -2.5
+        # were added for some reason when that shouldnt be the case".
+        #
+        # He is describing THIS loop. On 12-13 the chain was:
+        #   04:32-07:41  the crons publish the ENGINE's receipts
+        #   14:45        he declares 9 plays; log_owner_card appends them
+        #   16:25        apply_owner_card_to_blob correctly sets top_8 to
+        #                HIS 9 and stamps _owner_curated{'n': 9}
+        #   21:07        THIS SCRIPT reads every sweat_card receipt for the
+        #                date -- all 14 -- decides 5 are "missing from the
+        #                card", and appends them back
+        # leaving a card whose own marker says n=9 above a list of 14, with
+        # McNeese on it twice at two different numbers (-2.5 and -3.5).
+        #
+        # This file had NO notion of owner curation: no reference to
+        # _owner_curated, is_owner_curated or declared_by anywhere in it. It
+        # treats "receipt exists but is not on the card" as a defect to
+        # repair, which is right for an engine card and exactly backwards
+        # for a hand-curated one -- there, a receipt the owner did not
+        # declare is the thing that should NOT appear.
+        #
+        # Grades are still mirrored below: a hand-declared pick must still
+        # settle. What is refused is changing MEMBERSHIP.
+        # [[feedback_one_pick_lives_in_four_stores]]
+        if _is_owner_curated(blob):
+            _m = blob.get('_owner_curated') or {}
+            _nd = len([x for x in receipts if _is_owner_receipt(x)])
+            print(f'  {key}: owner-curated by {_m.get("by") or "?"} '
+                  f'({_m.get("n")} declared, {_nd} owner receipt(s) found) '
+                  f'-- NOT adding any receipt to the card; grades only')
+            receipts_for_adding = []
+        else:
+            receipts_for_adding = receipts
+        for x in receipts_for_adding:
+            # A VOIDED receipt must never be put onto a card. The void IS
+            # the retraction -- a published line is immutable, so void is
+            # the only remedy a receipt has -- and re-adding one puts a
+            # withdrawn pick back in front of users
+            # ([[feedback_a_published_receipts_line_is_immutable]]).
+            if str(x.get('result') or '').strip().lower() == 'void':
+                continue
             if norm(x.get('pick_label')) in have:
                 # ══ 2026-11-04 · `have` WAS NEVER UPDATED AS WE ADDED ════
                 # Computed once from the blob, so two receipts carrying the

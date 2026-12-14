@@ -2987,8 +2987,21 @@ def _publish(today: str, items: list[dict], dry_run: bool, force: bool = False,
         try:
             from public_receipt import capture as _capture
             from public_receipt import sharp_card_rows as _rows
-            _rcpt_rows = _rows(items, today)
-            if len(_rcpt_rows) != len(items):
+            # ══ 2026-12-13 · HAND-CURATION MODE ══════════════════════════
+            # See the twin block in generate_sweat_card.py. This cron put 4
+            # engine plays on The Sharp at 04:56-07:42 on 12-13, before the
+            # owner declared his own 9. The Sharp payload is still built and
+            # still written; only receipt publication stops. jerry_reads is
+            # untouched.
+            from owner_curation_lock import owner_publishes_cards
+            _hand = owner_publishes_cards(today, 'sharp_card')
+            if _hand:
+                print(f'  ⏸ hand-curation mode: NOT publishing sharp_card '
+                      f'receipts for {today} — log_owner_card.py is the only '
+                      f'writer while this is on (owner_curation_lock.'
+                      f'HAND_CURATED_FROM)')
+            _rcpt_rows = [] if _hand else _rows(items, today)
+            if not _hand and len(_rcpt_rows) != len(items):
                 _built = {str(r.get('pick_label')) for r in _rcpt_rows}
                 _lost = [i for i in items if str(i.get('pick')) not in _built]
                 print(f'  !! RECEIPT GAP: published {len(items)} leg(s) but '
@@ -2999,14 +3012,15 @@ def _publish(today: str, items: list[dict], dry_run: bool, force: bool = False,
                     print(f'       lost: {_l.get("sport")} '
                           f'type={_l.get("type")!r} market={_l.get("market")!r} '
                           f'{str(_l.get("pick"))[:48]!r}')
-            _res = _capture(_rcpt_rows, surface='sharp_card')
+            _res = ({} if _hand
+                    else _capture(_rcpt_rows, surface='sharp_card'))
             # `dup_bet` counts a leg already live under a DIFFERENT source_id
             # — recorded, so not a gap. `skipped` is the one to surface: it
             # holds the invariant refusals, which are intentional but still
             # mean the record will not carry that leg.
             _landed = (_res.get('written', 0) + _res.get('already', 0)
                        + _res.get('dup_bet', 0))
-            if _landed != len(items):
+            if not _hand and _landed != len(items):
                 print(f'  !! RECEIPT GAP: {len(items)} leg(s) published, '
                       f'{_landed} receipted — the record for The Sharp '
                       f'will count {_landed} of {len(items)} ({_res})')

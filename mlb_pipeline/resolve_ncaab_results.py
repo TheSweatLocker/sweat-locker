@@ -770,6 +770,32 @@ def run(dates: list, dry_run: bool = False, skip_external: bool = False) -> None
         kick_external_resolver()
 
 
+def _norm_date(s: str) -> str:
+    """ESPN wants YYYYMMDD. Accept the hyphenated form rather than 400.
+
+    == 2026-12-13 · A BAD DATE READ AS AN EMPTY SLATE =====================
+    `--date 2026-12-13` was passed straight to the scoreboard URL, ESPN
+    returned 400, and `fetch_espn_scoreboard` swallows a RequestException
+    into a one-line warning -- so the run printed "ESPN events pulled: 0"
+    and "(no completed games)". That is indistinguishable from a night with
+    nothing to resolve, which is the worst possible failure mode for a
+    poller: it reports success at doing nothing. Tonight that cost a hand
+    diagnosis while Andy was waiting on his card to grade.
+
+    `_date_range` has always formatted '%Y%m%d', so only the FLAG was
+    affected -- the scheduled path was never broken. Normalising here rather
+    than at the URL keeps one spelling in `dates` for the logs.
+    """
+    d = str(s).strip()
+    compact = d.replace('-', '').replace('/', '')
+    if len(compact) == 8 and compact.isdigit():
+        return compact
+    raise SystemExit(
+        f'--date {s!r} is not a date. Expected YYYYMMDD (e.g. 20261213) or '
+        f'YYYY-MM-DD. Refusing rather than asking ESPN for a date it will '
+        f'reject and reporting the 400 as an empty slate.')
+
+
 def _date_range(days_back: int) -> list:
     today = _et_now().date()
     return [(today - timedelta(days=d)).strftime('%Y%m%d') for d in range(days_back + 1)]
@@ -785,7 +811,7 @@ def main():
     args = ap.parse_args()
 
     if args.date:
-        dates = [args.date]
+        dates = [_norm_date(args.date)]
     else:
         dates = _date_range(args.days_back)
 
