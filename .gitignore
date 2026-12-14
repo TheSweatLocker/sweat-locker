@@ -128,3 +128,8 @@ mlb_pipeline/_*.txt
 mlb_pipeline/_snapshots/
 _*.log
 expo_start.log
+
+# build_morning.py writes a fresh factor board every day (99KB each). It is
+# a RENDER of ncaab_game_context, not a source -- committing it would add a
+# 99KB binary-ish blob per day for something rebuildable in one command.
+mlb_pipeline/ncaab_board_*.html

@@ -66,8 +66,36 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-#: Sports with an ESPN-backed resolver on disk. A sport absent here has no
-#: resolver to run and is SAID to be skipped rather than silently dropped.
+#: Sports with an ESPN-backed resolver on disk, and HOW EACH ONE IS WINDOWED.
+#: A sport absent here has no resolver to run and is SAID to be skipped
+#: rather than silently dropped.
+#:
+#: == 2026-12-13 - THE RESOLVERS DO NOT SHARE A WINDOW FLAG =================
+#: The first version of this file passed `--days-back N` to all three. Only
+#: NCAAB has that flag:
+#:
+#:     resolve_ncaab_results.py   --date --days-back --dry-run --skip-external
+#:     resolve_ncaaf_results.py   --season --dry-run --skip-external
+#:     resolve_nfl_results.py     --season --force-regrade --dry-run
+#:
+#: so NCAAF and NFL died on `unrecognized arguments: --days-back 1`, exit 2,
+#: on the first real scheduled run -- 2 of 3 sports never resolved.
+#:
+#: **--dry-run could not have caught this.** `_run` prints the command and
+#: returns 0 without executing, so the dry run rendered a command line that
+#: argparse would have rejected and called it fine. A dry run proves the
+#: plan, never the interface. That is why the real task was run once on
+#: registration instead of trusting the dry run -- see B352.
+#:
+#: Football resolvers take a SEASON, not a day window, because their
+#: scoreboard is week-indexed; they re-resolve the current season's
+#: unsettled games every run, so they need no window at all here.
+RESOLVER_WINDOW = {
+    'NCAAB': lambda days: ['--days-back', str(days)],
+    'NCAAF': lambda days: [],
+    'NFL': lambda days: [],
+}
+
 RESOLVERS = {
     'NCAAB': 'resolve_ncaab_results.py',
     'NCAAF': 'resolve_ncaaf_results.py',
@@ -80,14 +108,14 @@ logged in is NOT assumed -- it runs when the machine is on and the user is
 logged in, which is the honest limitation of this trigger):
 
   schtasks /Create /TN "SweatLocker settle tonight" /SC DAILY /ST 01:15 ^
-    /TR "cmd /c cd /d C:\Users\gomez\SweatShop\mlb_pipeline && python settle_tonight.py >> settle_tonight.log 2>&1"
+    /TR "cmd /c cd /d C:\Users\gomez\SweatShop\mlb_pipeline && C:\Python314\python.exe settle_tonight.py >> _settle_tonight.log 2>&1"
 
 01:15 ET is chosen because the latest NCAAB tip-offs (10pm ET on the west
 coast) are final by roughly 00:45 ET. Add a second slot at 23:30 if you
 want the early and mid windows graded before bed:
 
   schtasks /Create /TN "SweatLocker settle evening" /SC DAILY /ST 23:30 ^
-    /TR "cmd /c cd /d C:\Users\gomez\SweatShop\mlb_pipeline && python settle_tonight.py >> settle_tonight.log 2>&1"
+    /TR "cmd /c cd /d C:\Users\gomez\SweatShop\mlb_pipeline && C:\Python314\python.exe settle_tonight.py >> _settle_tonight.log 2>&1"
 
 Inspect or remove:
   schtasks /Query  /TN "SweatLocker settle tonight"
@@ -160,7 +188,8 @@ def main() -> int:
             print(f'\n--- {sp}: {script} missing, skipped ---')
             bad += 1
             continue
-        bad += _run([sys.executable, script, '--days-back', str(a.days_back)]
+        window = RESOLVER_WINDOW.get(sp, lambda days: [])(a.days_back)
+        bad += _run([sys.executable, script] + window
                     + (['--dry-run'] if a.dry_run else []),
                     f'{sp} finals from ESPN', a.dry_run)
 
