@@ -551,6 +551,17 @@ def run(card_path, apply, allow_price):
                 'audit': {'captured_by': 'log_owner_card',
                           'owner_tier': tier,
                           'declared_by': 'Andy',
+                          # ══ 2026-12-14 · THE STAKE WAS BEING DISCARDED ══
+                          # Andy: "should eb keepoing count of unit count".
+                          # The card declares `units` per play (3/4u core,
+                          # 1/2u tests) and NOTHING carried it into the
+                          # record: public_receipts has no units column and
+                          # audit did not hold one, so the only record that
+                          # could ever be reported was W-L -- which treats
+                          # a 1/2u test and a 3/4u core play as the same
+                          # bet. `audit` is SET-ONCE and written here at
+                          # insert, so this is the one place it can land.
+                          'units': _units_of(p),
                           'why': p.get('why'),
                           # The same reason, as numbers. `audit` is SET-ONCE,
                           # so this can only ever be written here, at insert.
@@ -570,6 +581,38 @@ def run(card_path, apply, allow_price):
                       f'HTTP {r.status_code} {r.text[:120]}')
     print(f'{chr(10)}  receipts written: {wrote}')
     return 1 if refused else 0
+
+
+#: Unit sizes Andy actually uses. A stake outside this set is far more
+#: likely to be a typo in the hand-written card than a real new size, and a
+#: silent 7.5u would misreport the whole week, so it is refused rather than
+#: logged.
+_UNIT_MIN, _UNIT_MAX = 0.1, 3.0
+
+
+def _units_of(p):
+    """The declared stake for one play, or None if the card omitted it.
+
+    Deliberately does NOT fall back to a tier map. Deriving the stake from
+    the tier is what published today's three half-unit tests as three
+    quarter-unit plays: `tier` was 'OWNER', which normalised to TIER2 and
+    picked up 0.75 from {TIER1:1.0, TIER2:0.75, TIER3:0.5}. The declared
+    number is the fact; the tier is a label about conviction, not size.
+    """
+    v = p.get('units')
+    if v is None:
+        return None
+    try:
+        u = float(v)
+    except (TypeError, ValueError):
+        raise SystemExit(f'REFUSED: units {v!r} on '
+                         f'{p.get("team")} is not a number')
+    if not (_UNIT_MIN <= u <= _UNIT_MAX):
+        raise SystemExit(
+            f'REFUSED: units {u} on {p.get("team")} is outside '
+            f'{_UNIT_MIN}-{_UNIT_MAX}. If that stake is real, widen the band '
+            f'deliberately -- a typo here misreports the whole week.')
+    return u
 
 
 def self_test() -> int:

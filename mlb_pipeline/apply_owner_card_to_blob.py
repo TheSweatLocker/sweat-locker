@@ -124,6 +124,46 @@ def _clean_why(why):
 _HINTS: dict[str, str] = {}
 
 
+#: pick_label -> declared stake, from --units. Needed because `audit` on a
+#: published receipt is IMMUTABLE: a play logged before units were
+#: persisted can never gain an `audit.units`, so the stake has to be
+#: supplied here or the card reports it wrong forever.
+_UNITS: dict[str, float] = {}
+
+
+def _load_units(path):
+    """Read and range-check a {pick_label: units} map."""
+    raw = json.loads(Path(path).read_text(encoding='utf-8'))
+    if not isinstance(raw, dict):
+        raise SystemExit(f'REFUSED: {path} must be a JSON object mapping '
+                         f'pick_label -> units')
+    out = {}
+    for label, v in raw.items():
+        if v is None:
+            continue
+        try:
+            u = float(v)
+        except (TypeError, ValueError):
+            raise SystemExit(f'REFUSED: units {v!r} for {label!r} is not a '
+                             f'number')
+        if not (0.1 <= u <= 3.0):
+            raise SystemExit(f'REFUSED: units {u} for {label!r} is outside '
+                             f'0.1-3.0 -- a typo here misreports the week')
+        out[str(label).strip()] = u
+    print(f'  units: {len(out)} declared stake(s) loaded '
+          f'(total {sum(out.values()):g}u)')
+    return out
+
+
+def _units_for(label, receipt_units):
+    """The stake to publish: the receipt's own if it has one (it is the
+    record), else the --units override, else None so the caller can say so
+    rather than invent a size."""
+    if receipt_units is not None:
+        return receipt_units
+    return _UNITS.get(str(label).strip())
+
+
 def _load_hints(path):
     """Read and VET the hints file. Every line is operator-written, so a
     violation here is fatal -- unlike the receipt's frozen wording, this
@@ -278,6 +318,11 @@ def build(date: str, potd_label: str | None):
             'source_table': 'public_receipts',
             'narrative_hint': _hint_for(x.get('pick_label'),
                                         _clean_why(a.get('why'))),
+            # The declared stake, straight off the receipt. See the
+            # units note below -- deriving it from the tier is what
+            # published three half-unit tests as quarter-unit plays.
+            'units': _units_for(x.get('pick_label'),
+                                 a.get('units')),
         }
         top.append(item)
         if potd_label and str(x.get('pick_label')).strip() == potd_label.strip():
@@ -309,6 +354,11 @@ def main() -> int:
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('--force', action='store_true',
                     help='overwrite a payload already owner-curated')
+    ap.add_argument('--units', default=None,
+                    help='JSON {pick_label: units} -- the declared stake, '
+                         'for plays whose receipt predates units being '
+                         'persisted (audit is immutable, so it cannot be '
+                         'added to the receipt after the fact)')
     ap.add_argument('--hints', default=None,
                     help='JSON {pick_label: one-line user-facing reason} -- '
                          'replaces the receipt\'s internal wording on the '
@@ -331,6 +381,9 @@ def main() -> int:
     if a.hints:
         global _HINTS
         _HINTS = _load_hints(a.hints)
+    if a.units:
+        global _UNITS
+        _UNITS = _load_units(a.units)
     top, potd, st = build(a.date, a.potd)
     if top is None:
         print(f'REFUSED: {st["reason"]}')
@@ -656,8 +709,20 @@ def main() -> int:
                 'pick': it.get('label'),
                 'tier': it.get('tier'),
                 'sport': it.get('sport'),
-                'units': {'TIER1': 1.0, 'TIER2': 0.75,
-                          'TIER3': 0.5}.get(it.get('tier'), 1.0),
+                # ══ 2026-12-14 · THE TIER IS NOT THE STAKE ══════════
+                # This read {'TIER1':1.0,'TIER2':0.75,'TIER3':0.5}[tier]
+                # with a 1.0 default. Today's card declared tier 'OWNER'
+                # on every play, which _norm_tier maps to TIER2, so all
+                # six went out at 0.75 -- including the three HALF-unit
+                # tests Andy explicitly sized at 0.5. Same shape as the
+                # 12-09 bug noted at _norm_tier: a label was doing the
+                # job of a declared number. The declared stake now wins,
+                # and the tier map is only the fallback for a play that
+                # never carried one.
+                'units': (it.get('units')
+                          if it.get('units') is not None
+                          else {'TIER1': 1.0, 'TIER2': 0.75,
+                                'TIER3': 0.5}.get(it.get('tier'), 1.0)),
                 'manual': True,
                 'market': it.get('market'),
                 'game_id': it.get('game_id'),
