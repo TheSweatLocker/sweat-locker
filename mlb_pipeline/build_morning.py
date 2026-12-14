@@ -136,6 +136,7 @@ BOARDS = {
     'NCAAB': 'build_game_snapshot_page.py',
     'NBA': 'build_nba_snapshot_page.py',
     'NFL': 'build_nfl_snapshot_page.py',
+    'NHL': 'build_nhl_snapshot_page.py',
 }
 
 SPORTS = ('NCAAB', 'NCAAF', 'NFL', 'NBA', 'NHL')
