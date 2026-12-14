@@ -412,6 +412,17 @@ def main() -> int:
                 print('  cleared the engine REST DAY narrative under a '
                       'declared pick (pass --narrative to set your own)')
                 bb.pop('narrative', None)
+        # ══ 2026-12-14 · best_bet WAS THE ONE STORE WITH NO LIVE STAMP ════
+        # The Sweat Card gets mark_live at line ~318 and the Sharp at ~558,
+        # and best_bet -- the POTD the app actually SHOWS -- got neither. It
+        # did not matter while nothing read `_release`, and it became the
+        # blocker the moment we went to gate this surface: a gate keyed on
+        # `_release.state = 'live'` would have held ANDY'S OWN POTD, because
+        # no writer anywhere stamped it. `anchor = 'manual_owner_pick'`
+        # records who WROTE it, which is not the same claim as approved for
+        # release, and reusing it as the gate key would have left the three
+        # surfaces gated on three different things.
+        bb = mark_live(bb, 'Andy', 1)
         body = {'data': bb,
                 'narrative': f'Play of the Day: {g.get("matchup")} | '
                              f'{potd["pick"]}'}
