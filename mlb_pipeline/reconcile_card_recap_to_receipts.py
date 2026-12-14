@@ -97,6 +97,11 @@ PUSHED = ('PUSH', 'TIE')
 # NHL pick into it would both misfile it and mint a receipt for it. This
 # script only ever adds, so it stays on the two rendered lists.
 BLOBS = ('top_8', 'unified_top_picks')
+
+#: Result strings that mean "not decided yet". Matches
+#: refresh_card_grades._PENDING so a pick is never read as
+#: graded by one tool and pending by the other.
+_PENDING = ('', 'pending', 'none', 'null')
 from card_summaries import PAIRS as _PAIRS
 
 
@@ -478,6 +483,143 @@ def run_date(date: str, apply: bool) -> int:
     return 0 if ok else 1
 
 
+def run_date_sharp(date: str, apply: bool) -> int:
+    """Mirror sharp_card receipt grades onto The Sharp's `items`.
+
+    == 2026-12-13 · THE SHARP'S PAYLOAD WAS NEVER GRADED (B351) ===========
+    ANDY: "fix the sharp grading".
+
+    Found while repairing B348. After the receipts settled and the Sweat
+    Card correctly read 7-2, `sharp_card_2026-12-13` still showed all nine
+    items `pending`. Nothing grades it:
+
+      * this file read `surface=eq.sweat_card` and only ever wrote
+        `sweat_card_<date>`;
+      * `refresh_card_grades.py` -- the tool whose whole job is mirroring
+        receipt grades onto a card -- contains ZERO references to
+        sharp_card (`grep -c` = 0).
+
+    So the RECORD was always right (receipts are the ledger and they graded
+    7-2) while the surface a user reads showed nothing resolved, on every
+    Sharp card ever built ([[feedback_backside_dictates_app_renders]]).
+
+    GRADES ONLY, NEVER MEMBERSHIP -- for an owner-curated AND an
+    engine-built Sharp alike. The Sweat Card pass adds missing receipts back
+    because `sweat_card_rows` splits picks across top_8/football_picks and
+    they genuinely go missing. The Sharp has no such split: its `items` list
+    IS the published card, written once by its generator or by
+    apply_owner_card_to_blob. Adding to it would re-introduce exactly the
+    defect B348 fixed, from the other file. A receipt with no matching item
+    is REPORTED, never injected.
+
+    A VOID receipt decides nothing and is skipped, same as the Sweat Card
+    pass.
+    """
+    key = f'sharp_card_{date}'
+    r = requests.get(f'{SB}/rest/v1/jerry_cache', headers=H_R, timeout=60,
+                     params={'select': 'cache_key,data',
+                             'cache_key': f'eq.{key}'})
+    rows = r.json() if r.status_code == 200 else []
+    if not rows:
+        print(f'  {key}: no row -- nothing to grade')
+        return 0
+    blob = rows[0].get('data')
+    if isinstance(blob, str):
+        blob = json.loads(blob)
+    if not isinstance(blob, dict):
+        print(f'  {key}: payload is not an object -- left alone')
+        return 0
+    items = blob.get('items')
+    if not isinstance(items, list) or not items:
+        print(f'  {key}: no items -- nothing to grade')
+        return 0
+
+    rr = requests.get(f'{SB}/rest/v1/public_receipts', headers=H_R, timeout=60,
+                      params={'select': 'id,pick_label,result,market,audit',
+                              'game_date': f'eq.{date}',
+                              'surface': 'eq.sharp_card',
+                              'order': 'published_at.asc'})
+    receipts = rr.json() if rr.status_code == 200 else []
+    if rr.status_code != 200:
+        print(f'  {key}: receipt read HTTP {rr.status_code} -- skipping')
+        return 1
+    voided = sum(1 for x in receipts
+                 if str(x.get('result') or '').strip().lower() == 'void')
+    by_label = {}
+    for x in receipts:
+        if str(x.get('result') or '').strip().lower() == 'void':
+            continue
+        w = result_word(x.get('result'))
+        if w and w.lower() not in _PENDING:
+            by_label.setdefault(norm(x.get('pick_label')), (w, x.get('id')))
+
+    changed = 0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        cur = str(it.get('result') or '').strip()
+        if cur and cur.lower() not in _PENDING:
+            continue                      # already decided; never overwrite
+        hit = by_label.get(norm(it.get('pick') or it.get('label')))
+        if not hit:
+            continue
+        w, rid = hit
+        print(f"      ~ {str(it.get('pick') or it.get('label'))!r} "
+              f"result {it.get('result')!r} -> {w!r} (receipt {rid})")
+        it['result'] = w
+        it['_grade_from_receipt'] = rid
+        changed += 1
+
+    orphan_items = [str(it.get('pick') or it.get('label')) for it in items
+                    if isinstance(it, dict)
+                    and norm(it.get('pick') or it.get('label')) not in
+                    {norm(x.get('pick_label')) for x in receipts}]
+    orphan_rcpt = [str(x.get('pick_label')) for x in receipts
+                   if str(x.get('result') or '').strip().lower() != 'void'
+                   and norm(x.get('pick_label')) not in
+                   {norm(it.get('pick') or it.get('label'))
+                    for it in items if isinstance(it, dict)}]
+    if orphan_items:
+        print(f'      ! {len(orphan_items)} item(s) with NO receipt: '
+              f'{orphan_items}')
+    if orphan_rcpt:
+        # REPORTED, never injected -- see the docstring.
+        print(f'      ! {len(orphan_rcpt)} receipt(s) with NO item, NOT '
+              f'added to the card: {orphan_rcpt}')
+    _m = blob.get('_owner_curated') or {}
+    print(f'  {key}: {len(items)} item(s), {changed} graded from receipts'
+          + (f', owner-curated by {_m.get("by")} (n={_m.get("n")})' if _m
+             else '')
+          + (f', {voided} voided receipt(s) excluded' if voided else ''))
+    if not changed:
+        return 0
+    if not apply:
+        return 0
+    blob['_grades_reconciled_at'] = dt.datetime.now(
+        dt.timezone.utc).isoformat()
+    pr = requests.patch(f'{SB}/rest/v1/jerry_cache', headers=H_W, timeout=60,
+                        params={'cache_key': f'eq.{key}'},
+                        json={'data': blob})
+    # READ-BACK, never the status code: a 200 does not prove a jsonb column
+    # moved ([[feedback_one_pick_lives_in_four_stores]]).
+    g = requests.get(f'{SB}/rest/v1/jerry_cache', headers=H_R, timeout=60,
+                     params={'cache_key': f'eq.{key}', 'select': 'data'})
+    gj = g.json() if g.status_code == 200 else []
+    ok = False
+    if gj:
+        b = gj[0].get('data')
+        if isinstance(b, str):
+            b = json.loads(b)
+        got = {norm(i.get('pick') or i.get('label')): str(i.get('result'))
+               for i in (b or {}).get('items') or [] if isinstance(i, dict)}
+        want = {norm(i.get('pick') or i.get('label')): str(i.get('result'))
+                for i in items if isinstance(i, dict)}
+        ok = got == want
+    print(f'  {key} HTTP {pr.status_code} '
+          f'{"CONFIRMED" if ok else "NOT CONFIRMED -- nothing changed"}')
+    return 0 if ok else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--date', default=None)
@@ -489,7 +631,13 @@ def main() -> int:
           f'[{"APPLY" if a.apply else "DRY RUN"}] ===')
     bad = 0
     for i in range(a.days):
-        bad += run_date((anchor - dt.timedelta(days=i)).isoformat(), a.apply)
+        _d = (anchor - dt.timedelta(days=i)).isoformat()
+        bad += run_date(_d, a.apply)
+        # B351: The Sharp's payload had no grader at all. Run it in the same
+        # pass so one invocation settles both surfaces -- a second tool that
+        # has to be remembered separately is how this went ungraded for
+        # every Sharp card ever built.
+        bad += run_date_sharp(_d, a.apply)
     if not a.apply:
         print('\nRe-run with --apply to write.')
     return 0 if bad == 0 else 1
