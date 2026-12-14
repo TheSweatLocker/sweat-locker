@@ -295,6 +295,188 @@ def fetch_books(sport, date, ctx_rows):
     return out
 
 
+# ───────────────────────── the structured signal ─────────────────────────
+#: Named side factors this card's reasoning is written in. Each entry is
+#: (short key, context column for HOME, context column for AWAY, higher is
+#: better for that side).
+_SIGNAL_GAPS = (
+    ('ft', 'home_ftr_o', 'away_ftr_o', True),
+    ('or', 'home_or_o', 'away_or_o', True),
+    ('efg', 'home_efg_o', 'away_efg_o', True),
+    ('efg_d', 'home_efg_d', 'away_efg_d', False),
+    ('to', 'home_to_o', 'away_to_o', False),
+    ('oe', 'home_adj_oe', 'away_adj_oe', True),
+    ('de', 'home_adj_de', 'away_adj_de', False),
+)
+
+
+def _side_word(sgn):
+    return 'HOME' if sgn > 0 else ('AWAY' if sgn < 0 else None)
+
+
+def signal_snapshot(play, ctx_row, slate_rows, side):
+    """Machine-derived record of WHY this play was takeable, at pick time.
+
+    == 2026-12-13 · A PROSE REASON CANNOT BE REGRESSED =====================
+    ANDY: "i need the engine to be thinking like the other agent and myself
+    are" -> "yes do the structured why field".
+
+    `audit.why` was already captured on 99 of 126 owner receipts and reads
+    "Both factors agree; rebounding 18.8, biggest on the board. Extra point.
+    Line moving toward BU." Every term in that sentence is a measurable
+    quantity, and not one of them was stored as a number -- so the one asset
+    that could teach the engine this process was a string.
+
+    What the prose names, and this function records:
+      * "both factors agree"  -> ft/or directions and whether they match
+      * "rebounding 18.8"     -> the GAP MAGNITUDE
+      * "biggest on the board"-> the gap's RANK ON TONIGHT'S SLATE. This is
+                                 the term that made the stated rule untestable
+                                 from stored data: it is a per-night rank, not
+                                 an absolute threshold, and nothing persisted
+                                 the slate it was ranked against.
+      * "extra point"         -> pick_line minus the close, in the pick's frame
+      * "line moving toward"  -> close vs open
+      * "money mixed"         -> the flow snapshot for this market
+
+    WHY IT GOES IN `audit` AND IS NEVER BACKFILLED. `freeze_receipt_identity`
+    makes `audit` SET-ONCE (`IF OLD.audit IS NOT NULL THEN NEW.audit :=
+    OLD.audit`), the lone exception being a void reason (20261206c). All 126
+    existing owner receipts carry an audit from insert, so the seven days
+    already logged CANNOT gain this block -- a PATCH would return 200 and
+    move nothing ([[feedback_a_published_receipts_line_is_immutable]]).
+    Capture starts with the next card and is forward-only by construction.
+
+    WHY NOT A NEW TABLE. `factor_forward_slates.pretip_snapshot` already
+    stores the pre-tip factor state per game, and a parallel store would
+    drift from it. What that snapshot lacks is MAGNITUDE -- it holds
+    directions (+1/-1) only -- which is precisely the half the reasoning
+    above is written in. This block is the owner-card-side record; widening
+    the snapshot to carry gaps is the slate-wide counterpart.
+
+    Directions come from `side_factors`, the canonical definition the
+    forward series is graded with, so this can never drift from the table it
+    will be measured against.
+
+    Pure (no network) so the self-test can drive it with literals.
+    """
+    try:
+        import audit_factor_forward_series as _A
+    except Exception:                                       # noqa: BLE001
+        _A = None
+    sgn = 1 if side == 'HOME' else (-1 if side == 'AWAY' else 0)
+    sig = {'v': 1, 'side': side}
+
+    # ---- the named gaps, with magnitude AND rank on tonight's board ------
+    gaps = {}
+    for key, hk, ak, higher_better in _SIGNAL_GAPS:
+        hv, av = f(ctx_row.get(hk)), f(ctx_row.get(ak))
+        if None in (hv, av) or hv == av:
+            continue
+        favours = 1 if (hv > av) == higher_better else -1
+        gap = abs(hv - av)
+        # "biggest on the board": rank this gap among every slate game that
+        # has one. 1 = biggest. `of` is the denominator, because a rank
+        # without its field size says nothing on a 3-game night.
+        peers = []
+        for s in (slate_rows or []):
+            sh, sa = f(s.get(hk)), f(s.get(ak))
+            if None not in (sh, sa):
+                peers.append(abs(sh - sa))
+        peers.sort(reverse=True)
+        rank = (peers.index(gap) + 1) if gap in peers else None
+        gaps[key] = {'home': hv, 'away': av, 'gap': round(gap, 4),
+                     'favours': _side_word(favours),
+                     'agrees': (favours == sgn) if sgn else None,
+                     'rank': rank, 'of': len(peers) or None}
+    sig['gaps'] = gaps
+
+    # ---- the two-factor headline, named as the card names it ------------
+    ft, orb = gaps.get('ft'), gaps.get('or')
+    if ft and orb:
+        both = ft['favours'] == orb['favours']
+        sig['two_factor'] = {
+            'both_agree': both,
+            'points_at': ft['favours'] if both else None,
+            'agrees_with_pick': bool(both and ft['agrees']),
+        }
+    else:
+        sig['two_factor'] = {'both_agree': None, 'points_at': None,
+                             'agrees_with_pick': None}
+
+    # ---- every canonical direction, so agreement is countable later -----
+    if _A is not None:
+        try:
+            allf = {k: v for k, v in _A.side_factors(ctx_row).items()
+                    if not isinstance(v, tuple)}
+            sig['factors'] = {k: _side_word(v) for k, v in allf.items()}
+            votes = [v for k, v in allf.items() if not k.startswith('BASELINE')]
+            if sgn and votes:
+                sig['agree_n'] = sum(1 for v in votes if v == sgn)
+                sig['oppose_n'] = sum(1 for v in votes if v != sgn)
+        except Exception:                                   # noqa: BLE001
+            pass
+
+    # ---- the market, and the "extra point" ------------------------------
+    cs, op = f(ctx_row.get('close_spread')), f(ctx_row.get('open_spread'))
+    mkt = {'close_spread': cs, 'open_spread': op,
+           'is_neutral_site': bool(ctx_row.get('is_neutral_site'))}
+    if cs is not None and sgn:
+        mkt['is_dog'] = (cs > 0) if side == 'HOME' else (cs < 0)
+    if None not in (cs, op):
+        move = cs - op
+        mkt['move'] = round(move, 3)
+        # close_spread is a HOME handicap: more negative = home shortened.
+        mkt['moved_toward_pick'] = (move < 0) == (side == 'HOME') \
+            if abs(move) > 1e-9 else None
+    pl = f(play.get('line'))
+    if None not in (pl, cs) and sgn:
+        close_for_side = cs if side == 'HOME' else -cs
+        mkt['extra_points'] = round(pl - close_for_side, 3)
+    sig['market'] = mkt
+
+    # ---- money flow, per market, for the side we took --------------------
+    snap = ctx_row.get('oddscrowd_snapshot')
+    if isinstance(snap, dict):
+        flow = {}
+        for mk in ('rl', 'ml', 'total'):
+            s = snap.get(mk)
+            if isinstance(s, dict) and s.get('money') is not None:
+                pk = str(s.get('pick') or '').upper() or None
+                # `agrees` compares SIDES. The total market's pick is
+                # OVER/UNDER, which cannot agree or disagree with HOME --
+                # comparing them returned a spurious False that would read
+                # as "money was against us" in any later regression.
+                flow[mk] = {'money': f(s.get('money')), 'div': f(s.get('div')),
+                            'pick': pk,
+                            'agrees': (pk == side)
+                            if (pk in ('HOME', 'AWAY') and sgn) else None}
+        if flow:
+            sig['flow'] = flow
+
+    # ---- what the engine thought, so the disagreement is on the record ---
+    ps = f(ctx_row.get('projected_spread'))
+    eng = {'sweat_score': ctx_row.get('sweat_score'),
+           'sweat_tier': ctx_row.get('sweat_tier'),
+           'projected_spread': ps}
+    if None not in (ps, cs) and sgn:
+        # projected_spread: positive = home wins by x. close_spread: negative
+        # = home favoured. The engine likes HOME when it projects a bigger
+        # home margin than the market prices.
+        d = ps - (-cs)
+        if abs(d) > 1e-9:
+            eng['favours'] = _side_word(1 if d > 0 else -1)
+            eng['agrees_with_pick'] = (eng['favours'] == side)
+    sig['engine'] = eng
+
+    sig['provenance'] = {
+        'ctx_updated_at': ctx_row.get('updated_at'),
+        'game_time_et': ctx_row.get('game_time_et'),
+        'slate_n': len(slate_rows or []),
+    }
+    return sig
+
+
 def run(card_path, apply, allow_price):
     card = json.loads(Path(card_path).read_text(encoding='utf-8'))
     date = str(card.get('date') or '')
@@ -306,8 +488,10 @@ def run(card_path, apply, allow_price):
     for p in plays:
         by_sport.setdefault(str(p.get('sport') or 'NCAAB').upper(), []).append(p)
     ok_rows, refused = [], []
+    slate_by_sport = {}
     for sport, ps in by_sport.items():
         ctx_rows = fetch_day(sport, date)
+        slate_by_sport[sport] = ctx_rows
         books = fetch_books(sport, date, ctx_rows)
         print(f'  {sport}: {len(ctx_rows)} context row(s), per-book lines on '
               f'{len(books)} game(s)')
@@ -368,6 +552,10 @@ def run(card_path, apply, allow_price):
                           'owner_tier': tier,
                           'declared_by': 'Andy',
                           'why': p.get('why'),
+                          # The same reason, as numbers. `audit` is SET-ONCE,
+                          # so this can only ever be written here, at insert.
+                          'signal': signal_snapshot(
+                              p, c, slate_by_sport.get(sport), side),
                           'books': p.get('books'),
                           'verified_pre_tip': True},
             }
