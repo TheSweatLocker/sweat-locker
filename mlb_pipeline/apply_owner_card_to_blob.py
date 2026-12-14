@@ -62,6 +62,17 @@ ICON = {'NCAAB': '\U0001f3c0', 'NBA': '\U0001f3c0', 'NFL': '\U0001f3c8',
 TIER_CONV = {'TIER1': 70, 'TIER2': 55, 'TIER3': 45}
 
 
+# ══ 2026-12-14 · A USER-FACING FIELD IS NOT A SCRATCHPAD ═══════════════
+# `narrative_hint` renders verbatim on the home screen
+# (app/index.tsx:14442) but is fed from the operator's own `why` notes,
+# so on 12-14 the card told users "Andy called it at -8.5 (-120
+# FanDuel) ... Verified in line_history". The 12-13 fix for the same
+# field was a PREFIX STRIP, which only removes what someone enumerated
+# and publishes the rest silently. This refuses instead, and names the
+# token, so the sentence gets rewritten rather than trimmed.
+import public_text_guard as _ptg
+
+
 def _norm_tier(v):
     """Accept both owner_tier spellings. log_owner_card.py wrote TIER1/TIER2
 
@@ -105,6 +116,70 @@ def _clean_why(why):
         return why
     out = _OWNER_PREFIX.sub('', why).strip()
     return out or None
+
+
+#: pick_label -> the one-line reason users actually see. Loaded from
+#: --hints. Keyed by label because that is what both the receipt and the
+#: card carry, and it survives a reprice (the label holds the line).
+_HINTS: dict[str, str] = {}
+
+
+def _load_hints(path):
+    """Read and VET the hints file. Every line is operator-written, so a
+    violation here is fatal -- unlike the receipt's frozen wording, this
+    text can simply be rewritten before the write is retried."""
+    raw = json.loads(Path(path).read_text(encoding='utf-8'))
+    if not isinstance(raw, dict):
+        raise SystemExit(f'REFUSED: {path} must be a JSON object mapping '
+                         f'pick_label -> reason')
+    out = {}
+    for label, txt in raw.items():
+        if txt is None or not str(txt).strip():
+            continue
+        _public(str(txt).strip(), f'hint for {label!r}')
+        out[str(label).strip()] = str(txt).strip()
+    print(f'  hints: {len(out)} user-facing reason(s) loaded and vetted')
+    return out
+
+
+def _hint_for(label, receipt_why):
+    """The reason to publish for `label`: the supplied hint if there is one,
+    else the receipt's own wording when that is publishable, else nothing."""
+    h = _HINTS.get(str(label).strip())
+    if h:
+        return h
+    return _public_or_drop(receipt_why, f'narrative_hint for {label}')
+
+
+def _public(text, field):
+    """`text` if a user may read it; otherwise stop the whole write.
+
+    Deliberately fatal, and used for text the OPERATOR supplies in this run
+    (the POTD write-up, a hints file). A card that publishes with the
+    plumbing showing is worse than one that does not publish until the
+    sentence is rewritten -- the operator is sitting here watching this run.
+    """
+    return _ptg.assert_public(text, field)
+
+
+def _public_or_drop(text, field):
+    """`text` if publishable, else None -- never the dirty text.
+
+    Used for the reason carried on the RECEIPT. `audit.why` is immutable on
+    a published receipt (a PATCH returns 200 and keeps the old value), so a
+    fatal refusal here would deadlock on any receipt already written with
+    operator wording -- the card could never publish again. Dropping the
+    hint loses a nice-to-have line; publishing it leaks the owner's name and
+    a book to every user. Pass --hints to supply replacement copy.
+    """
+    bad = _ptg.violations(text)
+    if not bad:
+        return text
+    toks = ', '.join(sorted({repr(t) for t, _ in bad}))
+    print(f'  !! DROPPED {field}: receipt wording is not publishable '
+          f'({toks}). The receipt keeps it for the record; the card shows '
+          f'no reason for this pick. Supply --hints to give users one.')
+    return None
 
 
 def build(date: str, potd_label: str | None):
@@ -201,7 +276,8 @@ def build(date: str, potd_label: str | None):
             'tier_source': 'owner_declared',
             '_declared_by': 'Andy',
             'source_table': 'public_receipts',
-            'narrative_hint': _clean_why(a.get('why')),
+            'narrative_hint': _hint_for(x.get('pick_label'),
+                                        _clean_why(a.get('why'))),
         }
         top.append(item)
         if potd_label and str(x.get('pick_label')).strip() == potd_label.strip():
@@ -233,6 +309,10 @@ def main() -> int:
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('--force', action='store_true',
                     help='overwrite a payload already owner-curated')
+    ap.add_argument('--hints', default=None,
+                    help='JSON {pick_label: one-line user-facing reason} -- '
+                         'replaces the receipt\'s internal wording on the '
+                         'card, which is immutable and often not publishable')
     ap.add_argument('--narrative', default=None,
                     help='path to the POTD write-up (markdown)')
     ap.add_argument('--sharp', action='store_true',
@@ -246,6 +326,11 @@ def main() -> int:
                     help='cap The Sharp at N highest-tier plays (3-5 is spec)')
     a = ap.parse_args()
     key = f'sweat_card_{a.date}'
+    # Hints must be loaded and vetted BEFORE build(), which is where each
+    # pick's published reason is chosen.
+    if a.hints:
+        global _HINTS
+        _HINTS = _load_hints(a.hints)
     top, potd, st = build(a.date, a.potd)
     if top is None:
         print(f'REFUSED: {st["reason"]}')
@@ -296,6 +381,7 @@ def main() -> int:
         blob['potd'] = potd
     if a.narrative:
         txt = Path(a.narrative).read_text(encoding='utf-8').strip()
+        _public(txt, f'potd_narrative ({a.narrative})')
         if not txt:
             print('REFUSED: narrative file is empty')
             return 1
@@ -561,7 +647,9 @@ def main() -> int:
         for it in stop:
             items.append({
                 'id': int(it['source_key']),
-                'why': _clean_why(it.get('narrative_hint')),
+                'why': _public_or_drop(
+                    _clean_why(it.get('narrative_hint')),
+                    f'sharp why for {it.get("label")}'),
                 'game': it.get('game'),
                 'line': it.get('line'),
                 'odds': float(it['odds']) if it.get('odds') is not None else None,
