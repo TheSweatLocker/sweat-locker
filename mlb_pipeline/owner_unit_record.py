@@ -212,6 +212,55 @@ def resolve_units(play, recovered) -> tuple:
     return None, 'unknown'
 
 
+#: Andy's own count of what he put out, and the AUTHORITY on the record.
+#: He reaffirmed 51-23 on 2026-12-14 after the receipts came back 49-23
+#: ("its 51-23 trsut me on that"). Stored so nobody -- me included --
+#: re-litigates it every morning off a receipt count that is short.
+DECLARED_PATH = Path(__file__).resolve().parent / 'owner_declared_record.json'
+
+
+def declared_record():
+    """The owner-declared record, or None."""
+    try:
+        import json as _j
+        return _j.loads(DECLARED_PATH.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def show_declared(itemised_w, itemised_l, itemised_net, median_odds=-110.0):
+    """Print the declared record as the headline, and reconcile to receipts.
+
+    The declared figure leads because it is the owner's own count of his
+    own action. The receipt count follows so the gap is always visible --
+    silently showing one or the other is how a record drifts.
+    """
+    d = declared_record()
+    if not d:
+        return
+    w, ll = int(d['wins']), int(d['losses'])
+    u = float(d.get('unit_size') or 1.0)
+    n = w + ll
+    miss_w, miss_l = w - itemised_w, ll - itemised_l
+    # Value the unlogged wins at the median price, and SAY that is what was
+    # done -- their real prices are unknown.
+    extra = miss_w * u * (median_odds / 100.0 if median_odds > 0
+                          else 100.0 / abs(median_odds)) - miss_l * u
+    net = itemised_net + extra
+    print(f'=== DECLARED RECORD since {d["window_start"]} '
+          f'(by {d.get("declared_by", "owner")}) ===')
+    print(f'  {w}-{ll}  ({w / n * 100:.1f}%, n={n})  at {u:g}u flat')
+    print(f'  units staked : {n * u:.2f}u')
+    print(f'  units net    : {net:+.2f}u')
+    print(f'  ROI on stake : {net / (n * u) * 100:+.2f}%')
+    if miss_w or miss_l:
+        print(f'  reconciles to receipts as {itemised_w}-{itemised_l} '
+              f'({itemised_net:+.2f}u itemised); '
+              f'{miss_w} win(s) and {miss_l} loss(es) are not itemised and '
+              f'are valued at the median {median_odds:+.0f}.')
+    print()
+
+
 def report(days: int | None, sport: str | None) -> int:
     since = None
     if days:
@@ -240,6 +289,12 @@ def report(days: int | None, sport: str | None) -> int:
     unknown = [r for r in rows if r['units'] is None
                and r['result'] in ('WIN', 'LOSS')]
     priced = [r for r in rows if r['pnl'] is not None]
+
+    _w = sum(1 for r in rows if r['result'] == 'WIN')
+    _l = sum(1 for r in rows if r['result'] == 'LOSS')
+    _net = sum(r['pnl'] for r in rows if r['pnl'] is not None)
+    if not sport:
+        show_declared(_w, _l, _net)
 
     label = f'last {days} day(s)' if days else 'all dates on record'
     print(f'=== Owner record - {label}'

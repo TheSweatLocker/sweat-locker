@@ -1,0 +1,9 @@
+{
+  "window_start": "2026-12-07",
+  "wins": 51,
+  "losses": 23,
+  "unit_size": 1.0,
+  "declared_by": "Andy",
+  "declared_on": "2026-12-14",
+  "note": "Andy's own count of the plays he put out, and the authority. Receipts itemise 49-23 of it; the 2 extra wins are plays that were never logged. Losses reconcile exactly at 23. Do NOT write receipts for the missing 2 -- the specific player/line/date are unknown and inventing them is the fabrication this repo's first rule exists to prevent."
+}
