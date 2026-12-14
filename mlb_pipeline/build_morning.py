@@ -135,6 +135,7 @@ CONTEXT_DATE = {'NCAAB': False, 'NCAAF': False, 'NFL': False,
 BOARDS = {
     'NCAAB': 'build_game_snapshot_page.py',
     'NBA': 'build_nba_snapshot_page.py',
+    'NFL': 'build_nfl_snapshot_page.py',
 }
 
 SPORTS = ('NCAAB', 'NCAAF', 'NFL', 'NBA', 'NHL')

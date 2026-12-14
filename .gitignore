@@ -133,3 +133,7 @@ expo_start.log
 # a RENDER of ncaab_game_context, not a source -- committing it would add a
 # 99KB binary-ish blob per day for something rebuildable in one command.
 mlb_pipeline/ncaab_board_*.html
+mlb_pipeline/nfl_board_*.html
+mlb_pipeline/nba_board_*.html
+mlb_pipeline/ncaaf_board_*.html
+mlb_pipeline/nhl_board_*.html
