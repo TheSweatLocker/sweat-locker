@@ -221,6 +221,7 @@ NHL pick as POTD because `best_bet_<date>` was never touched.
 Order:
 
 1. `ncaab_odds_pull.py` (prices) → `ncaab_game_context.py` → `build_game_snapshot_page.py --date <d> --out <p>`
+   **Then PUBLISH it as an artifact and give Andy the LINK.** The "factor doc" is the published claude.ai artifact, titled `NCAAB Factor Doc — <Day> <date>` — one new artifact per day (12-11, 12-12 and 12-13 each have their own slug), published with `publish_files` from the generated HTML so the bytes never pass through the model. **A local `*_board_*.html` path is NOT the deliverable.** On 2026-12-14 the boards were built correctly and handed over as file paths; Andy: *"what is this boar you even speak of?"* — he opens a link, not a file. `build_game_snapshot_page.py` is the only generator that emits the doc format (Zilla Slab, the required `claude:search` meta right after `<title>`, the two-column stat tables). `build_nba_/nfl_/nhl_snapshot_page.py` emit the plainer board styling — same data, different look — so publishing those is a stopgap until they are ported to the same template.
 2. Money flow is `pull_externals_ncaab.py`; its LAST step is
    `compute_align_status_ncaab.py`. **If flow reads 0/N, re-run that step
    alone** — don't repeat the 3-minute scrape.
