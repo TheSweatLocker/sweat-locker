@@ -251,7 +251,22 @@ def grade_one(read: dict, results_by_gid: dict, prop_lookup: dict | None = None,
         return grade_ml(side, hs, as_)
     if market == 'total':
         return grade_total(side, line, hs, as_)
-    if market == 'rl':
+    if market in ('rl', 'spread'):
+        # ══ 2026-12-13 · 'spread' WAS NOT A ROUTED MARKET ═══════════════
+        # grade_rl's own docstring reads "Grade run-line (MLB ±1.5) OR
+        # SPREAD (NFL/NCAAF/etc)" and it already accepts the
+        # 'home_covered'/'away_covered' labels every non-MLB sport writes.
+        # Only this dispatch forgot the name, so a row whose call_market
+        # was literally 'spread' fell through to `return None` and stayed
+        # pending forever. The Void escape hatch below could not collect
+        # it either: that path requires `not has_pick`, and 'spread' IS a
+        # pick. Measured across all of jerry_reads: 74 such rows (NCAAB
+        # 64, NFL 10), 0 EVER GRADED -- 36 pending, 38 voided by the
+        # separate >4d no-result-row sweep. Meanwhile 'rl' graded 1,131.
+        # So NCAAB spread read 0-0 while rl read 105-106, and any attempt
+        # to measure the engine's spread selection saw an empty set
+        # ([[feedback_zero_audit_rows_prove_a_guard_never_fired]]).
+        #
         # `spread_line` is aliased in by run_for_sport from the sport's own
         # line column (see SPREAD_LINE_COL_BY_SPORT) so grade_rl can tell
         # our published number from the book's close.
