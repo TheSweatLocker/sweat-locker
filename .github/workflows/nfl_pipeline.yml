@@ -1205,6 +1205,39 @@ jobs:
         run: |
           cd mlb_pipeline
           python pull_externals_nfl.py
+          # ══ 2026-12-13 · B342: READ EVERY WEEK CBS STILL SERVES ══════
+          # Andy: "wire it weekly."
+          #
+          # The pull above reads ONE page per sport -- the current week --
+          # so every prior week CBS still publishes was left on the floor.
+          # This re-reads the whole toggle (NFL 1-14, NCAAF 1-16, both
+          # market segments) and upserts on
+          # (source, game_id, surface, game_date, pick_side) with
+          # merge-duplicates, so a re-run updates in place and can never
+          # inflate a track record. Verified before the first write:
+          # week 14 agreed with all 14 already-stored rows, 0 side flips.
+          #
+          # TUESDAY ONLY. 60 page fetches against a source we depend on
+          # daily is rude at seven-crons-a-week cadence, and Tuesday 11am
+          # ET is the first slot after Monday Night Football closes the
+          # week -- so the week it backfills is complete and graded.
+          #
+          # This is also the recovery path for the B341 class: cbs and
+          # docsports both went live 11-30 but produced no NFL picks until
+          # 12-12, missing the 12-07 slate entirely. A weekly sweep fills
+          # that kind of gap without anyone noticing it happened.
+          #
+          # Covers NCAAF in the same invocation on purpose -- it is the
+          # same two-page-per-week fetch and NCAAF is the sport that lost
+          # a whole season to the moved URL.
+          if [ "${{ github.event.schedule }}" = "33 15 * * 2" ] \
+             || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/run_step.sh" \
+              --label "backfill_cbs_expert_weeks.py" \
+              python backfill_cbs_expert_weeks.py --apply
+          else
+            echo "  (CBS week backfill is Tuesday-only; schedule=${{ github.event.schedule }})"
+          fi
 
       # 2026-09-25: report sources that have gone dark. The pull above writes
       # status='success' even on a 0-pick run, which is how vsin + bettingpros

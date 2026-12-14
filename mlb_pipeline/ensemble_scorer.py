@@ -1137,7 +1137,7 @@ def _load_track_records() -> dict:
         try:
             r = requests.get(f'{_SB}/rest/v1/external_source_track_record',
                              headers=_H_READ,
-                             params={'select': 'source,sport,surface,window_days,hit_rate,n_picks,n_wins,n_losses,n_pushes'},
+                             params={'select': 'source,sport,surface,window_days,hit_rate,roi,n_picks,n_wins,n_losses,n_pushes'},
                              timeout=10)
             for row in (r.json() if r.status_code == 200 else []):
                 key = (row['source'], row['sport'], row['surface'])
@@ -2325,6 +2325,41 @@ def _handler_external(source_row: dict, ctx: dict) -> list[Opinion]:
         # a source we have tested and found wanting; it should not vote.
         # A source with no rate yet (hr is None) still speaks at the prior --
         # that is the ramp-up path and it is deliberate.
+        # ══ 2026-12-13 · AN ML HIT RATE IS NOT AN ML EDGE ══════════
+        # Andy: "yes gate the ml."
+        #
+        # The surface-relative baseline above fixes the AVERAGE straight-up
+        # picker. It does not touch the one that picks heavy favourites at
+        # prices that lose money, because that source's hit rate is
+        # genuinely high -- it wins the games and pays for the privilege.
+        # Measured the day the CBS week backfill landed 100% price coverage
+        # on cbs ml (B342), which is what made these computable at all:
+        #
+        #     cbs NCAAF ml 30d   79.2%  ROI +1.7%   (90d -4.8%)
+        #     cbs NFL   ml 30d   68.2%  ROI -2.7%   (lifetime -0.6%)
+        #
+        # Against the ml baseline of 0.559 that is hr_rel +0.233 and +0.123,
+        # so BOTH clear VALIDATED on a signal we have measured as
+        # unprofitable ([[feedback_flat_110_inflates_every_ml_figure]],
+        # [[feedback_the_engine_scores_winners_not_prices]]).
+        #
+        # The gate acts ONLY on measured evidence of losing money: roi is
+        # written solely when a window is 100% priced AND n_graded >= 30, so
+        # roi is not None already implies a real, fully-priced sample. A
+        # source with roi None is untouched -- that is the ramp-up path,
+        # same as hr None below, and silencing it would mute most of the
+        # table for lack of prices rather than for lack of edge.
+        #
+        # Placed AFTER the fade-flip deliberately: fading a source we know
+        # is cold stays legitimate. What this stops is a WARM-looking ml
+        # source voting on the side it is paid too little to be right about.
+        _roi = rec.get('roi') if rec else None
+        try:
+            _roi = float(_roi) if _roi is not None else None
+        except (TypeError, ValueError):
+            _roi = None
+        if market == 'ml' and _roi is not None and _roi <= 0.0:
+            continue
         if (hr is not None and n >= 25
                 and hr_rel is not None and hr_rel <= 0.0):
             continue
