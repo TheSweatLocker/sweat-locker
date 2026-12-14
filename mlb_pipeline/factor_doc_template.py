@@ -53,6 +53,15 @@ SEARCH = {
         "against the closing number. Used to hand-curate the weekly card "
         "before anything is published. Reads as a dense analyst work-up or "
         "a scouting sheet, one section per fixture."),
+    'NCAAF': (
+        "A game-by-game betting snapshot for one day's college football "
+        "slate, bowl season included. Each game shows the market spread "
+        "and total, SP+ and talent ratings, offensive and defensive EPA "
+        "per play, yards and efficiency splits, turnover margin, line-of-"
+        "scrimmage weight, weather, money-flow splits where captured, and "
+        "model projections against the closing number. Used to hand-curate "
+        "the card before anything is published. Reads as a dense analyst "
+        "work-up or a scouting sheet, one section per fixture."),
     'NHL': (
         "A game-by-game betting snapshot for one night's NHL slate. Each "
         "game shows the puck line and total, confirmed or projected "
