@@ -98,19 +98,70 @@ HERE = pathlib.Path(__file__).resolve().parent
 # (script, args, label, required). `required=False` means a failure is
 # reported but does not fail the run -- flow is the one step whose source
 # can legitimately have nothing to give at 6am.
-def _steps(date: str, out: str) -> list:
-    return [
-        ('ncaab_odds_pull.py', [], 'prices (NCAAB)', True),
-        ('ncaab_game_context.py', [], 'slate + factor columns', True),
-        ('pull_scoresandodds.py', ['--sport', 'NCAAB', '--date', date],
-         'money flow pull -- the step the cron cannot do before 10:24 ET', False),
-        ('splits_v2_pipeline.py', ['--sport', 'NCAAB', '--date', date],
-         'correlate flow to games', False),
-        ('compute_align_status_ncaab.py', ['--date', date],
-         'align_status from the flow just pulled', False),
-        ('build_game_snapshot_page.py', ['--date', date, '--out', out],
-         'the factor board', True),
+# ══ 2026-12-14 · EVERY SPORT, AND THEIR INTERFACES DO NOT MATCH ═══════════
+# ANDY: "eventually this becomes a all sport active thing - what we're doing
+# with ncaab should be the standard for picks of the day and jerry game
+# reads for users see".
+#
+# All five in-season sports already have the whole data chain on disk --
+# <sport>_odds_pull.py, <sport>_game_context.py,
+# compute_align_status_<sport>.py, pull_externals_<sport>.py. Nothing needs
+# porting. What differs is the FLAGS, and assuming they matched is the exact
+# mistake that killed 2 of 3 resolvers in settle_tonight (B352):
+#
+#   context:  ncaab       no date flag at all (builds today)
+#             ncaaf/nfl   no date flag (--dry-run only)
+#             nba/nhl     --date --days --force-offseason
+#   align:    all         --date      (ncaaf/nfl also take --days)
+#   board:    ncaab       build_game_snapshot_page.py
+#             nba         build_nba_snapshot_page.py
+#             ncaaf/nfl/nhl  NONE EXISTS -- see B355
+#
+# So the table is declarative per sport rather than a name template, and
+# test_morning_sport_flags.py asks every script for its real --help and
+# asserts each flag here appears in it. A template would look tidier and
+# would silently send --date to a script that has none.
+#
+# CONTEXT_DATE records whether a sport's context builder accepts --date. It
+# matters beyond tidiness: a builder with NO date flag always builds TODAY,
+# so it cannot be used to prepare a future slate and must not be run
+# off-hours against a finished one.
+CONTEXT_DATE = {'NCAAB': False, 'NCAAF': False, 'NFL': False,
+                'NBA': True, 'NHL': True}
+
+#: Sports whose factor board can be rendered. A sport absent here runs the
+#: whole data chain and is SAID to have no board, rather than failing on a
+#: script that was never written.
+BOARDS = {
+    'NCAAB': 'build_game_snapshot_page.py',
+    'NBA': 'build_nba_snapshot_page.py',
+}
+
+SPORTS = ('NCAAB', 'NCAAF', 'NFL', 'NBA', 'NHL')
+
+
+def _steps(sport: str, date: str, out: str) -> list:
+    """(script, args, label, required) for one sport, in dependency order."""
+    sp = sport.upper()
+    ctx_args = ['--date', date] if CONTEXT_DATE.get(sp) else []
+    steps = [
+        (f'{sp.lower()}_odds_pull.py', [], f'prices ({sp})', True),
+        (f'{sp.lower()}_game_context.py', ctx_args,
+         f'slate + factor columns ({sp})'
+         + ('' if ctx_args else ' -- NO date flag, builds today'), True),
+        ('pull_scoresandodds.py', ['--sport', sp, '--date', date],
+         f'money flow pull ({sp}) -- the step the cron cannot do before '
+         f'10:24 ET', False),
+        ('splits_v2_pipeline.py', ['--sport', sp, '--date', date],
+         f'correlate flow to games ({sp})', False),
+        (f'compute_align_status_{sp.lower()}.py', ['--date', date],
+         f'align_status from the flow just pulled ({sp})', False),
     ]
+    board = BOARDS.get(sp)
+    if board:
+        steps.append((board, ['--date', date, '--out', out],
+                      f'the factor board ({sp})', True))
+    return steps
 
 INSTALL_HELP = r"""
 Register the morning board so it is waiting when you wake:
@@ -167,7 +218,7 @@ def _run(script: str, args: list, label: str, dry: bool) -> int:
     return p.returncode
 
 
-def coverage(date: str) -> None:
+def coverage(sport: str, date: str) -> None:
     """Say what the board actually holds, per column, at this minute.
 
     The point is to never again report a column empty from a morning read
@@ -185,13 +236,22 @@ def coverage(date: str) -> None:
     except Exception as e:                       # noqa: BLE001
         print(f'\n    (coverage check skipped: {type(e).__name__}: {e})')
         return
+    # ══ 2026-12-14 · DO NOT NAME THE COLUMNS, ASK FOR THEM ════════════════
+    # The first version selected open_spread, home_adj_oe and
+    # projected_spread by name. Those are NCAAB's names. Football names its
+    # columns the other way ([[feedback_football_and_the_rest_name_columns_
+    # differently]]), so on NFL/NCAAF that select 400s on a nonexistent
+    # column and the whole coverage read-out collapses into one swallowed
+    # "coverage check failed" line -- a report that reads as "I checked and
+    # there is nothing" when nothing was checked at all. So: select *, then
+    # report only the candidate columns the table ACTUALLY has, and name
+    # which ones were absent instead of pretending they were empty.
     try:
         r = requests.get(
-            f'{url}/rest/v1/ncaab_game_context',
+            f'{url}/rest/v1/{sport.lower()}_game_context',
             headers={'apikey': key, 'Authorization': f'Bearer {key}'},
-            params={'select': 'game_id,open_spread,home_adj_oe,projected_spread,'
-                              'oddscrowd_snapshot,align_status,updated_at',
-                    'game_date': f'eq.{date}', 'limit': '400'}, timeout=90)
+            params={'select': '*', 'game_date': f'eq.{date}',
+                    'limit': '400'}, timeout=120)
         r.raise_for_status()
         rows = r.json()
     except Exception as e:                       # noqa: BLE001
@@ -199,29 +259,58 @@ def coverage(date: str) -> None:
         return
     n = len(rows)
     if not n:
-        print(f'\n=== coverage {date}: 0 context rows -- the slate is not built')
+        print(f'\n=== coverage {sport} {date}: 0 context rows'
+              f' -- the slate is not built')
         return
+    have = set(rows[0].keys())
+
     def got(k):
         return sum(1 for x in rows if x.get(k) is not None)
-    flow = sum(1 for x in rows if x.get('oddscrowd_snapshot'))
-    print(f'\n=== coverage {date} as of '
+
+    flow_col = 'oddscrowd_snapshot' if 'oddscrowd_snapshot' in have else None
+    flow = sum(1 for x in rows if x.get(flow_col)) if flow_col else None
+    print(f'\n=== coverage {sport} {date} as of '
           f'{dt.datetime.now(dt.timezone.utc).isoformat()[:19]}Z ===')
     print(f'    games            {n}')
-    print(f'    open_spread      {got("open_spread")}/{n}')
-    print(f'    adj_oe           {got("home_adj_oe")}/{n}')
-    print(f'    projected_spread {got("projected_spread")}/{n}')
-    print(f'    money flow       {flow}/{n}'
-          + ('   <- NCAAB ML is ~20% at SOURCE; spread/total are the ones to read'
-             if flow else
-             '   <- nothing captured yet; say the time you read it, not a cause'))
-    print(f'    align_status     {got("align_status")}/{n}')
+    missing = []
+    for label, col in (('spread', 'open_spread'), ('total', 'open_total'),
+                       ('adj_oe', 'home_adj_oe'),
+                       ('projected_spread', 'projected_spread'),
+                       ('projected_total', 'projected_total')):
+        if col in have:
+            print(f'    {label:16} {got(col)}/{n}')
+        else:
+            missing.append(col)
+    if flow_col is None:
+        print(f'    money flow       (no {sport.lower()}_game_context'
+              f'.oddscrowd_snapshot column)')
+    else:
+        print(f'    money flow       {flow}/{n}'
+              + (('   <- NCAAB ML is ~20% at SOURCE; spread/total are the ones'
+                  ' to read' if sport.upper() == 'NCAAB' else '')
+                 if flow else
+                 '   <- nothing captured yet; say the time you read it, not a'
+                 ' cause'))
+    if 'align_status' in have:
+        print(f'    align_status     {got("align_status")}/{n}')
+    else:
+        missing.append('align_status')
+    if missing:
+        print(f'    (not columns of this table, so NOT reported as empty: '
+              f'{", ".join(missing)})')
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--date', default=None, help='ET date; default today')
+    ap.add_argument('--sports', default='NCAAB',
+                    help='comma-separated. Default NCAAB -- the sport this was '
+                         'measured on. Pass e.g. NCAAB,NBA,NHL,NFL,NCAAF to run '
+                         'the chain for each; every one has the scripts, but '
+                         'only NCAAB and NBA have a board to render (B355).')
     ap.add_argument('--out', default=None,
-                    help='factor board path; default ncaab_board_<date>.html')
+                    help='factor board path; honoured only for a single sport, '
+                         'else <sport>_board_<date>.html each')
     ap.add_argument('--skip-flow', action='store_true',
                     help='board only, no ScoresAndOdds pull')
     ap.add_argument('--flow-only', action='store_true',
@@ -247,40 +336,56 @@ def main() -> int:
         return 0
 
     date = a.date or _et_today().isoformat()
-    out = a.out or str(HERE / f'ncaab_board_{date}.html')
-    print(f'=== morning board · {date} ET'
+    want = [s.strip().upper() for s in a.sports.split(',') if s.strip()]
+    unknown = [s for s in want if s not in SPORTS]
+    if unknown:
+        print(f'!! unknown sport(s): {unknown}. known: {list(SPORTS)}')
+        return 2
+    print(f'=== morning board · {date} ET · sports={want}'
           f'{" · DRY RUN" if a.dry_run else ""} ===')
     print(f'    started {dt.datetime.now(dt.timezone.utc).isoformat()[:19]}Z')
 
     hard = 0
     soft = []
-    for script, args, label, required in _steps(date, out):
-        if a.skip_flow and script in ('pull_scoresandodds.py',
-                                      'splits_v2_pipeline.py',
-                                      'compute_align_status_ncaab.py'):
-            print(f'\n--- {label} ---\n    [--skip-flow] not executed')
-            continue
-        if (a.skip_context or a.flow_only) and script in (
-                'ncaab_odds_pull.py', 'ncaab_game_context.py'):
-            flag = '--flow-only' if a.flow_only else '--skip-context'
-            print(f'\n--- {label} ---\n    [{flag}] not executed')
-            continue
-        rc = _run(script, args, label, a.dry_run)
-        if rc:
-            if required:
-                hard += 1
-            else:
-                soft.append(script)
-
-    if not a.dry_run:
-        coverage(date)
+    boards = []
+    for sport in want:
+        out = (a.out if (a.out and len(want) == 1)
+               else str(HERE / f'{sport.lower()}_board_{date}.html'))
+        print(f'\n########## {sport} ##########')
+        for script, args, label, required in _steps(sport, date, out):
+            flow_step = script in ('pull_scoresandodds.py',
+                                   'splits_v2_pipeline.py') or \
+                script.startswith('compute_align_status_')
+            slate_step = script.endswith('_odds_pull.py') or \
+                script.endswith('_game_context.py')
+            if a.skip_flow and flow_step:
+                print(f'\n--- {label} ---\n    [--skip-flow] not executed')
+                continue
+            if (a.skip_context or a.flow_only) and slate_step:
+                flag = '--flow-only' if a.flow_only else '--skip-context'
+                print(f'\n--- {label} ---\n    [{flag}] not executed')
+                continue
+            rc = _run(script, args, label, a.dry_run)
+            if rc:
+                if required:
+                    hard += 1
+                else:
+                    soft.append(f'{sport}:{script}')
+        if sport in BOARDS:
+            boards.append(out)
+        else:
+            print(f'\n--- the factor board ({sport}) ---'
+                  f'\n    NO BOARD EXISTS for {sport} -- the data chain above '
+                  f'ran and landed; only the render is missing (B355)')
+        if not a.dry_run:
+            coverage(sport, date)
 
     if soft:
-        print(f'\n    flow step(s) non-zero: {", ".join(soft)} -- the board still'
-              f' built; read the coverage line above for what landed')
+        print(f'\n    flow step(s) non-zero: {", ".join(soft)} -- the data chain'
+              f' still ran; read the coverage lines above for what landed')
     print(f'\n=== morning board: {"OK" if hard == 0 else f"{hard} required step(s) failed"}'
-          f' · {out}'
-          f' · finished {dt.datetime.now(dt.timezone.utc).isoformat()[:19]}Z ===')
+          + (f' · {", ".join(boards)}' if boards else ' · no board rendered')
+          + f' · finished {dt.datetime.now(dt.timezone.utc).isoformat()[:19]}Z ===')
     return 0 if hard == 0 else 1
 
 
