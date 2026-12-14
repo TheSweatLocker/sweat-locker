@@ -55,9 +55,21 @@ was at 08:25 ET, not 06:00. So:
     10:24 ET  money flow                                    -> the cron's own
 
 Hence --flow-only: a second, cheap pass that adds flow to a board already
-built, without touching the slate. A 05:30 run gives a 6am read everything
-that exists at 6am; an 08:15 --flow-only run adds the money once there is
-money to add. Running the whole chain earlier buys nothing.
+built, without touching the slate. A 02:00 run gives any waking hour
+everything that exists by then; an 08:15 --flow-only run adds the money once
+there is money to add.
+
+AND 02:00, NOT 05:30. Andy asked whether this should run at 2am. It should -
+my 05:30 was wrong. Of each slate's final game count, the share already
+carrying a line by 02:00 ET:
+
+    12-09  38 games  38 (100%)      12-12  92 games  91 (99%)
+    12-11  14 games  14 (100%)      12-13  28 games  28 (100%)
+
+and 12-14's 11-game slate was fully lined by 00:58 ET. There is no thin
+slate to wait out, so waiting until 05:30 bought nothing at all. 02:00 also
+follows the 01:15 settle, which takes about 5 minutes - one quiet window
+does results then board.
 
 WHAT IT DOES NOT PROMISE
 NCAAB moneyline flow is genuinely sparse at source - a ~20% median on
@@ -105,14 +117,18 @@ Register the morning board so it is waiting when you wake:
 
   powershell -ExecutionPolicy Bypass -File register_morning_task.ps1
 
-That creates \SweatLocker\build_morning at 05:30 ET with
-StartWhenAvailable, so a machine that was off still builds the board when
-it comes up rather than skipping the morning.
+That creates two tasks, both StartWhenAvailable, so a machine that was off
+still builds the board when it comes up rather than skipping the day:
 
-05:30 is chosen to be ready for a 6am read. It cannot be moved earlier to
-get more flow -- flow is not a function of when you ask before 10:24 ET,
-it is a function of ScoresAndOdds having published. Running at 05:30 pulls
-whatever exists then, which on 12-13 at 08:25 ET was already 124 rows.
+    02:00  build_morning       the full chain
+    08:15  build_morning_flow  --flow-only, the money top-up
+
+02:00 because the slate is already there: 99-100% of every measured slate
+carried a line by 02:00 ET, and it follows the 01:15 settle in the same
+quiet window. The split exists because flow does not arrive with the
+factors -- at 02:00 ScoresAndOdds has not published today's games (0 of
+today's game_ids, 29 of 29 of yesterday's), and the earliest hand pull that
+worked was 08:25 ET.
 
 Inspect or remove:
   schtasks /Query  /TN "SweatLocker\build_morning" /V /FO LIST
@@ -122,7 +138,8 @@ Inspect or remove:
 
 def _et_today() -> dt.date:
     """ET date. UTC-5; EST all basketball season, and an hour's drift at
-    05:30 cannot cross a date boundary."""
+    02:00 cannot cross a date boundary -- 02:00 ET is 07:00 UTC, so the ET
+    and UTC dates agree at that hour either way."""
     return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=5)).date()
 
 
@@ -218,7 +235,8 @@ def main() -> int:
                          'NO date flag -- it always builds today -- so running '
                          'this chain late in the evening would rebuild a slate '
                          'whose games have finished and disturb its close '
-                         'prices. At 05:30 that is not a risk and the default '
+                         'prices. At 02:00 that is not a risk -- the ET and UTC '
+                         'dates agree -- and the default '
                          'is correct; use this when running it by hand off-hours '
                          'for a FUTURE date.')
     ap.add_argument('--dry-run', action='store_true')

@@ -18,14 +18,26 @@
 #
 # TWO SLOTS, because flow and factors do not arrive at the same time.
 #
-#   05:30  build_morning        full chain -> a 6am read has everything that
-#                               EXISTS at 6am: factors, prices, line
-#                               movement, align_status.
+#   02:00  build_morning        full chain -> the board is done before you
+#                               wake, whatever hour that is: factors, prices,
+#                               line movement, align_status.
 #   08:15  build_morning_flow   --flow-only -> adds the money once there is
 #                               money to add, and re-renders the board.
 #
-# Moving the 05:30 slot earlier buys nothing, and 05:30 cannot get flow.
-# Measured by running the chain at 00:55 ET on 12-14 for the 12-14 slate:
+# 02:00 AND NOT 05:30. Andy asked "shouldn't the data i need be running at
+# 2am eastern" and the measurement says yes - my 05:30 was wrong and bought
+# nothing. Of each slate's final game count, the share already carrying a
+# line by 02:00 ET:
+#
+#     12-09  38 games  38 (100%)      12-12  92 games  91 (99%)
+#     12-11  14 games  14 (100%)      12-13  28 games  28 (100%)
+#
+# and 12-14's 11-game slate was fully lined by 00:58 ET. There is no thin
+# slate to wait out. 02:00 also follows the 01:15 settle, which finishes in
+# about 5 minutes, so one quiet window does results then board.
+#
+# What 02:00 still cannot do is flow. Measured by running the chain at
+# 00:55 ET on 12-14 for the 12-14 slate:
 # splits_v2 reported "1302 normalized rows ... written to 29/29
 # game_contexts" and 12-14 has ELEVEN games. The overlap test:
 #
@@ -50,7 +62,7 @@ param([switch]$Remove)
 $ErrorActionPreference = 'Stop'
 $Script = 'C:\Users\gomez\SweatShop\mlb_pipeline\run_build_morning.cmd'
 $Tasks  = @(
-    @{ Name = 'SweatLocker\build_morning';      Time = '05:30'; Args = '' },
+    @{ Name = 'SweatLocker\build_morning';      Time = '02:00'; Args = '' },
     @{ Name = 'SweatLocker\build_morning_flow'; Time = '08:15'; Args = ' --flow-only' }
 )
 
