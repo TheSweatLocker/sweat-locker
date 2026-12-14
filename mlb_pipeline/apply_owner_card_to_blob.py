@@ -315,7 +315,29 @@ def main() -> int:
     # only writer of a live stamp -- the card generators stamp 'draft'
     # through owner_curation_lock.preserve and can never release.
     from owner_curation_lock import mark_live, is_released
-    blob = mark_live(blob, 'Andy', len(top))
+
+    # ══ 2026-12-14 · ONE LOCK TIME, COMPUTED ONCE ══════════════════════
+    # Both the `_release` stamp and the user-facing home_banners row must
+    # name the SAME instant, or the receipt says one thing and the screen
+    # says another. Computed here, before the first write, so the stamp
+    # can carry it; the banner at the end of this function reuses it
+    # rather than recomputing and risking a different answer from a
+    # second query.
+    #
+    # None is a legitimate result -- see card_lock_banner.lock_time. It
+    # means no game on the card could be timed, so nothing promises a
+    # lock, and mark_live simply omits the key.
+    _locks = None
+    try:
+        import card_lock_banner as _CLB
+        _lids = [x.get('game_id') for x in (top or []) if x.get('game_id')]
+        _locks = _CLB.lock_time(_CLB.commence_times(get, _lids)) if _lids \
+            else None
+    except Exception as _e:                           # noqa: BLE001
+        print(f'  lock-time lookup raised {type(_e).__name__}: {_e} '
+              f'-- publishing without a lock time')
+
+    blob = mark_live(blob, 'Andy', len(top), locks_at=_locks)
     print(f'\n  before: potd={before["potd"]!r} top_8={before["top_8"]}')
     print(f'  after : potd={(potd or blob.get("potd") or {}).get("pick")!r} '
           f'top_8={len(top)}')
@@ -566,7 +588,7 @@ def main() -> int:
         sblob['_owner_curated'] = dict(blob['_owner_curated'])
         # The Sharp is a separate store with its own cron. Without this it
         # would stay a draft after sign-off and render nothing.
-        sblob = mark_live(sblob, 'Andy', len(items))
+        sblob = mark_live(sblob, 'Andy', len(items), locks_at=_locks)
         sblob.setdefault('generated_at',
                          dt.datetime.now(dt.timezone.utc).isoformat())
         if srows:
@@ -601,6 +623,45 @@ def main() -> int:
         if not okc:
             print('  !! SHARP WRITE DID NOT STICK')
             return 1
+
+    # ══ 2026-12-14 · THE PROVISIONAL NOTICE, LAST AND NON-FATAL ════════
+    # Andy: "provisional then locked, build the banner". The card is
+    # already published at this point; this only tells users it can still
+    # move. So it runs AFTER every write has verified, and a failure here
+    # prints and returns 0 -- a banner that did not post must never read
+    # as a card that did not publish, which is the confusion that would
+    # make someone re-run the publish and overwrite a hand-edited card.
+    #
+    # The lock time is the card's own earliest game minus 30 minutes, not
+    # a fixed hour: a 12:00 ET tip has to lock earlier than a 19:30 one.
+    # If no game can be timed, NO banner is posted -- an invented lock
+    # time would expire the notice while the card was still moving, which
+    # is worse than no notice at all.
+    try:
+        import card_lock_banner as CLB
+        if not a.apply:
+            print(f'  [dry-run] banner: locks_at='
+                  f'{_locks.isoformat() if _locks else None}')
+        elif _locks is None:
+            print('  banner SKIPPED: no game on the card had a '
+                  'commence_time in line_history, so there is no lock '
+                  'time to promise')
+        else:
+            _row = CLB.banner_row(_locks, len(top), 'The Sweat Card')
+            _ok, _d = CLB.upsert_banner(SB, H, _row)
+            _word = 'posted' if _ok else 'FAILED (card IS still published)'
+            print(f'  banner {_word}: locks {CLB.et_label(_locks)} '
+                  f'({_locks.isoformat()})')
+            if not _ok:
+                print(f'    {_d}')
+            else:
+                _bk = get('home_banners', select='message,expires_at',
+                          kind=f'eq.{CLB.BANNER_KIND}',
+                          origin=f'eq.{CLB.BANNER_ORIGIN}')
+                print(f'    read-back: {(_bk or [{}])[0].get("message")}')
+    except Exception as e:                            # noqa: BLE001
+        print(f'  banner step raised {type(e).__name__}: {e} '
+              f'-- the card IS published; only the notice is missing')
     return 0
 
 

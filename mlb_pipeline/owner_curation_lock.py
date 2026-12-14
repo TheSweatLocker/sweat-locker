@@ -149,13 +149,37 @@ def is_released(data, card_date=None) -> bool:
     return not (card_date and str(card_date)[:10] >= RELEASE_GATE_ACTIVE_FROM)
 
 
-def mark_live(payload, by: str, n=None) -> dict:
-    """Stamp a payload APPROVED. Only the hand sign-off path calls this."""
+def mark_live(payload, by: str, n=None, locks_at=None) -> dict:
+    """Stamp a payload APPROVED. Only the hand sign-off path calls this.
+
+    == 2026-12-14 · `locks_at` AND WHY THE STATE STAYS BINARY ===========
+    Andy chose provisional-then-locked over hidden-until-final: the card
+    goes live early with a visible notice that it can still change, and the
+    notice expires when it locks.
+
+    The obvious implementation is a third state, 'provisional'. It was NOT
+    taken. Three pieces of SQL now gate on `state = 'live'`
+    (20261210a sweat card RPC, 20261214a POTD RPC, 20261214b sharp RLS) and
+    two of them are already applied to production -- adding a state means
+    editing all three, and any one missed either leaks a draft or hides an
+    approved card. A card is either approved or it is not; "still moving"
+    is a fact about the clock, not about approval. So the WHEN rides
+    alongside the state and every existing gate keeps working untouched.
+
+    `locks_at` is advisory here. What users actually see comes from the
+    home_banners row card_lock_banner.py writes, because the app has no
+    reader for `_release` at all -- which is exactly how an engine draft
+    rendered as an approved card on the morning of 12-14.
+    """
     if not isinstance(payload, dict):
         return payload
     out = dict(payload)
     out[RELEASE] = {'state': 'live', 'by': by, 'n': n,
                     'at': _dt.datetime.now(_dt.timezone.utc).isoformat()}
+    if locks_at:
+        out[RELEASE]['locks_at'] = (
+            locks_at.isoformat() if hasattr(locks_at, 'isoformat')
+            else str(locks_at))
     return out
 
 
