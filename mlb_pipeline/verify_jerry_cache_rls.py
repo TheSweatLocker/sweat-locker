@@ -19,7 +19,27 @@ def n(h, key):
 
 import datetime as dt
 today = dt.date.today().isoformat()
-cases = [(f'sharp_card_{today}',  0, 'today, draft -> HELD'),
+# ══ THE EXPECTATION FOR TODAY IS DERIVED, NOT HARDCODED ═══════════════
+# This read `0, 'today, draft -> HELD'` and reported a false FAIL the moment
+# Andy's real card went live on 2026-12-14 -- the gate was working exactly
+# as designed and the test called it a failure. A gate test has to assert
+# the RULE (held unless _release.state == 'live'), not a snapshot of which
+# state today happens to be in.
+def release_state(key):
+    q = requests.get(f'{U}/rest/v1/jerry_cache', headers=HS,
+                     params={'select': 'data', 'cache_key': f'eq.{key}'},
+                     timeout=60).json()
+    if not q:
+        return 'ROW ABSENT'
+    d = q[0].get('data') or {}
+    rel = d.get('_release') if isinstance(d, dict) else None
+    return (rel or {}).get('state', 'NO _release') if isinstance(rel, dict) \
+        else 'NO _release'
+
+_st = release_state(f'sharp_card_{today}')
+_want_today = 1 if _st == 'live' else 0
+cases = [(f'sharp_card_{today}', _want_today,
+          f'today is _release={_st} -> {"VISIBLE" if _want_today else "HELD"}'),
          ('sharp_card_2999-01-01', 0, 'probe draft -> HELD'),
          ('sharp_card_2999-01-02', 1, 'probe live  -> RELEASED (open path)'),
          ('sharp_card_2026-12-10', 1, 'before the 12-11 boundary -> readable'),
@@ -43,11 +63,14 @@ for key, want, why in cases:
     bad += not ok
     print(f'  {"PASS" if ok else "FAIL"}  anon {key:24s} = {got} (want {want})  {why}')
 print()
-for lbl, prm, want in [('all rows (NULL-safe: 1 held only)', {}, tot(HS, {}) - 1),
+_held = 0 if _st == 'live' else 1
+for lbl, prm, want in [(f'all rows (NULL-safe: {_held} held)', {},
+                        tot(HS, {}) - _held),
                        ('cache_key IS NULL (must not be hidden)', {'cache_key': 'is.null'},
                         tot(HS, {'cache_key': 'is.null'})),
-                       ('sharp_card_% (exactly 1 held)', {'cache_key': 'like.sharp_card_*'},
-                        tot(HS, {'cache_key': 'like.sharp_card_*'}) - 1)]:
+                       (f'sharp_card_% (exactly {_held} held)',
+                        {'cache_key': 'like.sharp_card_*'},
+                        tot(HS, {'cache_key': 'like.sharp_card_*'}) - _held)]:
     got = tot(HA, prm)
     ok = got == want
     bad += not ok

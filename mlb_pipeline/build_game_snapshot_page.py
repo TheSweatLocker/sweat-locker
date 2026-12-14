@@ -95,6 +95,9 @@ T_SOS, T_PCT = 2.0, 0.15
 
 
 # ══════════════════════════════════════════════════════════════════════
+import factor_doc_template as _tpl  # noqa: E402
+
+
 def page(table: str, params: list, key: str = 'id') -> list:
     """Keyset paging on a unique key; never deep OFFSET.
 
@@ -1373,203 +1376,14 @@ def other_card(sp, r) -> str:
     return ''.join(L)
 
 
-CSS_HEAD = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Game-By-Game Snapshot</title>
-<!-- claude:search is REQUIRED by the artifact host and must sit right
-     after <title>. It is emitted here, not pasted into the output each
-     morning, because this page is published daily and a hand step in a
-     daily loop is a step that gets skipped. Names no team, player or
-     slate -- those change every day and the tag must stay true. -->
-<meta name="claude:search" content="A game-by-game betting snapshot for one night's college basketball slate. Each game shows the market line and total, team form and record splits, efficiency ratings, tempo, strength of schedule, rest, money-flow splits where captured, and the engine's own read with its tier. Used to hand-curate the daily card before anything is published. Reads as a dense analyst work-up or a scouting sheet, one section per fixture.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zilla+Slab:wght@500;600;700&family=Source+Sans+3:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
-<style>
-  :root {
-    --ground:#EFF1F2; --surface:#FFFFFF; --sunk:#E8ECEE;
-    --ink:#131B1F; --ink-soft:#4E6068; --faint:#7B8A91;
-    --rule:#D4DCDF; --rule-soft:#E6EBED;
-    --accent:#1B5E7E;
-    --good:#0C6549; --good-bg:#DEEEE7;
-    --lose:#9C2A2A;
-    --warn:#8A5712; --warn-bg:#F7EFDC;
-    --mono:'IBM Plex Mono',ui-monospace,Consolas,monospace;
-    --body:'Source Sans 3',system-ui,'Segoe UI',sans-serif;
-    --disp:'Zilla Slab',Georgia,serif;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      --ground:#101718; --surface:#182125; --sunk:#141D20;
-      --ink:#E9EFF0; --ink-soft:#A1B2B9; --faint:#78888F;
-      --rule:#2B393E; --rule-soft:#222E32;
-      --accent:#6AB4CF;
-      --good:#4CC093; --good-bg:#143029;
-      --lose:#E08484;
-      --warn:#DBA850; --warn-bg:#2F2716;
-    }
-  }
-  :root[data-theme="dark"] {
-    --ground:#101718; --surface:#182125; --sunk:#141D20;
-    --ink:#E9EFF0; --ink-soft:#A1B2B9; --faint:#78888F;
-    --rule:#2B393E; --rule-soft:#222E32;
-    --accent:#6AB4CF;
-    --good:#4CC093; --good-bg:#143029;
-    --lose:#E08484;
-    --warn:#DBA850; --warn-bg:#2F2716;
-  }
-  *,*::before,*::after { box-sizing:border-box; }
-  body { margin:0; background:var(--ground); color:var(--ink);
-    font-family:var(--body); font-size:17px; line-height:1.5;
-    padding-inline:20px; }
-  .wrap { max-width:1140px; margin-inline:auto; }
-  header.top { padding-block:40px 20px; border-bottom:2px solid var(--ink); }
-  .eyebrow { font-family:var(--mono); font-size:.72rem; letter-spacing:.14em;
-    text-transform:uppercase; color:var(--accent); margin:0 0 10px; }
-  h1 { font-family:var(--disp); font-weight:700;
-    font-size:clamp(2rem,5vw,2.9rem); line-height:1.07; margin:0 0 12px;
-    text-wrap:balance; }
-  .dek { margin:0; max-width:62ch; color:var(--ink-soft); font-size:1.05rem; }
-  .note { margin:20px 0 0; padding:15px 17px; background:var(--surface);
-    border-left:3px solid var(--accent); font-size:.95rem;
-    color:var(--ink-soft); max-width:none; }
-  .note b { color:var(--ink); }
-  .note code { font-family:var(--mono); font-size:.88em; }
-  h2 { font-family:var(--disp); font-weight:600; font-size:1.5rem;
-    margin:44px 0 10px; text-wrap:balance; }
-
-  .game { background:var(--surface); border:1px solid var(--rule);
-    padding:22px 22px 20px; margin:24px 0; }
-  .game header { display:flex; align-items:baseline; gap:10px 14px;
-    flex-wrap:wrap; margin-bottom:12px; }
-  .game .tip { font-family:var(--mono); font-size:.78rem; color:var(--accent);
-    letter-spacing:.05em; }
-  .game h3 { font-family:var(--disp); font-size:1.42rem; font-weight:600;
-    margin:0; }
-  .game .at { color:var(--faint); font-weight:400; font-size:.76em; }
-  .neu { font-family:var(--mono); font-size:.62rem; text-transform:uppercase;
-    letter-spacing:.08em; color:var(--warn); border:1px solid var(--warn);
-    padding:1px 5px; }
-  .snap { font-size:1.08rem; margin:0 0 9px; max-width:80ch;
-    line-height:1.52; }
-  .mkt, .venue { font-size:.96rem; color:var(--ink-soft); margin:0 0 9px;
-    max-width:80ch; }
-  .venue { padding-bottom:15px; border-bottom:1px solid var(--rule-soft);
-    margin-bottom:17px; }
-  .mkt b, .snap b, .venue b { color:var(--ink); font-weight:700; }
-
-  .cols { display:grid; gap:22px 28px; grid-template-columns:1.3fr 1fr;
-    align-items:start; }
-  @media (max-width:860px) { .cols { grid-template-columns:1fr; } }
-  .statwrap { min-width:0; overflow-x:auto; }
-  table.st { width:100%; border-collapse:collapse; font-size:.94rem; }
-  table.st thead th { text-align:left; font-size:.82rem; font-weight:700;
-    color:var(--ink); padding:0 9px 8px 0; border-bottom:2px solid var(--rule);
-    white-space:nowrap; }
-  table.st thead th:nth-child(2), table.st thead th:nth-child(3) {
-    text-align:right; }
-  table.st thead th:last-child { text-align:left; color:var(--faint);
-    font-weight:400; font-family:var(--mono); font-size:.66rem;
-    text-transform:uppercase; letter-spacing:.07em; }
-  .q2 { display:block; font-family:var(--mono); font-size:.62rem;
-    font-weight:400; color:var(--faint); text-transform:uppercase;
-    letter-spacing:.07em; }
-  table.st th { text-align:left; font-weight:400; color:var(--ink-soft);
-    padding:6px 9px 6px 0; }
-  table.st td { padding:6px 9px 6px 0;
-    border-bottom:1px solid var(--rule-soft);
-    font-family:var(--mono); font-variant-numeric:tabular-nums;
-    text-align:right; white-space:nowrap; }
-  table.st td.who { text-align:left; font-family:var(--body);
-    color:var(--accent); font-weight:600; white-space:normal;
-    font-size:.88rem; }
-  table.st td.win { background:var(--good-bg); color:var(--good);
-    font-weight:700; }
-  table.st tr.sec td { font-family:var(--mono); font-size:.68rem;
-    letter-spacing:.1em; text-transform:uppercase; color:var(--faint);
-    padding:18px 0 6px; border-bottom:1px solid var(--rule);
-    text-align:left; }
-  table.st tbody tr:first-child td { padding-top:8px; }
-  table.st tr.tonight th { color:var(--ink); }
-  .gm { color:var(--faint); font-size:.82em; font-family:var(--body); }
-
-  .side { min-width:0; }
-  .cap { font-family:var(--mono); font-size:.68rem; letter-spacing:.09em;
-    text-transform:uppercase; color:var(--faint); margin:0 0 7px;
-    font-weight:500; }
-  .side .cap:not(:first-child) { margin-top:20px; }
-  table.bn { width:100%; border-collapse:collapse; font-size:.88rem; }
-  table.bn th { text-align:left; font-weight:400; color:var(--ink-soft);
-    padding:5px 9px 5px 0; }
-  table.bn td { padding:5px 9px 5px 0;
-    border-bottom:1px solid var(--rule-soft); vertical-align:top; }
-  table.bn td.bl { font-family:var(--mono);
-    font-variant-numeric:tabular-nums; white-space:nowrap; }
-  table.bn td:nth-child(3) { color:var(--ink-soft); font-size:.9em; }
-  .gain { color:var(--good); } .lose { color:var(--lose); }
-  .sig { padding:11px 13px; margin:0 0 13px; font-size:.92rem;
-    border-left:3px solid var(--rule); background:var(--sunk); }
-  .sig.hot { border-left-color:var(--good); background:var(--good-bg); }
-  .sig.warm { border-left-color:var(--accent); }
-  .sig.cool { border-left-color:var(--rule); }
-  .sig b { color:var(--ink); }
-  table.lx { width:100%; border-collapse:collapse; font-size:.88rem;
-    margin:14px 0; }
-  table.lx th { text-align:left; font-family:var(--mono); font-size:.65rem;
-    letter-spacing:.07em; text-transform:uppercase; color:var(--faint);
-    font-weight:500; padding:0 10px 7px 0;
-    border-bottom:1px solid var(--rule); }
-  table.lx th.n, table.lx td.n { text-align:right; font-family:var(--mono);
-    font-variant-numeric:tabular-nums; white-space:nowrap; }
-  table.lx td { padding:7px 10px 7px 0;
-    border-bottom:1px solid var(--rule-soft); vertical-align:top; }
-  table.lx tr.keep td { background:var(--good-bg); }
-  table.lx tr.keep td:first-child { color:var(--good); }
-  table.lx tr.dead td:first-child { color:var(--faint); }
-  .scroll { overflow-x:auto; }
-  .flow { margin:.45rem 0 0; font-size:.86rem; line-height:1.5; }
-  .ok-pill, .warn-pill { font-family:var(--mono); font-size:.66rem;
-    padding:1px 5px; border-radius:2px; white-space:nowrap;
-    display:inline-block; margin-top:3px; }
-  .ok-pill { background:var(--good-bg); color:var(--good); }
-  .warn-pill { background:var(--warn-bg); color:var(--warn); }
-  .ml { font-family:var(--mono); font-size:.9rem; margin:0;
-    font-variant-numeric:tabular-nums; }
-  .ours, .eng { font-size:.9rem; margin:0 0 9px; color:var(--ink-soft);
-    max-width:none; }
-  .ours b, .eng b { color:var(--ink); }
-
-  .ogrid { display:grid; gap:14px;
-    grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
-  .ogame { background:var(--surface); border:1px solid var(--rule);
-    padding:16px 17px; }
-  .ogame.good { border-color:var(--good); border-width:2px; }
-  .ogame header { display:flex; align-items:baseline; gap:10px;
-    margin-bottom:7px; flex-wrap:wrap; }
-  .ogame .sp { font-family:var(--mono); font-size:.64rem;
-    letter-spacing:.1em; color:var(--accent); border:1px solid var(--accent);
-    padding:1px 5px; }
-  .ogame h4 { font-family:var(--disp); font-size:1.12rem; font-weight:600;
-    margin:0; }
-  .ogame .at { color:var(--faint); font-weight:400; font-size:.8em; }
-  .oline { font-size:.9rem; margin:0 0 7px; color:var(--ink-soft);
-    max-width:none; }
-  .oline b { color:var(--ink); }
-  .opick { font-size:.9rem; margin:0 0 7px; max-width:none; }
-  .onote { font-size:.88rem; color:var(--ink-soft); margin:0;
-    max-width:none; }
-
-  footer { border-top:2px solid var(--ink); margin-top:40px;
-    padding-block:18px 44px; font-size:.82rem; color:var(--faint);
-    font-family:var(--mono); }
-  footer p { max-width:84ch; }
-</style>
-</head>
-<body>
-"""
+# ══ 2026-12-14 · THE TEMPLATE MOVED OUT, SO EVERY SPORT CAN USE IT ══
+# This was a 200-line CSS_HEAD string living only in the NCAAB
+# builder, which is why the NBA, NFL and NHL boards shipped looking
+# like a different product. It is now factor_doc_template, imported
+# by all four. The CSS moved VERBATIM: the check that the extraction
+# was faithful is that this page's <head> is byte-identical to what
+# it emitted before, which was verified on the 12-14 doc.
+CSS_HEAD = _tpl.css_head('Game-By-Game Snapshot', _tpl.NCAAB_SEARCH)
 
 
 # ══════════════════════════════════════════════════════════════════════
