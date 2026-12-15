@@ -41,7 +41,15 @@ KEY = os.environ["SUPABASE_KEY"]
 ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY")
 H_READ = {"apikey": KEY, "Authorization": f"Bearer {KEY}"}
 H_WRITE = {**H_READ, "Content-Type": "application/json", "Prefer": "return=minimal"}
-MODEL = "claude-haiku-4-5-20251001"
+# 2026-12-14: was claude-haiku-4-5. With the facts block finally carrying
+# the factor numbers, haiku-4-5 still INVERTED a stated fact twice on the
+# same prompt -- it wrote that Northwestern St. "faced softer competition"
+# (rank 239 vs the pick side's 318) and then that it "has built a stronger
+# resume" (sor_rank 294 vs 110). Both directions were spelled out at both
+# ends in the fact line it was reading. claude-sonnet-5-5 on the identical
+# prompt got all six cited numbers and both caveats right. This is one call
+# a day on the POTD write-up, which is the most-read text in the app.
+MODEL = "claude-sonnet-5-5"
 
 # Treated as "still the placeholder" so we re-generate. play_of_day.py
 # always writes the short form 'Play of the Day: AWAY @ HOME | LEAN' to
@@ -382,17 +390,70 @@ def _load_sport_ctx(potd) -> dict:
     home, away = game.get('home_team'), game.get('away_team')
     if not tbl or not home or not away:
         return {}
-    gd = str(game.get('commence_time') or '')[:10]
+    # ══ 2026-12-14 · A UTC TIMESTAMP SLICED TO A SLATE DATE ═════════════
+    # `commence_time` is a real UTC instant. A 7:00 PM ET tip is stored as
+    # 2026-12-15T00:00:00+00:00, so [:10] yielded '2026-12-15' while
+    # game_date holds the ET slate date '2026-12-14'. The equality filter
+    # matched ZERO rows, this function returned {} through the swallow
+    # below, and build_football_prompt lost the ENTIRE context block --
+    # market, total, moneylines and all eighteen factor columns. The facts
+    # block for the 2026-12-14 NCAAB POTD was reduced to matchup, pick and
+    # conviction, which is why the write-up argued from the conviction score.
+    #
+    # It is the same class as [[feedback_game_time_et_stores_utc]] inverted:
+    # there a column NAMED et holds UTC, here a genuine UTC value was read as
+    # though it were already ET. Every POTD tipping at or after 7 PM ET hit
+    # it; afternoon tips did not, which is why it survived.
+    #
+    # ET is UTC-5 (the pipeline uses a fixed offset throughout; see
+    # today_et). The dated match is still tried first because it is the
+    # correct, unambiguous key -- the undated retry only runs when the date
+    # misses, and accepts the row ONLY if the team pair is unique, so a
+    # repeat meeting can never silently resolve to the wrong night.
+    gd = ''
+    _ct = str(game.get('commence_time') or '')
+    if _ct:
+        try:
+            _t = datetime.fromisoformat(_ct.replace('Z', '+00:00'))
+            if _t.tzinfo is None:
+                _t = _t.replace(tzinfo=timezone.utc)
+            # -5 (EST), not today_et's -4: this runs in December and a -4
+            # offset mis-dates any tip stamped 04:00-05:00 UTC. The undated
+            # retry below covers the DST seam either way.
+            gd = (_t.astimezone(timezone.utc)
+                  - timedelta(hours=5)).date().isoformat()
+        except (ValueError, TypeError):
+            gd = _ct[:10]
+    base = (f"{SB}/rest/v1/{tbl}?select=*"
+            f"&home_team=eq.{urllib.parse.quote(str(home))}"
+            f"&away_team=eq.{urllib.parse.quote(str(away))}")
     try:
-        q = (f"{SB}/rest/v1/{tbl}?select=*"
-             f"&home_team=eq.{urllib.parse.quote(str(home))}"
-             f"&away_team=eq.{urllib.parse.quote(str(away))}")
+        rows = []
         if gd:
-            q += f"&game_date=eq.{gd}"
-        rows = json.loads(urllib.request.urlopen(
-            urllib.request.Request(q, headers=H_READ), timeout=15).read())
+            rows = json.loads(urllib.request.urlopen(
+                urllib.request.Request(f"{base}&game_date=eq.{gd}",
+                                       headers=H_READ), timeout=15).read())
+        if not rows:
+            alt = json.loads(urllib.request.urlopen(
+                urllib.request.Request(base, headers=H_READ),
+                timeout=15).read())
+            # Exactly one meeting between these two -- no ambiguity to guess
+            # at. More than one and we refuse rather than pick a night.
+            rows = alt if len(alt) == 1 else []
+            if rows and gd:
+                print(f"[potd-narrative] {sport} context for {away} @ {home} "
+                      f"did not match game_date={gd}; resolved by unique team "
+                      f"pair to {rows[0].get('game_date')}", file=sys.stderr)
+        if not rows:
+            print(f"[potd-narrative] WARNING: no {tbl} row for {away} @ "
+                  f"{home} (date {gd or 'unknown'}) - the facts block will "
+                  f"carry no market and no factors", file=sys.stderr)
         return rows[0] if rows else {}
-    except Exception:                                          # noqa: BLE001
+    except Exception as _e:                                    # noqa: BLE001
+        # Still never wrong, but no longer silent: an empty return here
+        # guts the whole facts block, so it has to be visible in the log.
+        print(f"[potd-narrative] WARNING: {tbl} lookup failed for {away} @ "
+              f"{home}: {type(_e).__name__}: {_e}", file=sys.stderr)
         return {}
 
 
@@ -415,6 +476,20 @@ def _proj_home_positive(sport: str):
             return _PROJ_HOME_POSITIVE.get(str(sport or '').upper())
         except Exception:                                      # noqa: BLE001
             return None
+
+
+def _close_home_positive(sport: str):
+    """True/False if this sport's close_spread is POSITIVE/NEGATIVE when the
+    HOME side is favoured; None when never established.
+
+    Same single-owner rule as _proj_home_positive above: read the table
+    consistency_watchdog proved, never re-list it here.
+    """
+    try:
+        from consistency_watchdog import _CLOSE_HOME_POSITIVE
+        return _CLOSE_HOME_POSITIVE.get(str(sport or '').upper())
+    except Exception:                                          # noqa: BLE001
+        return None
 
 
 def build_prompt(potd):
@@ -471,8 +546,10 @@ def build_football_prompt(potd, sport):
     facts.append(f"SPORT: {sport}")
     facts.append(f"MATCHUP (only these team names may appear in prose): {away} @ {home}")
     facts.append(f"PICK: {lean}")
-    if tier:  facts.append(f"TIER: {tier}")
-    if conv is not None: facts.append(f"CONVICTION: {conv}")
+    # Labelled so the prose cannot pass them off as evidence. See rule 11.
+    if tier:  facts.append(f"TIER (a label, NOT a reason): {tier}")
+    if conv is not None:
+        facts.append(f"CONVICTION (a model score, NOT a reason): {conv}")
     if is_prop and prop_player:
         facts.append(f"PROP SUBJECT (the ONLY player name allowed in prose): {prop_player}")
     # Market
@@ -532,13 +609,44 @@ def build_football_prompt(potd, sport):
                 f"Model projected spread: {_proj_sp} "
                 f"({'positive' if _home_pos else 'negative'} = "
                 f"{home} favoured)")
-    if _proj_sp is not None and _close_sp is not None and _home_pos is not None:
+    _close_pos = _close_home_positive(sport)
+    if (_proj_sp is not None and _close_sp is not None
+            and _home_pos is not None and _close_pos is not None):
         try:
             _pf = float(_proj_sp)
             _cf = float(_close_sp)
-            # Model-vs-market in HOME points, sign-normalised so positive
-            # always means "our number likes the home side more".
-            _edge = (_pf - _cf) if _home_pos else (_cf - _pf)
+            # ══ 2026-12-14 · TWO COLUMNS, TWO CONVENTIONS ═══════════════
+            # The 2026-11-10 fix below normalised the PROJECTION's sign per
+            # sport and then subtracted `close_spread` RAW, which silently
+            # assumes both columns sign the home side the same way. They do
+            # not. consistency_watchdog proved the two tables separately:
+            #
+            #   sport    projected_spread   close_spread
+            #   NBA      negative = home    negative = home   -> agree
+            #   NCAAB    POSITIVE = home    negative = home   -> OPPOSITE
+            #   NCAAF    POSITIVE = home    negative = home   -> OPPOSITE
+            #
+            # So on NBA the old subtraction worked and on the two college
+            # sports it ADDED the numbers. Measured on the 2026-12-14 NCAAB
+            # POTD (projection 10.12, close -9.5): it produced "our number
+            # likes Tennessee Martin by 19.6 MORE points than the market" on
+            # a 9.5-point spread, with the instruction to use that magnitude
+            # verbatim and not recompute it. The true edge is 0.62.
+            #
+            # No shipped instance was found in 189 stored narratives, so this
+            # was latent rather than historical -- it fires the first time
+            # this generator writes a college spread POTD with both numbers
+            # present, which is most December nights.
+            #
+            # Both numbers are now converted to the SAME frame -- points the
+            # HOME side is favoured by -- before they are compared, and the
+            # comparison is refused outright unless both conventions are
+            # established. A magnitude cannot carry a side
+            # (feedback_magnitude_cannot_express_a_side), so the frame has to
+            # be made explicit before the subtraction, not after.
+            _proj_home_by = _pf if _home_pos else -_pf
+            _close_home_by = _cf if _close_pos else -_cf
+            _edge = _proj_home_by - _close_home_by
             _liked = home if _edge > 0 else away
             if abs(_edge) < 0.05:
                 facts.append(
@@ -585,8 +693,50 @@ def build_football_prompt(potd, sport):
         if _imp not in (None, 0):
             facts.append(f"{_team} scoring lost to players listed OUT: "
                          f"{_imp} ppg")
+    # ══ 2026-12-14 · THE FACTOR DOC ALREADY COMPUTED ALL OF THIS ════════
+    # Andy: "You not connecting the dots from the data from factor doc to use
+    # for the write up for the POTd is baffling to me be better, be smarter."
+    #
+    # He is describing a real gap, not a style complaint. The five
+    # sport-neutral lookups above are the WRONG COLUMN NAMES for basketball:
+    # home_net_rating, home_pace, elo_home and home_rest_days were all None
+    # on the 2026-12-14 NCAAB POTD, because this sport stores adj_oe/adj_de,
+    # tempo and (on this slate) no rest. _load_sport_ctx pulls the row with
+    # select=*, so all eighteen factor columns were ALREADY in `ctx` -- the
+    # prompt simply never named one of them. The facts block therefore held
+    # the matchup, the price, a Sweat Score and CONVICTION, and the model did
+    # the only thing left available: it argued from the conviction number
+    # ("the conviction level itself signals there is substantive backing
+    # here"). That is the cop-out Andy called out, and the prompt caused it.
+    #
+    # The thresholds and labels come from ncaab_factors, which the nightly
+    # factor doc also imports, so the write-up argues from the same bar the
+    # doc prints and the two cannot drift apart.
+    if sport == 'NCAAB':
+        try:
+            import ncaab_factors as _nf
+            for _l in _nf.factor_lines(ctx, home, away):
+                facts.append(_l)
+            for _l in _nf.rank_lines(ctx, home, away):
+                facts.append(_l)
+            _fav = home
+            _cs_conv = _close_home_positive(sport)
+            if ctx.get('close_spread') is not None and _cs_conv is not None:
+                try:
+                    _csf = float(ctx['close_spread'])
+                    _home_by = _csf if _cs_conv else -_csf
+                    _fav = home if _home_by > 0 else away
+                except (TypeError, ValueError):
+                    pass
+            facts.append(_nf.signal_read(ctx, home, away, _fav))
+        except Exception:                                      # noqa: BLE001
+            # A miss leaves the block thinner, never wrong -- same contract
+            # as _load_sport_ctx.
+            pass
     if ctx.get("sweat_score") is not None:
-        facts.append(f"Sweat score: {ctx['sweat_score']}")
+        facts.append(f"Sweat score: {ctx['sweat_score']} - this is a MODEL "
+                     f"OUTPUT, not evidence. See rule 11: it may not be "
+                     f"cited as a reason the pick is right.")
 
     # Cohort / confluence
     tags = ctx.get("cohort_tags") or []
@@ -627,6 +777,20 @@ STRICT RULES — violating any of these ships a broken card:
    actually rests on (the confluence lenses, the market, the price) or write a shorter,
    flatter read. An honest thin read beats a confident wrong one.
 10. Never repeat a word immediately ("60 conviction conviction level"). Read the sentence back.
+11. CONVICTION, TIER and SWEAT SCORE ARE NOT REASONS. They are this engine's own outputs — scores
+   derived from the facts, never evidence for them. You may not write that the conviction level
+   "signals there is substantive backing", that a tier "reflects confidence", or any sentence
+   where the model's own number is the support. The 2026-12-14 POTD shipped exactly that —
+   "without additional statistical detail in the facts block to isolate the driver, the conviction
+   level itself signals there is substantive backing here" — and the owner's verdict was that it
+   "basically gives the user nothing on why" the pick was made. Cite the measured factors: the
+   shooting, rebounding, turnover, free-throw, efficiency and schedule numbers listed above. If
+   the block genuinely lists no factor, write a SHORT flat read naming the market and the price,
+   and stop — do not reach for the conviction score to fill the space.
+12. Name the strongest factor by its actual gap, and name what argues AGAINST the pick. A read
+   that lists only supporting numbers is a tout sheet. Rule 9 already bans dressing the worse
+   number as the reason; this goes further — where a listed factor favours the other side, say so
+   in a clause. A caveat the reader can check is why they trust the next one.
 
 FORMAT:
 - Lead with the pick in bold: **{lean}**
@@ -703,6 +867,36 @@ def main():
 
     existing_inner = (potd or {}).get("narrative")
     existing_col = row.get("narrative")
+
+    # ══ 2026-12-14 · AN OWNER-CURATED POTD IS NOT THIS SCRIPT'S TO REWRITE ══
+    # The present-narrative guard below is the only thing that has been
+    # keeping Andy's hand-written POTD write-up alive, and it is the WRONG
+    # guard for the job: this script's own docstring says it runs in the 6am
+    # and 2pm crons and that "if play_of_day overrides the POTD later
+    # (afternoon line move), this re-runs and replaces the narrative". The
+    # moment play_of_day resets that field to a placeholder, the 2pm cron
+    # regenerates and the owner's words are gone -- a --force run does it
+    # outright.
+    #
+    # CLAUDE.md's overwrite protection for the card is `_owner_curated`, and
+    # the POTD payload additionally carries `_manual` and
+    # anchor='manual_owner_pick' when Andy has curated it
+    # ([[feedback_one_pick_lives_in_four_stores]]). Any of the three means a
+    # human wrote this on purpose. --force still wins, because a deliberate
+    # re-run is how a bad owner narrative gets replaced, but it now has to be
+    # asked for by name instead of happening on a cron.
+    _owner_marks = [k for k, v in (
+        ('_owner_curated', (potd or {}).get('_owner_curated')),
+        ('_manual', (potd or {}).get('_manual')),
+        ("anchor=manual_owner_pick",
+         str((potd or {}).get('anchor') or '') == 'manual_owner_pick'),
+    ) if v]
+    if _owner_marks and not args.force:
+        print(f"  Owner-curated POTD ({', '.join(_owner_marks)}) — this "
+              f"script does not rewrite a hand-curated narrative. "
+              f"Use --force only if you mean to replace Andy's words.")
+        return
+
     if not args.force and not is_placeholder(existing_inner):
         print(f"  Real narrative already present ({len(existing_inner)} chars) — skip (use --force to overwrite)")
         return

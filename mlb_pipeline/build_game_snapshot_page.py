@@ -89,9 +89,15 @@ OTHER_SPORTS = (('NBA', 'nba_game_context'), ('NHL', 'nhl_game_context'),
 # The live replacement is live_factor_evidence().
 
 # Thresholds a gap must clear before the page calls a winner on that row.
-T_EFG, T_FTR, T_TOV, T_ORB = 2.0, 3.0, 1.5, 3.0
-T_HT, T_RATING, T_TEMPO, T_PTS = 1.0, 3.0, 2.0, 3.0
-T_SOS, T_PCT = 2.0, 0.15
+# 2026-12-14: MOVED to ncaab_factors so the POTD write-up argues from the
+# same bar this page prints. They used to live here as literals and the
+# narrative builder cited no factor at all -- it leaned on the conviction
+# score instead, because that was the only thing in its facts block that
+# sounded like evidence. Re-typing them there would have been a second copy
+# of a lookup this code owns; see ncaab_factors' header.
+from ncaab_factors import (                                      # noqa: E402
+    T_EFG, T_FTR, T_TOV, T_ORB, T_HT, T_RATING, T_TEMPO, T_PTS,
+    T_SOS, T_PCT)
 
 
 # ══════════════════════════════════════════════════════════════════════
