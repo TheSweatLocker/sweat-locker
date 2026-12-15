@@ -20,8 +20,8 @@
  *
  * Sport-universal — uses sportPeriods helpers for cadence-aware labels.
  */
-import React, { useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, AppState } from 'react-native';
 import { supabase } from '../lib/sbClient';
 import { Sport } from '../lib/sportPeriods';
 
@@ -76,6 +76,7 @@ export const RecapStrip: React.FC<Props> = ({ sport, onTap }) => {
 
   // ET calendar day, read at render so a day rollover re-keys the fetch.
   const etToday = getTodayET();
+  const lastRefreshAt = useRef(Date.now());
 
   useEffect(() => {
     // Load server config overrides (once). Silently falls back to defaults
@@ -98,19 +99,36 @@ export const RecapStrip: React.FC<Props> = ({ sport, onTap }) => {
       } catch {}
     })();
     fetchStripData();
-    // ══ 2026-12-15 · A STRIP THAT NEVER REFETCHES SHOWS A STALE DAY ═════
-    // This depended on [sport] alone. A React Native app stays resident for
-    // days, so once mounted the strip kept whatever it computed at mount
-    // and never noticed the ET day rolling over -- which is the shape of
-    // Andy's report: "yesterday above the POTD STILL says 7-2", a figure
-    // that is exactly 2026-12-13's top_8_summary while the server returned
-    // 2-4 for yesterday and 96-83 for the window. I could NOT reproduce
-    // 7-2 from current server state, so the stale client was the
-    // remaining explanation rather than a proven one; keying the effect to
-    // the ET date at least means a stale value cannot outlive the day.
+    // ══ 2026-12-15 · THIS COMPONENT WAS THE ONLY ONE NOT ON THE REFRESH ══
+    // ANDY: "what do you mean bump the app build it hsould need a bump this
+    // number updats daily and just ahsnt updated today for some reason."
+    // He is right and my first read of this was wrong -- it is not a stale
+    // bundle and it needs no ship.
     //
-    // etToday is read at render, so a re-render after midnight ET changes
-    // the dep and refetches. It does NOT poll.
+    // `yesterdayKey` is computed INSIDE the fetch, so the day it compares
+    // against is frozen at whatever it was when the effect last ran, and
+    // the effect depended on [sport] alone. Mount the app on 12-14 and
+    // yesterdayKey is sweat_card_2026-12-13 -- whose top_8_summary is
+    // exactly {wins:7, losses:2}. That is the 7-2, and it survives into
+    // 12-15 because nothing ever re-runs this: a React Native app stays
+    // resident for days.
+    //
+    // Everything ELSE on the home tab does update daily, because index.tsx
+    // re-fetches it on AppState 'active' (fetchSweatCard, fetchDailyBestBet,
+    // fetchDawgOfDay, fetchSurfaceRecords...). RecapStrip owns its own
+    // state and was never added to that list, which is precisely why this
+    // one number went stale while the recap below it stayed correct.
+    //
+    // Two triggers now, matching the app's existing convention: the ET date
+    // is a dependency, and foreground re-fetches. Same 5-minute throttle as
+    // index.tsx so a quick tab-out does not hammer PostgREST.
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') return;
+      if (Date.now() - lastRefreshAt.current < 5 * 60 * 1000) return;
+      lastRefreshAt.current = Date.now();
+      fetchStripData();
+    });
+    return () => sub.remove();
   }, [sport, etToday]);
 
   // Helper: fetch one sport's 30d recap data. Returns the strip shape
