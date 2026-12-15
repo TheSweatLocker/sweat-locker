@@ -23,7 +23,7 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
 import { supabase } from '../lib/sbClient';
-import { Sport, isSportLive } from '../lib/sportPeriods';
+import { Sport } from '../lib/sportPeriods';
 
 import { THEME, TIER_COLOR, OUTCOME_COLOR } from '../theme';
 
@@ -65,10 +65,6 @@ type StripData = {
   effectiveSport: Sport;  // What sport was actually loaded (may differ from requested)
 };
 
-// Fallback chain — when the requested sport has no resolved data yet,
-// try the next sport. MLB has the most data and ships first, so it's
-// the final fallback. Order roughly matches "most data → least data".
-const SPORT_FALLBACK_ORDER: Sport[] = ['MLB', 'NBA', 'NCAAB', 'NFL'];
 
 export const RecapStrip: React.FC<Props> = ({ sport, onTap }) => {
   const [data, setData] = useState<StripData | null>(null);
@@ -77,6 +73,9 @@ export const RecapStrip: React.FC<Props> = ({ sport, onTap }) => {
     thresholdPct: number, minSample: number, minResolved: number, minDays: number
   }>({thresholdPct: DEFAULT_SURFACE_THRESHOLD_PCT, minSample: DEFAULT_SURFACE_MIN_SAMPLE,
       minResolved: DEFAULT_MIN_RESOLVED, minDays: DEFAULT_MIN_DAYS});
+
+  // ET calendar day, read at render so a day rollover re-keys the fetch.
+  const etToday = getTodayET();
 
   useEffect(() => {
     // Load server config overrides (once). Silently falls back to defaults
@@ -99,19 +98,59 @@ export const RecapStrip: React.FC<Props> = ({ sport, onTap }) => {
       } catch {}
     })();
     fetchStripData();
-  }, [sport]);
+    // ══ 2026-12-15 · A STRIP THAT NEVER REFETCHES SHOWS A STALE DAY ═════
+    // This depended on [sport] alone. A React Native app stays resident for
+    // days, so once mounted the strip kept whatever it computed at mount
+    // and never noticed the ET day rolling over -- which is the shape of
+    // Andy's report: "yesterday above the POTD STILL says 7-2", a figure
+    // that is exactly 2026-12-13's top_8_summary while the server returned
+    // 2-4 for yesterday and 96-83 for the window. I could NOT reproduce
+    // 7-2 from current server state, so the stale client was the
+    // remaining explanation rather than a proven one; keying the effect to
+    // the ET date at least means a stale value cannot outlive the day.
+    //
+    // etToday is read at render, so a re-render after midnight ET changes
+    // the dep and refetches. It does NOT poll.
+  }, [sport, etToday]);
 
   // Helper: fetch one sport's 30d recap data. Returns the strip shape
   // (without effectiveSport) or null if no resolved data exists.
   const fetchOneSport = async (s: Sport): Promise<Omit<StripData, 'effectiveSport'> | null> => {
-    if (!isSportLive(s)) return null;
+    // The isSportLive(s) gate that stood here is gone with the sport
+    // filter below: the rows are not per-sport, so refusing to read them
+    // because the games tab sits on an out-of-season sport would blank a
+    // record that has nothing to do with that sport.
+    // ══ 2026-12-15 · "L30D" WAS NEITHER 30 DAYS NOR PER-SPORT ══════════
+    // Two bugs in the query this replaces, both of which made the number
+    // above the POTD disagree with the recap below it (B374).
+    //
+    // 1. NO DATE WINDOW. It took `.limit(30)` of the NEWEST ROWS, not the
+    //    last 30 days -- the docstring above says "queries last 30 days"
+    //    and the code never did. On a slate with gaps that silently reaches
+    //    further back than a month while still labelled L30D. The window is
+    //    now an explicit ET date bound; `cache_key` is
+    //    sweat_card_YYYY-MM-DD, so a lexical >= IS the date filter, and the
+    //    limit stays only as a cap.
+    //
+    // 2. THE SPORT FILTER WAS A NO-OP THAT RELABELLED. Measured 2026-12-15:
+    //    all 200 sweat_card_* rows carry sport='MLB' whatever is actually on
+    //    them -- 12-14's card was NCAAB + NBA. So `.eq('sport', s)` returned
+    //    ZERO rows for every sport except MLB, fell through the per-sport
+    //    fallback chain, and always landed back on the same MLB-stamped
+    //    multi-sport row -- meaning a user on NCAAB was shown a
+    //    multi-sport record implicitly labelled by their games tab. It is
+    //    dropped rather than fixed, because the card is deliberately ONE
+    //    multi-sport list (see the "ONE CARD, ONE LIST" directive on
+    //    cardPicks: unified_top_picks merges every in-season sport), so the
+    //    card's record is an all-sports record and always was.
+    const since = getWindowStartET(30);
     const { data: rows, error } = await supabase
       .from('jerry_cache')
       .select('cache_key, data')
       .ilike('cache_key', 'sweat_card_%')
-      .eq('sport', s.toUpperCase())
+      .gte('cache_key', `sweat_card_${since}`)
       .order('cache_key', { ascending: false })
-      .limit(30);
+      .limit(40);
     if (error) {
       console.warn(`[RecapStrip] ${s} fetch error:`, error.message);
       return null;
@@ -151,18 +190,14 @@ export const RecapStrip: React.FC<Props> = ({ sport, onTap }) => {
   const fetchStripData = async () => {
     setLoading(true);
     try {
-      // Try the requested sport first; fall back to other live sports in
-      // priority order. Avoids the bug where games-tab=NBA but no NBA
-      // sweat-card data exists yet, so the strip went silent. Now it'll
-      // show whatever sport HAS receipts (typically MLB during summer).
-      const tryOrder = [sport, ...SPORT_FALLBACK_ORDER.filter(s => s !== sport)];
-      for (const s of tryOrder) {
-        const result = await fetchOneSport(s);
-        if (result) {
-          setData({ ...result, effectiveSport: s });
-          return;
-        }
-      }
+      // 2026-12-15: the per-sport fallback chain is gone. It existed
+      // because the query filtered on the row's `sport` column and went
+      // silent when the games tab sat on a sport with no card data -- but
+      // every sweat_card row is stamped MLB regardless of content, so the
+      // chain only ever walked to the same row by a longer route, issuing
+      // up to five identical round trips to get there. One read now.
+      const result = await fetchOneSport(sport);
+      if (result) { setData({ ...result, effectiveSport: sport }); return; }
       setData(null);
     } catch (e: any) {
       console.warn('[RecapStrip] exception:', e?.message);
@@ -241,9 +276,33 @@ export const RecapStrip: React.FC<Props> = ({ sport, onTap }) => {
   );
 };
 
+// ══ 2026-12-15 · ET IS NOT A FIXED -4 ════════════════════════════════
+// This subtracted 4 hours (EDT) and read the UTC date off the result. In
+// December ET is UTC-5, so between 04:00 and 05:00 UTC -- 11 PM to
+// midnight EST -- it returned TODAY as "yesterday" and the strip compared
+// against a card with nothing resolved on it.
+//
+// The rest of this app already does ET correctly, in ~20 places, with
+// toLocaleDateString('en-CA', { timeZone: 'America/New_York' }): en-CA
+// yields YYYY-MM-DD, and the named zone handles the DST transition
+// instead of guessing an offset. This file was the one holdout, so it now
+// uses the same call rather than a second, hand-rolled convention
+// ([[feedback_a_utc_instant_sliced_to_a_date_is_the_wrong_slate]]).
+function etDateStr(d: Date): string {
+  return d.toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+}
+
+function getTodayET(): string {
+  return etDateStr(new Date());
+}
+
 function getYesterdayET(): string {
-  const d = new Date(Date.now() - 4 * 60 * 60 * 1000 - 24 * 60 * 60 * 1000);
-  return d.toISOString().slice(0, 10);
+  return etDateStr(new Date(Date.now() - 24 * 60 * 60 * 1000));
+}
+
+/** First ET date included in the "last 30 days" window, inclusive. */
+function getWindowStartET(days: number): string {
+  return etDateStr(new Date(Date.now() - days * 24 * 60 * 60 * 1000));
 }
 
 const styles = StyleSheet.create({
