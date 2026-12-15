@@ -59,6 +59,10 @@ type StripData = {
   yesterdayLosses: number;
   yesterdayPushes: number;
   yesterdayPending: number;
+  /** The ET date the yesterday figure was actually read from. Rendering
+   *  compares this to the CURRENT ET yesterday and refuses to label a
+   *  different day "YESTERDAY" -- see the staleness guard at render. */
+  yesterdayDate: string;
   last30Wins: number;
   last30Losses: number;
   last30Days: number;
@@ -199,6 +203,8 @@ export const RecapStrip: React.FC<Props> = ({ sport, onTap }) => {
       yesterdayLosses: yLosses,
       yesterdayPushes: yPushes,
       yesterdayPending: yPending,
+      // The day this figure came from, carried so render can check it.
+      yesterdayDate: yesterdayKey.replace('sweat_card_', ''),
       last30Wins: l30Wins,
       last30Losses: l30Losses,
       last30Days: daysWithResults,
@@ -253,7 +259,26 @@ export const RecapStrip: React.FC<Props> = ({ sport, onTap }) => {
   // Conditional yesterday surfacing
   const yResolved = data.yesterdayWins + data.yesterdayLosses;
   const yPct = yResolved > 0 ? (data.yesterdayWins / yResolved) * 100 : 0;
-  const showYesterday = yResolved >= cfg.minSample && yPct >= cfg.thresholdPct;
+
+  // ══ 2026-12-15 · A DAY-OLD FIGURE MAY NOT WEAR A "YESTERDAY" LABEL ═══
+  // ANDY: "i just dont think they two day ago record should show."
+  //
+  // The AppState + ET-date refresh added above makes the fetch re-run, but
+  // a refresh is a TIMING fix: it reduces how long a stale figure lives,
+  // it cannot guarantee the figure on screen is yesterday's. If the effect
+  // has not re-run yet -- no re-render, no foreground event, inside the
+  // 5-minute throttle -- the old value is still what renders, and it is
+  // still labelled YESTERDAY. That is how 12-13's 7-2 was showing on 12-15.
+  //
+  // So the label is now verified against the data rather than assumed:
+  // `yesterdayDate` records which card the figure was read from, and if
+  // that is not the current ET yesterday the chip does not render at all.
+  // The L30D half is unaffected -- a 30-day window does not go wrong by a
+  // day, and it carries the date bound in its own query.
+  const yIsActuallyYesterday = data.yesterdayDate === getYesterdayET();
+  const showYesterday = yIsActuallyYesterday
+    && yResolved >= cfg.minSample
+    && yPct >= cfg.thresholdPct;
 
   return (
     <TouchableOpacity activeOpacity={0.85} onPress={onTap} style={styles.strip}>
