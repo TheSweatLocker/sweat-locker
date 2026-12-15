@@ -1712,6 +1712,120 @@ def pick_prop_coverage() -> list[dict]:
     return _pick_prop_tier('COVERAGE')
 
 
+def pick_prop_jerry() -> list[dict]:
+    """Prop Jerry's per-prop read — graded, published, and rolled up by nothing.
+
+    ══ 2026-12-14 · B370 · THE B74a PATTERN ON A SECOND SURFACE ═══════════
+    Found while checking whether the B369 grade corrections moved a
+    user-visible number. They did not, because there was no aggregate to
+    move: `surface_records` held **0 rows** for `prop_jerry` across every
+    sport, because it was never in SURFACES — while `public_receipts` held
+    82,662 non-null prop_jerry rows, 9,248 of them classifiable win/loss.
+    Exactly what B74a fixed for `game_read`: "the record already existed and
+    was already graded — it was simply never rolled up". `pick_game_read`'s
+    own docstring still lists prop_jerry among the 34 surfaces
+    surface_records supposedly held, which had stopped being true.
+
+    Reads `public_receipts` rather than re-deriving from `prop_jerry_reads`,
+    for the same reason pick_game_read does: receipts are the FROZEN
+    published claim, and re-deriving risks grading a different pick than the
+    one that shipped.
+
+    ── FOUR GATES, AND THEY DECIDE THE WHOLE NUMBER ──────────────────────
+    Measured 2026-12-14 (2026-07-31 → 2026-12-13), cumulative:
+
+        all classifiable          5027-4221  54.4%  -162.86u  -1.76%
+        drop tier=SKIP   (-950)   4657-3641  56.1%   +95.14u  +1.15%
+        drop conviction=0(-993)   4174-3131  57.1%  +122.59u  +1.68%
+        drop PASS        (-205)   4077-3023  57.4%  +149.26u  +2.10%
+        drop out-of-band (-314)   3835-2951  56.5%  +139.73u  +2.06%
+
+    **Dropping SKIP alone moves units from -162.86u to +95.14u**, so a naive
+    rollup of everything graded would have published a losing record for a
+    winning surface. Each gate is the same one this file already applies
+    elsewhere, not a filter invented to flatter the number:
+
+    1. `tier='SKIP'` — 950 rows at **370-580 (38.9%)**. A SKIP is a prop the
+       system decided NOT to play; it is not a published claim. 242 of them
+       even carry `audit.call_verdict='PASS'`.
+    2. `conviction=0` — withdrawn, the same treatment pick_game_read gives
+       ("withdrawn (conviction 0)" in its own tally).
+    3. `audit.call_verdict='PASS'` — a PASS is not a bet. See
+       feedback_no_action_means_pass_not_a_failed_grade: PASS grades to
+       NO_ACTION, which `_classify` drops anyway. The 205 that survive to
+       here carry a real Win/Loss on a PASS read, which is itself an
+       inconsistency worth chasing — gated out rather than counted.
+    4. Odds outside **[-300, +150]** — the published prop band
+       (feedback_prop_jerry_odds), identical to the `_pick_prop_tier` gate.
+
+    PRESEASON excluded via the shared `_is_preseason` gate, same as
+    pick_game_read and pick_sweat_card.
+
+    ── UNITS ARE NOT APPROXIMATE HERE ────────────────────────────────────
+    Unlike pick_sweat_card (35% price coverage, mixed basis), **6,679 of
+    6,786 rows carry a real pick_odds (98.4%)**, so units are computed at
+    each row's own price with the -110 default on 107 rows only. The hit
+    rate and the units are both trustworthy on this surface.
+
+    ── DELIBERATELY NOT MERGED WITH prop_prime/strong/lean/coverage ──────
+    Those read `<sport>_pipeline_props` by tier — the raw prop board. This is
+    Jerry's READ of a prop. Two different claims on two different
+    denominators, and conflating them is the sweat_card-vs-The Sharp mistake
+    in a new place (feedback_sweat_card_vs_sharp_card).
+
+    ── READ THE PER-SPORT SPLIT, NOT THE POOLED LINE ─────────────────────
+    Pooled 3835-2951 (56.5%) hides that the two sports disagree sharply:
+    MLB 2305-1479 = **60.9%, +256.33u**; NFL 1524-1467 = **51.0%, -116.44u**.
+    NBA is 6-5 (n=11) and is below the n>=30 reporting gate — present in the
+    rollup, not a number to quote.
+    """
+    url = (f'{SB}/rest/v1/public_receipts'
+           f'?select=sport,game_date,result,pick_odds,tier,conviction,audit'
+           f'&surface=eq.prop_jerry&result=not.is.null')
+    out = []
+    for r in _paged(url):
+        cls = _classify(r.get('result'))
+        if cls not in ('win', 'loss', 'push'):
+            continue
+        # Gate 1 — a SKIP is not a published claim (370-580 = 38.9%).
+        if str(r.get('tier') or '').upper() == 'SKIP':
+            continue
+        # Gate 2 — conviction 0 is withdrawn, as in pick_game_read.
+        try:
+            if int(r.get('conviction') or 0) == 0:
+                continue
+        except (TypeError, ValueError):
+            continue
+        # Gate 3 — a PASS is not a bet.
+        audit = r.get('audit') if isinstance(r.get('audit'), dict) else {}
+        if str(audit.get('call_verdict') or '').upper() == 'PASS':
+            continue
+        sport = str(r.get('sport') or '').upper()
+        if not sport:
+            continue
+        try:
+            d = dt.date.fromisoformat(str(r['game_date'])[:10])
+        except Exception:
+            continue
+        if _is_preseason(sport, d):
+            continue
+        # Gate 4 — published prop odds band.
+        odds = r.get('pick_odds')
+        payout = 0.909
+        if odds is not None:
+            try:
+                oi = int(odds)
+            except (TypeError, ValueError):
+                oi = None
+            if oi is not None:
+                if oi < -300 or oi > 150:
+                    continue
+                payout = _american_win_payout(oi)
+        out.append({'sport': sport, 'date': d, 'result': cls,
+                    'stake': 1.0, 'payout': payout})
+    return out
+
+
 def pick_game_read() -> list[dict]:
     """Jerry's PER-GAME analysis — the read that publishes in game detail.
 
@@ -1923,6 +2037,9 @@ SURFACES = {
     'prop_strong':   pick_prop_strong,
     'prop_lean':     pick_prop_lean,
     'prop_coverage': pick_prop_coverage,
+    # 2026-12-14 B370 — Jerry's per-prop read, see pick_prop_jerry. Graded
+    # and published since 07-31 with 0 surface_records rows until now.
+    'prop_jerry':    pick_prop_jerry,
     # 2026-09-09 UNIFORM: <sport>_sides surface for every sport.
     # Fixes Receipts inconsistency (MLB had no mlb_sides, others had nothing).
     # Every sport now gets identical structure — Receipts renders same shape.
