@@ -2161,13 +2161,45 @@ const [sweatCardLoading, setSweatCardLoading] = useState(false);
 // the card still renders rather than going blank.
 const cardPicks: any[] = React.useMemo(() => {
   if (!sweatCard || sweatCard.noCard) return [];
-  if (Array.isArray(sweatCard.unified_top_picks) && sweatCard.unified_top_picks.length > 0) {
-    return sweatCard.unified_top_picks;
-  }
-  return [
-    ...(Array.isArray(sweatCard.top_8) ? sweatCard.top_8 : []),
-    ...(Array.isArray(sweatCard.football_picks) ? sweatCard.football_picks : []),
-  ];
+  const raw = (Array.isArray(sweatCard.unified_top_picks) && sweatCard.unified_top_picks.length > 0)
+    ? sweatCard.unified_top_picks
+    : [
+        ...(Array.isArray(sweatCard.top_8) ? sweatCard.top_8 : []),
+        ...(Array.isArray(sweatCard.football_picks) ? sweatCard.football_picks : []),
+      ];
+
+  // ══ 2026-12-15 · THE POTD RENDERS ONCE, BUT STAYS IN THE RECORD ═══════
+  // Andy: "i see little rock on POTD and on sweat card is that double
+  // counting or is that intentional" -> "yes take the POTD out of top_8 so
+  // it shows once".
+  //
+  // It is filtered HERE, at render, and NOT removed from the stored blob.
+  // `top_8` is the auditable receipts unit -- the comment at the card
+  // render site says so in those words, and the nightly resolver grades
+  // from it. Dropping the POTD out of stored `top_8` would therefore pull
+  // it out of the card's GRADED RECORD as well as its display: 12-14's
+  // recap read 2-4 with Tennessee Martin (the POTD, a loss) counted, and
+  // would have read 2-3 without it. Andy asked for one less row on screen,
+  // not for a quietly better-looking card record.
+  //
+  // Matching is on the pick string because that is the only field the POTD
+  // payload and a card item reliably share: `potd` is an OBJECT whose
+  // `pick` holds the label ('Little Rock -4.5'), while a card item carries
+  // `label` -- and older payloads used `pick_label`
+  // ([[feedback_a_label_is_not_a_market]] is why no market/line arithmetic
+  // is attempted here: a string compare cannot mistake a spread for an ML).
+  const potdRaw = sweatCard.potd;
+  const potdPick = (typeof potdRaw === 'string'
+    ? potdRaw
+    : (potdRaw && (potdRaw.pick || potdRaw.pick_label || potdRaw.label)) || '');
+  const norm = (v: any) => String(v ?? '').trim().toLowerCase();
+  const key = norm(potdPick);
+  if (!key) return raw;
+  const filtered = raw.filter((p: any) =>
+    norm(p?.label ?? p?.pick_label ?? p?.pick) !== key);
+  // Never blank the card on a match-everything bug: if filtering removed
+  // every row, the match was wrong, so show the unfiltered list.
+  return filtered.length > 0 ? filtered : raw;
 }, [sweatCard]);
 
   // Feature flags (2026-07-31f · sport-universal control plane). Read once
