@@ -244,6 +244,79 @@ def _shipped_sides(sport: str, since: str) -> dict:
     return out
 
 
+# ══ 2026-12-16 · A REFUSAL THE RULE MAKES IS NOT A BLOCKED WRITE ══════
+#
+# `BLOCKED` exits 1 and its comment said the refusal "cannot happen" under
+# 20261206b. That is not what 20261206b does. It admits exactly ONE
+# transition -- ml -> rl/spread, same side, same team, nothing published,
+# not started -- and its own blast-radius table says it "keeps refusing
+# 542, including all 356 side-or-team changes on unpublished picks".
+#
+# So the single most common refusal in this pipeline is one the migration
+# was written to make, and this pass was scoring it as proof the migration
+# is missing. Measured from `workflow_heartbeat` over 2026-12-10..12-16:
+# **34 red runs across four workflows** -- nightly_cross_sport 13,
+# mlb_grade_overnight 12, nfl_pipeline 9 (nba_pipeline 1) -- and today's
+# 21:42 run is the shape exactly: `pick_lock_drift` holds
+# "locked pick changed: side HOME->AWAY type rl->rl team ARI->NYJ",
+# refused correctly, counted as BLOCKED, exit 1.
+#
+# The rule is NOT re-derived here -- a third copy of it is how the trigger
+# and this pass drift apart (test_pick_lock_derisk.py guards exactly that).
+# Instead the trigger's OWN reason is read back from `pick_lock_drift`,
+# which 20261206b writes on every refusal precisely so "the next one is a
+# query". A refusal with NO drift row is still unexplained and still
+# exits 1 -- that was the point of B307 and it is kept.
+def _refusal_reason(sport: str, gid: str) -> str:
+    """The trigger's own words for the newest refusal on this game, or ''."""
+    try:
+        r = requests.get(f'{SB}/rest/v1/pick_lock_drift', headers=RH,
+                         timeout=30,
+                         params={'select': 'reason,wanted_label,kept_label,'
+                                           'attempted_at',
+                                 'game_id': f'eq.{gid}',
+                                 'order': 'attempted_at.desc',
+                                 'limit': '1'})
+        if r.status_code != 200:
+            return ''
+        rows = r.json() or []
+        return str((rows[0].get('reason') if rows else '') or '')
+    except Exception:
+        return ''
+
+
+#: Refusals the live rule is SUPPOSED to make. Matched on the trigger's
+#: own reason text, which 20261206b owns, so adding a refusal class to the
+#: SQL cannot leave this list silently stale -- an unrecognised reason
+#: falls through to BLOCKED and still exits 1.
+#: Order matters: the shipped-receipt and started reasons arrive EMBEDDED
+#: in a "locked pick changed" sentence, so the specific needles are tested
+#: first or the generic one swallows them and reports the vaguer meaning.
+EXPECTED_REFUSALS = (
+    ('a side pick has already shipped',
+                             'de-risk refused because a receipt shipped -- '
+                             'a published line is immutable; void it or '
+                             'leave it'),
+    ('game already started', 'the trigger reads this game as STARTED while '
+                             'this pass read it as upcoming -- the two '
+                             'start-column maps DISAGREE'),
+    ('locked pick changed',  'side/market/team change on a stamped pick -- '
+                             'refused by design; the remedy is a void '
+                             'decision or the SQL unlock hatch'),
+)
+
+
+def _classify_refusal(reason: str) -> tuple[bool, str]:
+    """(expected?, what it means). Unknown or missing -> not expected."""
+    low = reason.lower()
+    for needle, meaning in EXPECTED_REFUSALS:
+        if needle.lower() in low:
+            return True, meaning
+    return False, (f'unrecognised refusal: {reason[:160]}' if reason
+                   else 'NO pick_lock_drift row -- the write was discarded '
+                        'with no recorded reason')
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--sport', help='limit to one sport')
@@ -547,6 +620,7 @@ def main() -> int:
             shipped = _shipped_sides(sport, today)
             ok = blocked = 0
             needs_void = []
+            by_rule: list = []        # refused BY the rule, not despite it
             for ctx, pp, new, b, a in changed:
                 gid = str(ctx['game_id'])
                 q = urllib.parse.quote(gid, safe='')
@@ -574,17 +648,36 @@ def main() -> int:
                 if (got.get('type'), got.get('label')) == (a[0], a[2]):
                     ok += 1
                 else:
-                    blocked += 1
-                    if blocked <= 3:
-                        print(f'  ! {gid}: write did NOT stick — still '
-                              f'{got.get("type")}/{got.get("label")}')
+                    # Ask the TRIGGER why, do not assume. A refusal the
+                    # rule is built to make is a finding, not a failure.
+                    why = _refusal_reason(sport, gid)
+                    expected, meaning = _classify_refusal(why)
+                    if expected:
+                        by_rule.append((gid, pp, new, meaning, why))
+                    else:
+                        blocked += 1
+                        if blocked <= 3:
+                            print(f'  ! {gid}: write did NOT stick — still '
+                                  f'{got.get("type")}/{got.get("label")}'
+                                  f' — {meaning}')
             if args.apply:
                 print(f'   patched {ok}/'
                       f'{len(changed) - len(needs_void)} attempted'
+                      + (f'  refused by rule {len(by_rule)}'
+                         if by_rule else '')
                       + (f'  ✖ BLOCKED {blocked}'
                          if blocked else ''))
                 grand['patched'] += ok
                 grand['blocked'] += blocked
+                grand['by_rule'] += len(by_rule)
+                if by_rule:
+                    print(f'   {len(by_rule)} change(s) the pick lock '
+                          f'refused BY DESIGN — no code change admits '
+                          f'these; each needs a void decision or the SQL '
+                          f'hatch:')
+                    for gid, _pp, _new, meaning, why in by_rule[:args.limit]:
+                        print(f'     · {gid}: {meaning}')
+                        print(f'       trigger said: {why[:150]}')
             grand['needs_void'] += len(needs_void)
 
             # ── the finding, stated where someone will read it ──────────
@@ -668,6 +761,7 @@ def main() -> int:
 
     print(f'\n{"=" * 56}')
     print(f'changed {grand["changed"]} · patched {grand["patched"]} · '
+          f'refused by rule {grand["by_rule"]} · '
           f'BLOCKED {grand["blocked"]} · skipped started '
           f'{grand["started"]} · needs void {grand["needs_void"]}')
     print(f'LR shadow recorded on {grand["shadow_written"]} of '
@@ -686,13 +780,27 @@ def main() -> int:
     #               CORRECT -- a published receipt can only be voided, not
     #               restated -- and the remedy is a human decision. It is
     #               reported in words above and exits 0.
-    #   BLOCKED     the write was attempted on an UNPUBLISHED pick and the
-    #               database discarded it anyway. Under 20261206b that
-    #               cannot happen, so it means the migration is not applied
-    #               or a rule moved underneath us. Exit 1.
+    #   by_rule     the database refused it and SAID WHY, and the reason is
+    #               one 20261206b is built to give (a side/market/team
+    #               change on a stamped pick, a de-risk after the receipt
+    #               shipped, or a game the trigger reads as started). No
+    #               code change admits these. Reported in words, exits 0.
+    #               2026-12-16: this class used to be scored as BLOCKED and
+    #               cost 34 red runs in seven days across four workflows,
+    #               on the strength of a comment that claimed 20261206b
+    #               admits what its own blast-radius table says it refuses.
+    #   BLOCKED     the write was discarded and the trigger recorded NO
+    #               reason, or a reason nothing recognises. THAT is the
+    #               unexplained refusal B307 is about. Exit 1.
+    if grand['by_rule']:
+        print(f'\n{grand["by_rule"]} change(s) refused by the pick lock as '
+              f'designed. Not a failure: 20261206b admits only the '
+              f'ml->rl/spread same-team de-risk on an unpublished, '
+              f'unstarted game and refuses every other identity change.')
     if grand['blocked']:
-        print(f'\n*** {grand["blocked"]} write(s) discarded on picks that '
-              f'are NOT published; enforce_pick_lock() should admit these.')
+        print(f'\n*** {grand["blocked"]} write(s) discarded with NO reason '
+              f'recorded by enforce_pick_lock(), or a reason nothing here '
+              f'recognises. An unexplained refusal is the failure.')
         print('*** Verify the migration is live: '
               'python test_pick_lock_derisk.py --live')
         return 1
