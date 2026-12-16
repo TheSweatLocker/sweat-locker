@@ -201,9 +201,30 @@ MATCHUP_ALIASES = {
 
 
 def req(method, path, params=None, body=None, extra=None):
+    """GET/PATCH PostgREST. A list VALUE means two filters on one column.
+
+    == 2026-12-16 . EVERY DATE-CAPPED READ WAS A 400 =====================
+    The per-matchup read caps `captured_at` with a window, and expresses it
+    as a LIST -- `['gte.2026-09-25', 'lt.2026-10-10']`. `urlencode` without
+    `doseq` stringifies that list, so the wire carried
+
+        captured_at=%5B%27gte.2026-09-25%27,+%27lt.2026-10-10%27%5D
+
+    and PostgREST answered **400 PGRST100: unexpected "[" expecting "not"
+    or operator**. Reproduced on the live API, both ways, before changing
+    anything. That is every NHL/NBA/MLB per-matchup read with a date cap --
+    on the 12-16 run, both NHL targets failed with exactly that 400 and the
+    pass then reported "no line_history under ANY id for that matchup",
+    which reads as an empty feed rather than a malformed query.
+
+    `doseq=True` emits `captured_at=gte.X&captured_at=lt.Y`, which
+    PostgREST ANDs. Verified live: the window binds (an impossible window
+    returns 0 rows rather than everything) and a plain string value is
+    encoded exactly as before.
+    """
     u = BASE + path
     if params:
-        u += '?' + urllib.parse.urlencode(params, safe='.,()*:')
+        u += '?' + urllib.parse.urlencode(params, safe='.,()*:', doseq=True)
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(u, data=data, method=method)
     for k, v in HDR.items():
@@ -303,6 +324,64 @@ def run_sport(sport: str, a) -> int:
           % (TODAY, len(future)))
     print('  regular-season played targets: %d' % len(targets))
     if not targets:
+        return 0
+
+    # ══ 2026-12-16 · line_history IS A ROLLING WINDOW, NOT AN ARCHIVE ═════
+    # This pass exited 1 on NCAAB every day for a week with
+    #   "line_history returned 0 NCAAB quotes since 2026-11-01 —
+    #    WIRING ERROR, not an empty board."
+    # The read was fine. The data does not exist. Measured on the live
+    # table, every in-season sport, 2026-12-16:
+    #
+    #     sport   oldest captured_at        earliest commence_time
+    #     NCAAB   2026-12-02T20:06:27Z      2026-12-02T23:00:00Z
+    #     NHL     2026-12-02T20:05:16Z      2026-12-03T00:40:00Z
+    #     NBA     2026-12-02T20:05:31Z      2026-12-03T00:10:00Z
+    #
+    # and `commence_time` in November returns **0 rows on all three**. So
+    # every NCAAB target from `season_open` (11-01) through 12-01 is
+    # unreachable from this source and always will be -- 163 of them.
+    #
+    # Calling that a wiring error is the same mistake as scoring a pick-lock
+    # refusal as a BLOCKED write: a refusal the system is built to give,
+    # read as proof the system is broken. The remedy is not to widen the
+    # read, it is to know where the floor is
+    # ([[feedback_zero_rows_is_a_wiring_error]] still holds -- for rows
+    # INSIDE the window, which is what the gate below now tests).
+    _lh_floor = None
+    _fl, _fst = req('GET', 'line_history',
+                    {'select': 'commence_time', 'sport': 'eq.%s' % sport,
+                     'order': 'commence_time.asc', 'limit': '1'})
+    if isinstance(_fl, list) and _fl:
+        _lh_floor = str(_fl[0].get('commence_time') or '')[:10] or None
+    elif isinstance(_fl, list):
+        # Genuinely no rows for this sport AT ALL. That IS a wiring error:
+        # the poller writes every in-season sport continuously.
+        print('  !! line_history holds ZERO %s rows in any window — WIRING '
+              'ERROR, not a retention boundary.' % sport, file=sys.stderr)
+        return 1
+    else:
+        print('  !! could not read the line_history floor for %s (%s) — '
+              'not guessing it' % (sport, _fst), file=sys.stderr)
+        return 1
+
+    # A game commencing before the floor cannot have a quote in the table.
+    # The floor is on commence_time, the same column the discovery read
+    # filters on, so this is the SAME boundary and not a second guess.
+    _out = [c for c in targets if str(c['game_date'])[:10] < _lh_floor]
+    targets = [c for c in targets if str(c['game_date'])[:10] >= _lh_floor]
+    if _out:
+        print('  of those, OUTSIDE line_history retention (before %s): %d '
+              '- unreachable from this source, not a defect'
+              % (_lh_floor, len(_out)))
+        _od = sorted({str(c['game_date'])[:10] for c in _out})
+        print('     dates: %s%s'
+              % (', '.join(_od[:8]), ' ...' if len(_od) > 8 else ''))
+    print('  targets INSIDE the retention window: %d' % len(targets))
+    if not targets:
+        print('  nothing this source can fill. The gap is real and is '
+              'recorded above; it needs a different source (ctx close '
+              'columns, or the results table), not a wider read here.')
         return 0
 
     # Queried PER MATCHUP, not as one scan. An unfiltered NBA read of
