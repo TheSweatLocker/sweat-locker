@@ -815,6 +815,46 @@ NCAAB_ML_TIER_CAP = "COVERAGE"
 #: gap, not a sentinel.
 NCAAB_ML_JUICE_MAX = -300.0
 
+#: Shortest price NCAAB will SELECT on a moneyline, i.e. the DOG bar. A price
+#: strictly ABOVE this (-99, +114, +215) is an underdog moneyline; -100 itself
+#: passes, matching the resolver's `>` comparison exactly.
+#:
+#: == 2026-12-15 . WRITER PARITY ONLY -- THIS CHANGES NOTHING TODAY ========
+#: `ncaab_resolve_primary_play.ML_DOG_MIN` has refused dog moneylines since
+#: 2026-12-07; this builder had no such bar, and the two writers disagreeing
+#: on a gate is how the resolver once published a moneyline the builder had
+#: already refused ([[feedback_fix_every_writer_to_the_table]]). This closes
+#: that asymmetry.
+#:
+#: BE HONEST ABOUT ITS EFFECT. A/B-replayed across all 1,905 stored contexts
+#: with the bar on and off, it changes **0 of 1,905 outputs**. Reproducing
+#: build-time conditions on the five games that shipped a dog ML (Iona +114,
+#: Little Rock +144, Santa Clara +155, Tulane +145, NJIT +145) it changes
+#: **0 of 5**: this function emits the dog SPREAD on all of them, with or
+#: without the bar. So it does NOT explain, and does not fix, the 9 dog
+#: moneylines that reached `game_read` on and after 2026-12-07. That cause is
+#: still open -- the stored `primary_play` on those rows reads `<home> ML`
+#: while this builder emits `<home> +3.5`, so a later writer replaced it, and
+#: `resolve()` returns None under reproduction so it was not pinned down.
+#:
+#: The cell it would refuse, if the ML branch ever reached it with a dog
+#: price: priced-only, non-owner NCAAB ml receipts go 13-49 / -54.97% ROI on
+#: n$=62, clearing 2SE; independently reproduced 2026-12-15 on the
+#: +100-or-better band at 15-52 = 22.39% against the 39.97% those prices
+#: require, -51.94% ROI (n=67).
+#:
+#: A sibling guard that ALSO refused a dog ML whose price had not posted yet
+#: was written and REVERTED the same day: `ml_blocked = True` cascades, and
+#: it turned `Wisconsin +6.5` into `Over 130.5` and `Maryland +15.5` into no
+#: play -- suppressing dog SPREADS, the exact exposure we want to keep. Do
+#: not reintroduce it without tracing that cascade first.
+#:
+#: Refuses a MARKET; never flips a side, never invents a dog opinion
+#: ([[feedback_a_fade_needs_a_negative_correlation]]). Must stay equal to
+#: ncaab_resolve_primary_play.ML_DOG_MIN.
+NCAAB_ML_DOG_MIN = -100.0
+
+
 #: Spread magnitude past which a favourite's MISSING moneyline is read as
 #: "no book will write it" rather than "not fetched yet".
 #:
@@ -1103,6 +1143,15 @@ def compute_primary_play(ctx, alias_map=None):
         if _ml_price is not None:
             break
     ml_blocked = _ml_price is not None and _ml_price < NCAAB_ML_JUICE_MAX
+    #: A DOG moneyline is refused here too, for parity with the resolver's
+    #: ML_DOG_MIN. A/B-verified to change 0 of 1,905 outputs -- see the
+    #: constant: it does NOT explain the 9 dog MLs that shipped on
+    #: game_read after 2026-12-07.
+    #: STRICTLY greater, matching ncaab_resolve_primary_play line 666
+    #: exactly. At -100 the two writers must agree, and the resolver treats
+    #: even money as passable ("a price ABOVE this ... is an underdog").
+    ml_dog_blocked = (not ml_blocked and _ml_price is not None
+                      and _ml_price > NCAAB_ML_DOG_MIN)
     if ml_blocked:
         print(f"    ml suppressed: {ml_side} at {_ml_price:g} is past the "
               f"{NCAAB_ML_JUICE_MAX:g} juice cap (breakeven "
@@ -1110,6 +1159,13 @@ def compute_primary_play(ctx, alias_map=None):
               f"— falling through to totals")
         _withdraw(ctx, f"ml past the {NCAAB_ML_JUICE_MAX:g} juice cap "
                        f"at {_ml_price:g}")
+    elif ml_dog_blocked:
+        ml_blocked = True
+        print(f"    ml suppressed: {ml_side} at {_ml_price:+g} is a DOG "
+              f"moneyline (bar {NCAAB_ML_DOG_MIN:g}); that cell is 13-49 "
+              f"for -54.97% ROI — falling through to totals")
+        _withdraw(ctx, f"dog ml at {_ml_price:+g}, past the "
+                       f"{NCAAB_ML_DOG_MIN:g} dog bar")
     # A FAVOURITE with NO price past the spread threshold: the missing price
     # is the sentinel, not a feed gap. See the constant's note.
     elif _ml_price is None and close_spread is not None:
