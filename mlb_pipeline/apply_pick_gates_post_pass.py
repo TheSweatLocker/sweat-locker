@@ -554,7 +554,25 @@ def main() -> int:
                     if _shadow_add:
                         shadow_only.append((ctx, pp, _shadow_add))
                     continue
-            changed.append((ctx, pp, new, before, after))
+            # == 2026-12-16 . THE THIRD EXIT THAT DROPPED THE EVIDENCE ==
+            # The two `continue`s above already learned on 11-28 that
+            # refusing the ACTION must not discard the OPINION. A
+            # change the pick lock then refuses is a third exit with
+            # the same shape, and it was missed: the row ends up with
+            # neither the new pick nor the shadow, so the POTD's LR
+            # gate reads None and admits the candidate unchecked.
+            #
+            # Measured on the 12-16 NHL slate: Rangers @ Flyers was
+            # the ONLY game of 4 with no `_lr_ml_shadow`, and it is
+            # the same game `pick_lock_drift` shows refused seven
+            # times (kept 'New York Rangers ML', wanted 'Philadelphia
+            # Flyers ML'). One game, one mechanism -- and it is why
+            # consistency_watchdog's lr_shadow_coverage check has been
+            # CRITICAL on every run.
+            #
+            # So the shadow travels WITH the change now, and the write
+            # loop hands it to the shadow_only path on either refusal.
+            changed.append((ctx, pp, new, before, after, _shadow_add))
 
         print(f'\n=== {sport} === {len(rows)} forward rows · no pick {nopick} '
               f'· started/skipped {skipped_started} · unchanged {same} '
@@ -564,7 +582,7 @@ def main() -> int:
         # pass that rewrites stored picks, and on the first NFL run it hid 41
         # of 53 changes behind "… and 41 more" — so nobody could see what they
         # were approving. --limit keeps output sane on a huge catch-up run.
-        for ctx, pp, new, b, a in changed[:args.limit]:
+        for ctx, pp, new, b, a, _sh in changed[:args.limit]:
             rr = ' [reroute]' if new.get('_heavy_ml_reroute') else ''
             up = ' [unpriced]' if new.get('_unpriced_market') else ''
             print(f"   {str(ctx.get('away_team'))[:13]:13s}@"
@@ -582,9 +600,23 @@ def main() -> int:
         grand['changed'] += len(changed)
         grand['started'] += skipped_started
 
-        if args.apply and changed and args.shadow_only:
+        if changed and args.shadow_only:
+            # == 2026-12-16 . --shadow-only DROPPED THE SHADOW IT PROMISES ==
+            # The flag says "write ONLY the LR shadow evidence; make no
+            # tier/side/label change" -- and then skipped the whole write
+            # block, which is where a CHANGED row's shadow was being held.
+            # So in this mode a row that wanted a pick change got neither
+            # the change (correct) nor the shadow (the opposite of what the
+            # flag is for). nhl_pipeline is the one workflow that runs with
+            # it, so NHL is where the gap showed: Rangers @ Flyers, the one
+            # game of 4 carrying no `_lr_ml_shadow` on 12-16.
+            _sh_held = [(ctx, pp, sh) for ctx, pp, _n, _b, _a, sh
+                        in changed if sh]
+            shadow_only.extend(_sh_held)
             print(f'   [shadow-only] {len(changed)} pick change(s) '
-                  f'NOT written — drop --shadow-only to apply them')
+                  f'NOT written — drop --shadow-only to apply them'
+                  + (f'; keeping the LR shadow on {len(_sh_held)} of them'
+                     if _sh_held else ''))
         if changed and not args.shadow_only:
             # == 2026-12-06 . THE BYPASS NEVER BYPASSED ANYTHING =========
             # This block used to write every pick in THREE statements:
@@ -621,7 +653,7 @@ def main() -> int:
             ok = blocked = 0
             needs_void = []
             by_rule: list = []        # refused BY the rule, not despite it
-            for ctx, pp, new, b, a in changed:
+            for ctx, pp, new, b, a, sh in changed:
                 gid = str(ctx['game_id'])
                 q = urllib.parse.quote(gid, safe='')
                 # A pick that has SHIPPED cannot be restated, only voided.
@@ -631,6 +663,10 @@ def main() -> int:
                 ship = shipped.get(gid) or []
                 if ident_moved and ship:
                     needs_void.append((ctx, pp, new, ship))
+                    # The void decision is Andy's; the model's opinion is
+                    # not waiting on it. Same rule as the two exits above.
+                    if sh:
+                        shadow_only.append((ctx, pp, sh))
                     continue
                 if not args.apply:
                     continue
@@ -654,6 +690,12 @@ def main() -> int:
                     expected, meaning = _classify_refusal(why)
                     if expected:
                         by_rule.append((gid, pp, new, meaning, why))
+                        # The pick stays as it was. The shadow is NOT a
+                        # pick -- enforce_pick_lock() compares labels and
+                        # this write touches none -- so the evidence lands
+                        # even though the correction cannot.
+                        if sh:
+                            shadow_only.append((ctx, pp, sh))
                     else:
                         blocked += 1
                         if blocked <= 3:
@@ -731,8 +773,49 @@ def main() -> int:
             for ctx, pp, add in shadow_only:
                 gid = str(ctx['game_id'])
                 q = urllib.parse.quote(gid, safe='')
-                merged = dict(pp)
-                merged.update(add)
+                # ══ 2026-12-16 · MERGE ONTO THE STORED ROW, NEVER ONTO pp ══
+                # `merged = dict(pp)` was safe only by accident. The gate
+                # chain MUTATES pp IN PLACE on several paths -- the comment
+                # at the top of this loop says so: "pp and the returned new
+                # are the SAME object" -- and this path was reachable only
+                # from `before == after`, where that could not matter.
+                #
+                # It is reachable from a REFUSED change as of today, and
+                # there pp may already hold the pick the lock refused. A
+                # write of dict(pp) would then ship that pick through a door
+                # labelled "changing no pick", which is the worst possible
+                # shape for a bug: it would look like evidence in the log and
+                # be a side flip in the database.
+                #
+                # So the shadow is merged onto a FRESH read of the stored
+                # primary_play and nothing else, and the identity is asserted
+                # before the PATCH. That makes a pick change impossible here
+                # BY CONSTRUCTION, on this path and on the two older ones.
+                pre = requests.get(f'{SB}/rest/v1/{tbl}', headers=RH,
+                                   timeout=40,
+                                   params={'select': 'primary_play',
+                                           'game_id': f'eq.{gid}'})
+                stored = (pre.json() or [{}])[0].get('primary_play') or {} \
+                    if pre.status_code == 200 else None
+                if isinstance(stored, str):
+                    try:
+                        stored = json.loads(stored)
+                    except Exception:
+                        stored = None
+                if not isinstance(stored, dict) or not stored.get('type'):
+                    sbad += 1
+                    print(f'  ! {gid}: could not re-read the stored pick '
+                          f'(HTTP {pre.status_code}) — shadow NOT written')
+                    continue
+                merged = dict(stored)
+                merged.update({k: v for k, v in add.items()
+                               if k in SHADOW_KEYS})
+                if _identity(merged) != _identity(stored) or \
+                        merged.get('tier') != stored.get('tier'):
+                    sbad += 1
+                    print(f'  ! {gid}: a shadow write would have moved the '
+                          f'pick — REFUSED by this pass, not the database')
+                    continue
                 requests.patch(f'{SB}/rest/v1/{tbl}?game_id=eq.{q}',
                                headers=WH, json={'primary_play': merged},
                                timeout=40)
@@ -766,7 +849,7 @@ def main() -> int:
           f'{grand["started"]} · needs void {grand["needs_void"]}')
     print(f'LR shadow recorded on {grand["shadow_written"]} of '
           f'{grand["shadow_rows"]} pick(s) that carried none '
-          f'(no tier/side/label change on any of them)')
+          f'(merged onto the STORED pick, so no tier/side/label moved)')
     if not args.apply:
         print('[dry] nothing written — pass --apply')
 

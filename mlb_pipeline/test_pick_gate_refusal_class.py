@@ -30,6 +30,9 @@ to read the trigger's OWN recorded reason and classify. B307's point
 survives intact: a refusal with no recorded reason, or a reason nothing
 here recognises, is STILL a failure and still exits 1.
 
+Also pins the 2026-12-16 shadow fix: a change the lock refuses must still
+record its LR shadow, and that write must be incapable of moving the pick.
+
     python test_pick_gate_refusal_class.py
 """
 from __future__ import annotations
@@ -133,6 +136,73 @@ def main() -> int:
     if "if grand['blocked']:" not in src:
         bad.append('the BLOCKED exit-1 path is gone -- an unexplained '
                    'refusal must still fail the run (B307)')
+
+    # ══ 2026-12-16 · THE SHADOW MUST SURVIVE THE REFUSAL, AND MUST NOT
+    #                 BECOME A PICK WRITE ═══════════════════════════════
+    # Refusing the ACTION must not discard the OPINION -- the pass learned
+    # that on 11-28 for its two `continue` exits. A change the lock refuses
+    # is a THIRD exit of the same shape and was missed: the row got neither
+    # the new pick nor the shadow, so the POTD's LR gate read None and
+    # admitted the candidate unchecked.
+    #
+    # The dangerous half is the remedy, not the bug. The gate chain MUTATES
+    # pp in place -- "pp and the returned new are the SAME object" -- so a
+    # shadow write of dict(pp) on a REFUSED row would ship the refused pick
+    # through a door labelled "changing no pick". The write therefore
+    # merges onto a FRESH read of the stored primary_play, filters `add`
+    # down to SHADOW_KEYS, and asserts the identity before the PATCH.
+    print('\n== the shadow survives a refusal, and cannot move a pick ==')
+    src2 = open(M.__file__, encoding='utf-8').read()
+    for needed, why in (
+        ('merged = dict(stored)',
+         'the shadow must merge onto the STORED pick, never onto pp'),
+        ("if k in SHADOW_KEYS",
+         'only shadow keys may ride along in the merge'),
+        ('_identity(merged) != _identity(stored)',
+         'the write must assert the identity did not move'),
+        ('shadow_only.extend(_sh_held)',
+         '--shadow-only must keep the shadow of a changed row'),
+    ):
+        if needed in src2:
+            print(f'  ok   {why}')
+        else:
+            bad.append(f'{why} -- missing: {needed}')
+            print(f'  FAIL {why}')
+
+    # Both refusal paths must hand the shadow on. Counted, not eyeballed:
+    # one append under needs_void, one under the by_rule branch.
+    _appends = src2.count('shadow_only.append((ctx, pp, sh))')
+    print(f'  {"ok  " if _appends == 2 else "FAIL"} both refusal paths hand '
+          f'the shadow on (found {_appends} of 2)')
+    if _appends != 2:
+        bad.append(f'expected 2 shadow_only.append sites on the refusal '
+                   f'paths, found {_appends}')
+
+    # The merge is identity-preserving on the real 12-16 shape.
+    stored = {'type': 'ml', 'side': 'AWAY', 'label': 'New York Rangers ML',
+              'tier': 'COVERAGE'}
+    add = {'_lr_ml_shadow': {'p_home_win': 0.5908,
+                             'suggested_side': 'HOME'}}
+    merged = dict(stored)
+    merged.update({k: v for k, v in add.items() if k in M.SHADOW_KEYS})
+    if M._identity(merged) == M._identity(stored) and \
+            merged.get('tier') == stored.get('tier') and \
+            merged.get('_lr_ml_shadow'):
+        print('  ok   Rangers ML keeps its identity and gains its shadow')
+    else:
+        bad.append('the merge moved the pick on the real 12-16 NHL shape')
+
+    # And a polluted `add` -- the shape a mutated pp would produce -- is
+    # filtered out rather than written.
+    polluted = {'_lr_ml_shadow': {'p_home_win': 0.5908},
+                'label': 'Philadelphia Flyers ML', 'side': 'HOME'}
+    merged2 = dict(stored)
+    merged2.update({k: v for k, v in polluted.items()
+                    if k in M.SHADOW_KEYS})
+    if M._identity(merged2) == M._identity(stored):
+        print('  ok   a label/side riding in `add` is filtered, not written')
+    else:
+        bad.append('SHADOW_KEYS filter let a label change into the merge')
 
     print('\n' + '=' * 56)
     if bad:
