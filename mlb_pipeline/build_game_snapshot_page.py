@@ -97,7 +97,7 @@ OTHER_SPORTS = (('NBA', 'nba_game_context'), ('NHL', 'nhl_game_context'),
 # of a lookup this code owns; see ncaab_factors' header.
 from ncaab_factors import (                                      # noqa: E402
     T_EFG, T_FTR, T_TOV, T_ORB, T_HT, T_RATING, T_TEMPO, T_PTS,
-    T_SOS, T_PCT)
+    T_SOS, T_SOR, T_PCT)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -545,6 +545,20 @@ def pick_side(a, h, thresh, higher_better=True):
 
 def gm(n):
     return f' <span class="gm">{n} gm</span>' if n else ''
+
+
+def rk(v):
+    """National rank as a quiet suffix: 1 is best, 365 is worst.
+
+    == 2026-12-15 . SOR AND THE RANKS WERE STORED AND NEVER SHOWN ========
+    ncaab_game_context carries home/away_sor, _sor_rank and _sos_rank,
+    filled on 70 of 70 team-slots, and this page referenced none of them --
+    it printed the raw SOS (-0.85) and nothing else. Andy asked for SOR by
+    name twice. A raw rating point is unreadable without its field: -0.85
+    is 222nd of 365, which is the part a human can act on.
+    """
+    v = f(v)
+    return '' if v is None else f' <span class="gm">#{v:.0f}</span>'
 
 
 def build(date: str, out_path: Path) -> int:
@@ -1193,8 +1207,19 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
           num(c.get('home_days_rest'), 0, ' days'), s,
           esc(ht if s == 'H' else at) if s else ''))
     s = pick_side(c.get('away_sos'), c.get('home_sos'), T_SOS)
-    A(row('Schedule faced so far', num(c.get('away_sos'), 2),
-          num(c.get('home_sos'), 2), s,
+    A(row('Schedule faced so far<span class="q2">rating &middot; rank of '
+          '365</span>',
+          num(c.get('away_sos'), 2) + rk(c.get('away_sos_rank')),
+          num(c.get('home_sos'), 2) + rk(c.get('home_sos_rank')), s,
+          esc(ht if s == 'H' else at) if s else ''))
+    # SOR is REPORTED, never a side claim -- ncaab_factors.NOT_A_SIDE_CLAIM
+    # lists it beside sos and tempo. A good resume is already in the closing
+    # line, and no NCAAB input family scanned forward against ATS covers.
+    s = pick_side(c.get('away_sor'), c.get('home_sor'), T_SOR)
+    A(row('Resume quality, SoR<span class="q2">rating &middot; rank of '
+          '365</span>',
+          num(c.get('away_sor'), 2) + rk(c.get('away_sor_rank')),
+          num(c.get('home_sor'), 2) + rk(c.get('home_sor_rank')), s,
           esc(ht if s == 'H' else at) if s else ''))
     A('</tbody>\n        </table>\n      </div>\n\n')
 

@@ -72,11 +72,32 @@ STAT = {
     'Pace, possessions per game': ('tempo', 1),
     'Days rest': ('days_rest', 0),
     'Schedule faced so far': ('sos', 2),
+    'Resume quality, SoR': ('sor', 2),
 }
+
+#: Rank columns rendered as a quiet "#141" suffix beside the rating.
+RANK = {'Schedule faced so far': 'sos_rank', 'Resume quality, SoR': 'sor_rank'}
 
 
 def _txt(x: str) -> str:
     return _h.unescape(re.sub(r'<[^>]+>', ' ', x)).strip()
+
+
+def _label(x: str) -> str:
+    """Row label with its <span class="q2"> sub-label dropped.
+
+    The SOS and SOR rows carry 'rating . rank of 365' as a q2 sub-label, so
+    a plain tag-strip yields 'Schedule faced so far rating . rank of 365'
+    and every STAT lookup on those rows misses -- which reads as the rows
+    being absent rather than renamed.
+    """
+    return _txt(re.sub(r'<span class="q2">.*?</span>', '', x, flags=re.S))
+
+
+def _rank(x: str):
+    """The '#141' suffix, if the cell carries one."""
+    m = re.search(r'#(\d+)', _h.unescape(x))
+    return float(m.group(1)) if m else None
 
 
 def _cellnum(x: str):
@@ -146,7 +167,7 @@ def audit(date: str, path: str) -> int:
 
     cards = re.findall(r'<article class="game">(.*?)</article>', s, re.S)
     bad: list = []
-    n = {'stat': 0, 'market': 0, 'record': 0, 'flow': 0}
+    n = {'stat': 0, 'rank': 0, 'market': 0, 'record': 0, 'flow': 0}
     matched = 0
 
     for card in cards:
@@ -162,7 +183,7 @@ def audit(date: str, path: str) -> int:
             continue
         matched += 1
         g = f'{at} at {ht}'
-        rows = {_txt(t[0]).replace('\u2019', "'"): (t[1], t[2])
+        rows = {_label(t[0]).replace('\u2019', "'"): (t[1], t[2])
                 for t in re.findall(
                     r'<tr class="r"><th>(.*?)</th><td[^>]*>(.*?)</td>'
                     r'<td[^>]*>(.*?)</td>', card, re.S)}
@@ -185,6 +206,22 @@ def audit(date: str, path: str) -> int:
                 if (other is not None and abs(want - other) > 10 ** -dp
                         and abs(shown - round(other, dp)) < 1e-9):
                     bad.append((g, f'{lbl} [{side}] SWAPPED', shown, want))
+            # ---- the national rank printed beside the rating -----------
+            if lbl in RANK:
+                for side, raw in (('away', ac), ('home', hc)):
+                    want_r = D.f(c.get(f'{side}_{RANK[lbl]}'))
+                    got_r = _rank(raw)
+                    if want_r is None and got_r is None:
+                        continue
+                    n['rank'] += 1
+                    if got_r is None or want_r is None or abs(got_r - round(want_r)) > 1e-9:
+                        bad.append((g, f'{lbl} rank [{side}]', got_r, want_r))
+                    else:
+                        o = D.f(c.get(f'{"home" if side == "away" else "away"}_{RANK[lbl]}'))
+                        if (o is not None and abs(want_r - o) > 0.5
+                                and abs(got_r - round(o)) < 1e-9):
+                            bad.append((g, f'{lbl} rank [{side}] SWAPPED',
+                                        got_r, want_r))
 
         # ---- records vs the from-scratch recomputation ------------------
         d_a, d_h = rec.get(at, {}), rec.get(ht, {})
@@ -323,8 +360,9 @@ def audit(date: str, path: str) -> int:
     if matched == 0 or total == 0:
         print('  !! matched nothing -- the parser is broken, not the doc')
         return 1
-    print(f'  assertions: stat {n["stat"]}, market {n["market"]}, '
-          f'record {n["record"]}, flow {n["flow"]}  (total {total})')
+    print(f'  assertions: stat {n["stat"]}, rank {n["rank"]}, '
+          f'market {n["market"]}, record {n["record"]}, flow {n["flow"]}'
+          f'  (total {total})')
     print(f'  MISMATCHES: {len(bad)}')
     for b in bad[:40]:
         print(f'    {str(b[0])[:38]:38s} {str(b[1])[:34]:34s} '

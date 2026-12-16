@@ -51,6 +51,10 @@ from __future__ import annotations
 T_EFG, T_FTR, T_TOV, T_ORB = 2.0, 3.0, 1.5, 3.0
 T_HT, T_RATING, T_TEMPO, T_PTS = 1.0, 3.0, 2.0, 3.0
 T_SOS, T_PCT = 2.0, 0.15
+#: Strength of RECORD. Same units and same bar as SOS -- both are rating
+#: points on tonight's slate (SOR spans -9.4..+10.0, SOS -3.7..+4.8), so a
+#: separate threshold would be a second number to keep in step for no gain.
+T_SOR = 2.0
 
 #: (column stem, prose label, threshold, higher_is_better, unit, plain name)
 #: Order is the order the doc makes its claims in.
@@ -64,6 +68,7 @@ FACTORS = (
     ('adj_de', 'has the better defence',             T_RATING, False, '',    'adjusted defensive efficiency'),
     ('tempo',  'plays faster',                       T_TEMPO,  True,  '',    'tempo'),
     ('sos',    'has played the tougher schedule',    T_SOS,    True,  '',    'strength of schedule'),
+    ('sor',    'has the better resume',              T_SOR,    True,  '',    'strength of record'),
 )
 
 #: The two factors the nightly doc tracks as its signal, because they are the
@@ -72,7 +77,14 @@ FACTORS = (
 SIGNAL_STEMS = ('ftr_o', 'or_o')
 
 #: Factors that describe a team's resume rather than argue a side.
-NOT_A_SIDE_CLAIM = ('sos', 'tempo')
+#: 2026-12-15: `sor` joins them. Strength of RECORD is the most tempting
+#: column on the page to argue from -- it is literally a quality rating and
+#: it reads like merit -- which is exactly why it is declared here. A good
+#: resume is already in the closing line, and nothing in the NCAAB input
+#: families scanned forward against ATS covers
+#: ([[project_ncaab_ats_has_no_forward_signal]]). It is REPORTED, with its
+#: national rank, and it argues for no side.
+NOT_A_SIDE_CLAIM = ('sos', 'tempo', 'sor')
 
 
 def fnum(x):
@@ -230,7 +242,11 @@ def self_test() -> int:
            'home_adj_oe': 105.795, 'away_adj_oe': 99.7916,
            'home_adj_de': 106.178, 'away_adj_de': 109.452,
            'home_tempo': 66.0118, 'away_tempo': 64.0536,
-           'home_sos': -2.204, 'away_sos': -1.107}
+           'home_sos': -2.204, 'away_sos': -1.107,
+           # 2026-12-15: the two SOR values of that same real row. Without
+           # them factor_lines emitted 9 of 10 and the count assertion below
+           # failed the moment `sor` joined FACTORS.
+           'home_sor': 2.295, 'away_sor': -4.198}
     H, A = 'Tennessee Martin', 'Northwestern St.'
     c = claims(ctx)
     # shooting: 53.3 vs 46.1, gap 7.1 > 2.0 -> home
@@ -251,6 +267,9 @@ def self_test() -> int:
     # tempo too
     if any('faster' in x for x in c['H'] + c['A']):
         bad.append('tempo leaked into the side claims')
+    # and SOR -- the most tempting rating on the page to argue from
+    if any('resume' in x for x in c['H'] + c['A']):
+        bad.append('SOR leaked into the side claims')
     rl = rank_lines(dict(ctx, home_sos_rank=318, away_sos_rank=239,
                          home_sor_rank=110, away_sor_rank=294), H, A)
     if len(rl) != 2:
@@ -275,6 +294,12 @@ def self_test() -> int:
         bad.append(f'expected {len(FACTORS)} fact lines, got {len(lines)}')
     if not any('strength of schedule' in x for x in lines):
         bad.append('SOS must still be REPORTED even though it is not a claim')
+    if not any('strength of record' in x for x in lines):
+        bad.append('SOR must still be REPORTED even though it is not a claim')
+    # reported WITHOUT the 'by N' side-claim phrasing NOT_A_SIDE_CLAIM strips
+    _sorl = [x for x in lines if 'strength of record' in x][0]
+    if 'has the better resume (' not in _sorl:
+        bad.append(f'SOR must read as context, not a margin: {_sorl}')
     # ftr gap is 3.18 (clears 3.0), orb gap 10.6 -> both point home, no thin flag
     sr = signal_read(ctx, H, A, H)
     if 'Both factors' not in sr or H not in sr:
