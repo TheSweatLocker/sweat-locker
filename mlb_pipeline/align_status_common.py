@@ -537,8 +537,49 @@ def build_alignment(c: dict, ext_rows: list, lens_fields: dict,
         overall_verdict = 'aligned_soft'
         overall_aligned = True
     else:
-        overall_verdict = 'no_data'
-        overall_aligned = None
+        # ══ 2026-12-16 · THE 12-12 THREE-WAY FIX NEVER REACHED THE ROLL-UP ══
+        # `_verdict` learned on 12-12 that 'no_data' was three different
+        # answers and now returns 'no_ext_data' / 'no_money_data' / 'split'
+        # per market. This branch did not: it is reached whenever nothing is
+        # `aligned is True`, and it flattened every one of those states back
+        # to 'no_data'.
+        #
+        # `aligned` is True only when money AND a tout consensus agree, so
+        # on any slate with no touts yet -- i.e. every ET-morning board --
+        # all three markets are None and the overall verdict read "no data"
+        # over whatever money was sitting in the snapshot. Measured on the
+        # 2026-12-16 NCAAB slate before this fix: **44 of 44 games
+        # overall='no_data' while 33 of 44 held money** (total 28, ml 7,
+        # rl 6), with the per-market layer already correctly reporting
+        # 'no_ext_data' on exactly those 28/7/6. The two layers of the same
+        # column disagreed with each other.
+        #
+        # A single disagreeing market also landed here: one market saying
+        # the money and the touts conflict is INFORMATION, and 'split' is
+        # the name `_verdict` already gives it.
+        #
+        # Absence and conflict are opposite instructions to someone sizing
+        # a play, which is the whole point of the 12-12 entry.
+        # [[feedback_a_present_but_empty_column_fails_silently]]
+        _vs = [m.get('verdict') for m in (ml_s, rl_s, tot_s)
+               if isinstance(m, dict)]
+        if disagree_markets == 1:
+            overall_verdict = 'split'
+            overall_aligned = False
+        elif 'split' in _vs:
+            overall_verdict = 'split'
+            overall_aligned = False
+        elif 'no_ext_data' in _vs:
+            # money is here on at least one market; no tout consensus
+            overall_verdict = 'no_ext_data'
+            overall_aligned = None
+        elif 'no_money_data' in _vs:
+            # touts are here; no money yet
+            overall_verdict = 'no_money_data'
+            overall_aligned = None
+        else:
+            overall_verdict = 'no_data'   # genuinely nothing
+            overall_aligned = None
 
     # 2026-09-08 chips_extra: backend-driven chip register. Client renders
     # each entry through a generic <InfoChip> component (label + value +
