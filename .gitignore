@@ -137,3 +137,11 @@ mlb_pipeline/nfl_board_*.html
 mlb_pipeline/nba_board_*.html
 mlb_pipeline/ncaaf_board_*.html
 mlb_pipeline/nhl_board_*.html
+
+# scratch: alt-spread capture spool (replayed via --flush-spool)
+mlb_pipeline/_alt_spreads/
+mlb_pipeline/_board_*.html
+mlb_pipeline/.*_ckpt.json
+
+# supabase CLI local state (can contain pooler connection strings)
+supabase/.temp/
