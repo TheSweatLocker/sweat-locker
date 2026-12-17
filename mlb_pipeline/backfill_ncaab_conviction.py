@@ -64,6 +64,46 @@ SELECT_FIELDS = ('game_id,home_team,away_team,primary_play,'
 _BANNED = ('home_score', 'away_score', 'total_points', 'spread_result',
            'total_result', 'run_line_result', 'home_win', 'margin')
 
+#: Imported from the writer that owns it, never restated as a literal --
+#: a second copy of a threshold is a second rule.
+from ncaab_game_context import NCAAB_ML_JUICE_MAX as ML_JUICE_CAP
+
+
+def _ml_juice_refused(g: dict, pp: dict) -> float | None:
+    """The price, when this pick is an ML the engine's own gate refuses.
+
+    == 2026-12-17 · DO NOT DIGNIFY A PICK THE GATE WOULD REFUSE ===========
+    The first run of this backfill scored 6 MLs and FOUR were past the cap:
+    Cincinnati -50000 (conviction 97), Wyoming -10000 (95), Stanford -7500
+    (95), East Tennessee St. -465 (79). A conviction is a calibrated
+    probability, so a de-vigged -50000 honestly IS 97 -- and printing 97
+    next to a pick `ncaab_game_context` now suppresses outright turns a
+    stale row into a confident-looking play. `_conviction_tier` reads >= 80
+    as prime.
+
+    The measured table at ncaab_game_context.py:696 is why this is a refusal
+    and not a cap to tune: across 4,981 NCAAB favourite MLs **not one price
+    band clears breakeven**, -250..-200 included (+0.01%, n=501). There is
+    no price at which to let an ML lean through, so there is no price at
+    which to score one.
+
+    Returns the offending price (truthy enough to log) or None.
+    """
+    if str((pp or {}).get('type') or '').strip().lower() != 'ml':
+        return None
+    side = str((pp or {}).get('side') or '').upper()
+    for c in (('close_home_ml', 'home_ml_close') if side == 'HOME'
+              else ('close_away_ml', 'away_ml_close')):
+        v = g.get(c)
+        if v is None:
+            continue
+        try:
+            p = float(v)
+        except (TypeError, ValueError):
+            continue
+        return p if p < ML_JUICE_CAP else None
+    return None
+
 
 def _identity(pp: dict) -> tuple:
     """The part of a pick that must NEVER move in a backfill."""
@@ -129,8 +169,12 @@ def _backfill_reads(d0: date, d1: date, score, apply: bool = False) -> None:
             if g is None:
                 n_unscorable += 1
                 continue
-            conv = score(g, {'type': mk, 'side': jr.get('call_side'),
-                             'line': jr.get('call_line')})
+            _pp2 = {'type': mk, 'side': jr.get('call_side'),
+                    'line': jr.get('call_line')}
+            if _ml_juice_refused(g, _pp2) is not None:
+                n_unscorable += 1
+                continue
+            conv = score(g, _pp2)
             if conv is None:
                 n_unscorable += 1
                 continue
@@ -180,6 +224,7 @@ def main() -> int:
         return 2
 
     n_seen = n_skip_scored = n_skip_noside = n_skip_unscorable = 0
+    n_skip_juiced = 0
     n_would = n_wrote = n_refused = 0
     per_day = {}
 
@@ -210,6 +255,13 @@ def main() -> int:
                 continue
             if not pp.get('side'):
                 n_skip_noside += 1
+                continue
+            _jp = _ml_juice_refused(g, pp)
+            if _jp is not None:
+                n_skip_juiced += 1
+                print(f'    · {d} {g.get("away_team")} @ {g.get("home_team")}: '
+                      f'{pp.get("label")!r} at {_jp:g} is past the '
+                      f'{ML_JUICE_CAP:g} cap — NOT scored')
                 continue
             conv = _conviction_for_pp(g, pp)
             if conv is None:
@@ -264,6 +316,7 @@ def main() -> int:
     print(f'  already scored, untouched: {n_skip_scored}')
     print(f'  no side, untouched       : {n_skip_noside}')
     print(f'  unscorable, left NULL    : {n_skip_unscorable}')
+    print(f'  juiced ML, NOT scored    : {n_skip_juiced}')
     print(f'  refused                  : {n_refused}')
     if args.apply:
         print(f'  WROTE                    : {n_wrote}')
