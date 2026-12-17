@@ -45,8 +45,17 @@ and the sport-specific contexts disagree on column names anyway
 ([[feedback_football_and_the_rest_name_columns_differently]]).
 
 commence_time is UTC. It is NOT compared to `game_time_et`, which stores UTC
-under an ET name ([[feedback_game_time_et_stores_utc]]); nothing here reads
-that column.
+under an ET name ([[feedback_game_time_et_stores_utc]]).
+
+== 2026-12-17 - THAT ONE QUERY DOES NOT COVER EVERY SPORT ==================
+The paragraph above is why line_history was chosen and it is still the first
+pass, but "one query rather than one per sport table" was never measured.
+It resolves NCAAB 0/14, NHL 4/8 and NBA 2/3 on the 12-17 slate, and the
+2026-12-17 card locked 6:40 PM ET while its own POTD tipped at 6:00 because
+the Murray St. md5 id had no row there and was silently dropped. So:
+`lock_time_for_card` falls back to each sport's own tip column (TIP_COLUMN,
+and NCAAB's `game_time_et` IS read here, raw) and REFUSES -- returns None --
+when any one pick on the card still cannot be timed. See those two functions.
 """
 from __future__ import annotations
 
@@ -111,6 +120,100 @@ def lock_time(times, margin_min: int = LOCK_MARGIN_MIN):
     if not parsed:
         return None
     return min(parsed) - dt.timedelta(minutes=margin_min)
+
+
+#: sport -> (context table, UTC tip column). Verified against the live
+#: PostgREST schema 2026-12-17, never assumed: the sports disagree on the
+#: name AND one of them lies about the zone -- NCAAB's `game_time_et`
+#: stores UTC under an ET name ([[feedback_game_time_et_stores_utc]]), so
+#: it is read RAW here exactly like the others and never shifted.
+#:
+#: MLB is deliberately absent. mlb_game_context carries no tip column at
+#: all (checked 2026-12-17: timezone_change, rain_prob_at_kickoff and
+#: pitcher fields only), so an MLB id that line_history cannot time has no
+#: fallback and lock_time_for_card refuses rather than guessing.
+TIP_COLUMN = {
+    'NCAAB': ('ncaab_game_context', 'game_time_et'),
+    'NCAAF': ('ncaaf_game_context', 'kickoff_utc'),
+    'NFL': ('nfl_game_context', 'kickoff_utc'),
+    'NBA': ('nba_game_context', 'commence_time_utc'),
+    'NHL': ('nhl_game_context', 'commence_time'),
+}
+
+
+def commence_times_by_id(get, items) -> dict:
+    """{game_id: UTC tip} for every (game_id, sport) pair we can time.
+
+    == 2026-12-17 - WHY line_history IS NOT ENOUGH =====================
+    The module docstring above picks line_history because it times every
+    sport from one table. Measured today, it does not. Of this card's own
+    three game_ids it timed two, and across the whole 2026-12-17 slate:
+
+        NCAAB  0/14      NHL  4/8      NBA  2/3
+
+    NCAAB is keyed by md5 in the context tables and by the odds-API id in
+    line_history -- two key spaces with no bridge column
+    ([[feedback_two_tables_two_key_spaces]]).
+
+    That matters because NCAAB tips EARLIEST on most multi-sport nights,
+    so the one game that should SET the lock is the one that silently
+    drops out of it. On 12-17 the card locked 6:40 PM ET while its own
+    POTD (Murray St.) tipped at 6:00.
+
+    line_history therefore stays the first pass -- one query for the whole
+    card, and right whenever it answers -- and whatever it misses is
+    looked up in that sport's own context table, one query per sport.
+    """
+    ids = [(str(g), str(s or '').upper()) for g, s in (items or []) if g]
+    found = {}
+    for i in range(0, len(ids), 60):
+        chunk = [g for g, _ in ids[i:i + 60]]
+        rows = get('line_history', select='game_id,commence_time',
+                   game_id=f'in.({",".join(chunk)})', limit='4000')
+        for r in (rows or []):
+            if r.get('game_id') and r.get('commence_time'):
+                found.setdefault(str(r['game_id']), r['commence_time'])
+    missing = {}
+    for g, sport in ids:
+        if g not in found:
+            missing.setdefault(sport, []).append(g)
+    for sport, gs in missing.items():
+        spec = TIP_COLUMN.get(sport)
+        if not spec:
+            continue                 # no fallback for this sport; refuse
+        table, col = spec
+        for i in range(0, len(gs), 60):
+            chunk = gs[i:i + 60]
+            rows = get(table, select=f'game_id,{col}',
+                       game_id=f'in.({",".join(chunk)})', limit='4000')
+            for r in (rows or []):
+                if r.get('game_id') and r.get(col):
+                    found.setdefault(str(r['game_id']), r[col])
+    return found
+
+
+def lock_time_for_card(get, items, margin_min: int = LOCK_MARGIN_MIN):
+    """(locks_at, timed, untimed_ids). None unless EVERY pick is timed.
+
+    == WHY A PARTIAL RESOLUTION MUST REFUSE ============================
+    lock_time() returns None when it can time NOTHING, and its docstring
+    says inventing a time "would put a confident wrong time in front of
+    users". A PARTIAL resolution does exactly that, and was not guarded:
+    min() over the survivors is always LATER than the true first tip, so
+    the banner promises the card is still moving when it has already
+    started. Refusing costs the banner; guessing costs the disclosure.
+
+    `items` is (game_id, sport) pairs -- the sport is required because the
+    fallback is per-sport. Passing bare ids would silently lose it.
+    """
+    ids = [(str(g), s) for g, s in (items or []) if g]
+    if not ids:
+        return None, {}, []
+    timed = commence_times_by_id(get, ids)
+    untimed = [g for g, _ in ids if g not in timed]
+    if untimed:
+        return None, timed, untimed
+    return lock_time(list(timed.values()), margin_min), timed, []
 
 
 def et_label(t: dt.datetime) -> str:
@@ -235,6 +338,12 @@ def _self_test() -> int:
     chk('provisional' in m.lower(), 'says provisional')
 
     row = banner_row(t1, 5)
+    # starts_at is now(), so the window check needs a lock in the FUTURE.
+    # It used to assert against the fixed t1 (2026-12-14) and so began
+    # failing for everyone on 2026-12-15 -- a red suite that hides the next
+    # real regression. Caught 2026-12-17 while adding the fallback tests.
+    _future = banner_row(dt.datetime.now(dt.timezone.utc)
+                         + dt.timedelta(hours=3), 5)
     chk(row['expires_at'] == _iso(t1),
         'expires_at IS the lock time -- the banner clears itself')
     chk(row['kind'] == BANNER_KIND and row['origin'] == 'auto',
@@ -242,7 +351,8 @@ def _self_test() -> int:
     chk(row['route'] == 'home' and row['sport'] is None,
         'home route, every sport')
     chk(row['dismissible'] is False, 'not dismissible -- it is a disclosure')
-    chk(dt.datetime.fromisoformat(row['starts_at']) <= t1,
+    chk(dt.datetime.fromisoformat(_future['starts_at'])
+        < dt.datetime.fromisoformat(_future['expires_at']),
         'starts before it expires')
 
     # commence_times: chunking and the injected getter
@@ -264,6 +374,65 @@ def _self_test() -> int:
         'a getter returning None does not raise')
     chk(commence_times(lambda t, **p: [{'game_id': 'g'}], ['g1']) == [],
         'rows without commence_time are dropped, not None-filled')
+
+    # ── 2026-12-17 · the per-sport fallback and the partial refusal ──────
+    calls = []
+
+    def ctx_get(table, **p):
+        """line_history times only the NBA id; NCAAB/NHL need the fallback."""
+        calls.append(table)
+        ids = p['game_id'].split('in.(')[1].rstrip(')').split(',')
+        if table == 'line_history':
+            return [{'game_id': g, 'commence_time': _iso(t1)}
+                    for g in ids if g == 'nba1']
+        if table == 'ncaab_game_context':
+            # EARLIER than the NBA game -- this is the id that must win
+            return [{'game_id': g,
+                     'game_time_et': _iso(t1 - dt.timedelta(hours=2))}
+                    for g in ids]
+        if table == 'nhl_game_context':
+            return [{'game_id': g, 'commence_time': _iso(t1)} for g in ids]
+        return []
+
+    pairs = [('ncaab1', 'NCAAB'), ('nhl1', 'NHL'), ('nba1', 'NBA')]
+    locks, timed, untimed = lock_time_for_card(ctx_get, pairs)
+    chk(len(timed) == 3 and not untimed,
+        f'all three timed via the fallback, got {len(timed)} '
+        f'untimed={untimed}')
+    chk('ncaab_game_context' in calls and 'nhl_game_context' in calls,
+        'the sports line_history missed were looked up in their own table')
+    chk(locks == t1 - dt.timedelta(hours=2, minutes=LOCK_MARGIN_MIN),
+        'the EARLIEST tip sets the lock -- the NCAAB game line_history '
+        f'could not see; got {locks}')
+
+    # the 12-17 bug itself: an untimed pick must refuse, not min() the rest
+    def partial_get(table, **p):
+        ids = p['game_id'].split('in.(')[1].rstrip(')').split(',')
+        if table == 'line_history':
+            return [{'game_id': g, 'commence_time': _iso(t1)}
+                    for g in ids if g == 'nba1']
+        return []                      # the context fallback finds nothing
+
+    locks2, timed2, untimed2 = lock_time_for_card(
+        partial_get, [('ncaab1', 'NCAAB'), ('nba1', 'NBA')])
+    chk(locks2 is None, 'a PARTIAL resolution refuses rather than promising '
+        f'a too-late lock; got {locks2}')
+    chk(untimed2 == ['ncaab1'], f'it names what it could not time, '
+        f'got {untimed2}')
+    chk(timed2 == {'nba1': _iso(t1)},
+        'and still reports what it DID time, for the operator')
+
+    chk(lock_time_for_card(ctx_get, []) == (None, {}, []),
+        'no picks -> no lock, no query')
+    chk(lock_time_for_card(lambda t, **p: None,
+                           [('x', 'NBA')])[0] is None,
+        'a getter returning None does not raise')
+    chk(lock_time_for_card(ctx_get, [('mlb1', 'MLB')])[2] == ['mlb1'],
+        'MLB has no fallback column, so an untimed MLB id refuses')
+    chk('MLB' not in TIP_COLUMN,
+        'MLB absence from TIP_COLUMN is deliberate, not an oversight')
+    chk(TIP_COLUMN['NCAAB'][1] == 'game_time_et',
+        'NCAAB is read from game_time_et, which stores UTC')
 
     ok, _ = upsert_banner('http://x', {},
                           banner_row(t1, 1),

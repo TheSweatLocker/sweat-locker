@@ -466,12 +466,28 @@ def main() -> int:
     # None is a legitimate result -- see card_lock_banner.lock_time. It
     # means no game on the card could be timed, so nothing promises a
     # lock, and mark_live simply omits the key.
-    _locks = None
+    #
+    # ══ 2026-12-17 · PASS THE SPORT, AND ACCEPT NO PARTIAL ANSWER ══════
+    # This read `lock_time(commence_times(get, ids))`, which takes the min
+    # of whatever line_history happened to resolve. On 12-17 the Murray
+    # St. md5 id had no row there, so it was dropped and the card locked
+    # 6:40 PM ET while that very pick -- the POTD -- tipped at 6:00.
+    # lock_time_for_card falls back to each sport's own tip column and
+    # returns None if ANY pick is still untimed, so the sport has to come
+    # with the id. Untimed ids are PRINTED: a missing banner must be
+    # explainable at a glance, not just absent.
+    _locks, _untimed = None, []
     try:
         import card_lock_banner as _CLB
-        _lids = [x.get('game_id') for x in (top or []) if x.get('game_id')]
-        _locks = _CLB.lock_time(_CLB.commence_times(get, _lids)) if _lids \
-            else None
+        _lids = [(x.get('game_id'), x.get('sport')) for x in (top or [])
+                 if x.get('game_id')]
+        if _lids:
+            _locks, _timed, _untimed = _CLB.lock_time_for_card(get, _lids)
+            if _untimed:
+                print(f'  lock-time: {len(_timed)}/{len(_lids)} picks timed; '
+                      f'NO lock promised because these could not be timed '
+                      f'in line_history or their own context table: '
+                      f'{_untimed}')
     except Exception as _e:                           # noqa: BLE001
         print(f'  lock-time lookup raised {type(_e).__name__}: {_e} '
               f'-- publishing without a lock time')
@@ -741,7 +757,25 @@ def main() -> int:
         sblob['_owner_curated'] = dict(blob['_owner_curated'])
         # The Sharp is a separate store with its own cron. Without this it
         # would stay a draft after sign-off and render nothing.
-        sblob = mark_live(sblob, 'Andy', len(items), locks_at=_locks)
+        # ══ 2026-12-17 · THE SHARP LOCKS ON ITS OWN SLATE ══════════
+        # This reused the Sweat Card's `_locks`. The two surfaces are
+        # curated separately and need not share a game, so a Sharp play
+        # that tips before anything on the Sweat Card would have been
+        # promised a lock it had already passed -- the same defect as the
+        # partial resolution above, one level up. Same refusal applies.
+        _slocks = _locks
+        try:
+            import card_lock_banner as _CLB2   # local: CLB is imported later
+            _sids = [(x.get('game_id'), x.get('sport')) for x in items
+                     if x.get('game_id')]
+            if _sids:
+                _slocks, _st, _su = _CLB2.lock_time_for_card(get, _sids)
+                if _su:
+                    print(f'  Sharp lock-time: {len(_st)}/{len(_sids)} timed'
+                          f' -- no lock promised, untimed {_su}')
+        except Exception as _e:                       # noqa: BLE001
+            print(f'  Sharp lock-time raised {type(_e).__name__}: {_e}')
+        sblob = mark_live(sblob, 'Andy', len(items), locks_at=_slocks)
         sblob.setdefault('generated_at',
                          dt.datetime.now(dt.timezone.utc).isoformat())
         if srows:
@@ -796,9 +830,11 @@ def main() -> int:
             print(f'  [dry-run] banner: locks_at='
                   f'{_locks.isoformat() if _locks else None}')
         elif _locks is None:
-            print('  banner SKIPPED: no game on the card had a '
-                  'commence_time in line_history, so there is no lock '
-                  'time to promise')
+            print('  banner SKIPPED: '
+                  + (f'these picks could not be timed: {_untimed}'
+                     if _untimed else 'no pick on the card could be timed')
+                  + ' -- a lock derived from only SOME of the card is '
+                    'always too late, so none is promised')
         else:
             _row = CLB.banner_row(_locks, len(top), 'The Sweat Card')
             _ok, _d = CLB.upsert_banner(SB, H, _row)

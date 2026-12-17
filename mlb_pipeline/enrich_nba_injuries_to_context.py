@@ -48,6 +48,10 @@ THREE TRAPS HANDLED EXPLICITLY, each one already paid for elsewhere today:
     2026-08-25 alongside 137 from today, with players appearing twice. Rows
     are deduped to the latest updated_at per (team, player) before use, or a
     7-week-old absence would be reported as current.
+    2026-12-17: the dedupe alone was NOT enough — it keeps a player's newest
+    row without asking whether that row is in the current report, and 82 of
+    161 standing OUTs were stale. Rows are now also filtered to the newest
+    pull batch. See LATEST_BATCH_TOLERANCE_S.
  2. team_abbrev vs full name. Injuries and game logs use "GSW"; the context
     table uses "Golden State Warriors". Mapped explicitly for all 30 clubs —
     the same mismatch silently produced 0 of 31 matches in
@@ -92,6 +96,36 @@ H_WRITE = {**ML.H, 'Content-Type': 'application/json',
 START_RATE_MIN = 0.50
 #: Minimum games before a start rate is trusted at all.
 MIN_GAMES = 5
+
+# ══ 2026-12-17 · A DEDUPE IS NOT A RECENCY FILTER ════════════════════════
+# Trap 1 below says rows are "deduped to the latest updated_at per (team,
+# player) ... or a 7-week-old absence would be reported as current". The
+# dedupe keeps the newest row FOR THAT PLAYER -- it never asks whether that
+# row belongs to the CURRENT report. ESPN drops a returning player from the
+# feed rather than clearing him, so his last OUT row stands forever.
+#
+# Measured 2026-12-17 against the 18:40:30Z pull, 7,966 rows: 161 players
+# whose latest row says OUT, 79 stamped today, **82 stale**, some from
+# October. Five of the fifteen names on that night's board were stale,
+# including Denver's ONLY listed absence (Cameron Johnson, 10-30) and Caleb
+# Martin, who had played the previous night. Andy caught it by not
+# believing "four Dallas starters out".
+#
+# A pull is atomic, which is what makes the filter safe: over 81 batches
+# every row of a pull shares one updated_at to the microsecond, batches run
+# 77-139 rows across 26-30 teams, and the SMALLEST gap between consecutive
+# batches is 339s. So "the current report" is the newest stamp plus a
+# tolerance well under that gap.
+LATEST_BATCH_TOLERANCE_S = 120
+#: A truncated pull must not CLEAR absences -- reading a depleted team as
+#: healthy is the dangerous direction. Below either floor the filter is
+#: skipped and said so loudly. Both sit under the observed minima (26
+#: teams / 77 rows) so a normal pull always passes.
+MIN_BATCH_TEAMS = 20
+MIN_BATCH_ROWS = 50
+#: Older than this and the pull itself is the problem. Still used -- a
+#: day-old absence beats assuming everyone is healthy -- but warned about.
+MAX_BATCH_AGE_H = 36
 
 #: abbrev -> full team name as nba_game_context stores it.
 ABBREV = {
@@ -192,24 +226,82 @@ def build_importance():
     return out
 
 
-def latest_injuries():
-    """(team_full, player_key) -> row, deduped to the newest updated_at.
+def _ts(v):
+    """updated_at -> aware datetime, or None. Parsed rather than compared as
+    a string: Postgres trims trailing zeros from the microseconds, so
+    '...473000+00:00' and '...4731+00:00' do not order lexically."""
+    try:
+        d = datetime.fromisoformat(str(v).replace('Z', '+00:00'))
+    except (ValueError, TypeError):
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
-    nba_injuries accumulates: measured 2026-10-13 it held 77 rows stamped
-    2026-08-25 beside 137 from that day, same players in both. Without this
-    a 7-week-old absence reads as current.
+
+def latest_injuries():
+    """(team_full, player_key) -> row, for the CURRENT report only.
+
+    Two filters, and the second is the one that was missing until
+    2026-12-17 (see LATEST_BATCH_TOLERANCE_S above):
+
+      1. dedupe to the newest updated_at per (team, player) -- nba_injuries
+         accumulates; measured 2026-10-13 it held 77 rows stamped
+         2026-08-25 beside 137 from that day, the same players in both.
+      2. keep only rows from the newest pull batch, so a player ESPN has
+         dropped from the feed stops counting as out.
+
+    Returns (rows, raw_n, meta). `meta` is not decoration: when the batch
+    looks truncated the filter is SKIPPED, and the caller has to be able to
+    say so rather than quietly publishing either stale or wiped absences.
     """
     rows = page('nba_injuries', {'select': '*'})
-    best = {}
-    for x in rows:
-        team = ABBREV.get(str(x.get('team_abbrev') or '').upper())
-        if not team:
-            continue
-        k = (team, _key(x.get('player_name')))
-        u = str(x.get('updated_at') or '')
-        if k not in best or u > best[k][0]:
-            best[k] = (u, x)
-    return {k: v[1] for k, v in best.items()}, len(rows)
+    stamps = [t for t in (_ts(x.get('updated_at')) for x in rows) if t]
+    meta = {'newest': None, 'batch_rows': 0, 'batch_teams': 0,
+            'filtered': False, 'age_h': None, 'dropped': 0, 'why': ''}
+    batch = rows
+    if stamps:
+        newest = max(stamps)
+        cutoff = newest - timedelta(seconds=LATEST_BATCH_TOLERANCE_S)
+        cand = [x for x in rows
+                if (_ts(x.get('updated_at')) or newest) >= cutoff]
+        teams = {str(x.get('team_abbrev') or '').upper() for x in cand}
+        teams.discard('')
+        age_h = ((datetime.now(timezone.utc) - newest).total_seconds()
+                 / 3600.0)
+        meta.update({'newest': newest.isoformat(), 'batch_rows': len(cand),
+                     'batch_teams': len(teams), 'age_h': round(age_h, 1)})
+        if len(teams) >= MIN_BATCH_TEAMS and len(cand) >= MIN_BATCH_ROWS:
+            batch, meta['filtered'] = cand, True
+        else:
+            meta['why'] = (f'newest batch has {len(cand)} rows / '
+                           f'{len(teams)} teams, under the '
+                           f'{MIN_BATCH_ROWS}/{MIN_BATCH_TEAMS} floor')
+
+    def _dedupe(src):
+        best = {}
+        for x in src:
+            team = ABBREV.get(str(x.get('team_abbrev') or '').upper())
+            if not team:
+                continue
+            k = (team, _key(x.get('player_name')))
+            u = _ts(x.get('updated_at')) or datetime.min.replace(
+                tzinfo=timezone.utc)
+            if k not in best or u > best[k][0]:
+                best[k] = (u, x)
+        return {k: v[1] for k, v in best.items()}
+
+    kept = _dedupe(batch)
+    if meta['filtered']:
+        # What the old behaviour would have carried, so the drop is visible
+        # and a REAL absence falling out is never silent.
+        allrows = _dedupe(rows)
+        meta['dropped_rows'] = [
+            (t, str(r.get('player_name')),
+             str(r.get('updated_at'))[:10])
+            for (t, pk), r in sorted(allrows.items())
+            if (t, pk) not in kept
+            and str(r.get('status') or '').upper() in ('OUT', 'O')]
+        meta['dropped'] = len(meta['dropped_rows'])
+    return kept, len(rows), meta
 
 
 def main():
@@ -219,7 +311,7 @@ def main():
                     help='upcoming window to enrich')
     a = ap.parse_args()
 
-    inj, raw_n = latest_injuries()
+    inj, raw_n, meta = latest_injuries()
     imp = build_importance()
     today = (datetime.now(timezone.utc) - timedelta(hours=4)).date()
     until = (today + timedelta(days=a.days)).isoformat()
@@ -227,6 +319,24 @@ def main():
     print('=== NBA injuries -> game context ===')
     print(f'  nba_injuries: {raw_n} rows -> {len(inj)} after dedupe to latest '
           f'per (team, player)')
+    if meta['filtered']:
+        print(f"  current report: pull {str(meta['newest'])[:19]} "
+              f"({meta['age_h']}h old) · {meta['batch_rows']} rows across "
+              f"{meta['batch_teams']} teams")
+        print(f"  {meta['dropped']} standing OUT(s) dropped as NOT in that "
+              f"pull — ESPN clears a returning player by removing him, so "
+              f"his last OUT row would otherwise stand forever")
+        if meta['age_h'] is not None and meta['age_h'] > MAX_BATCH_AGE_H:
+            print(f"  ⚠ that pull is {meta['age_h']}h old (> "
+                  f"{MAX_BATCH_AGE_H}h). Absences are being read from a "
+                  f"STALE report — check nba_injuries_pull.py before "
+                  f"trusting tonight's board.")
+    else:
+        print(f"  ⚠ RECENCY FILTER SKIPPED: {meta['why'] or 'no stamps'}. "
+              f"Using every player's newest row regardless of age, so a "
+              f"returned player may still read as OUT. A truncated pull "
+              f"must not CLEAR absences — reading a depleted team as "
+              f"healthy is the worse error.")
     print(f'  importance built for {len(imp)} players from '
           f'nba_player_game_logs (uses the real `started` flag)')
 
@@ -315,6 +425,27 @@ def main():
             print(f'    ✗ {g["game_id"]}: {pr.status_code} {pr.text[:120]}')
 
     print(f'\n{"[DRY] would write" if not a.apply else "✓ wrote"} {wrote} rows')
+    if meta.get('dropped_rows'):
+        print(f"\n  dropped as not in the current report "
+              f"({meta['dropped']}) — last stamp shown. A STARTER here is "
+              f"worth a look: it means ESPN cleared him, so he should be "
+              f"playing tonight.")
+        # Newest stamp FIRST. An October drop is certain -- the player has
+        # played twenty games since. A drop stamped today or yesterday is
+        # the only one that could be ESPN's list flickering rather than a
+        # clearing, so it is the one an operator must see. Measured
+        # 2026-12-17: 70 of 83 drops had already PLAYED after their last
+        # OUT stamp, 13 could not be confirmed either way, and exactly ONE
+        # of those 13 was a starter (Jalen Duren, stamped 12-16).
+        for team, player, stamp in sorted(meta['dropped_rows'],
+                                          key=lambda r: r[2], reverse=True):
+            m = imp.get(_key(player)) or {}
+            star = (' <- STARTER' if (m.get('start_rate', 0.0)
+                                      >= START_RATE_MIN
+                                      and m.get('games', 0) >= MIN_GAMES)
+                    else '')
+            print(f"      {stamp}  {team:<24} {str(player)[:26]:<28}"
+                  f"{m.get('ppg', 0.0):5.1f}ppg{star}")
     if n_unknown:
         print('\n  OUT players with no game logs (not counted — logged for '
               'root cause):')

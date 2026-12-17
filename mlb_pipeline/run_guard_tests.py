@@ -545,6 +545,18 @@ SUITES = [
      [sys.executable, 'test_watchdog_crash_is_not_a_pass.py']),
     ('reads: an unscored read is not a pass',
      [sys.executable, 'test_unscored_read_is_not_a_pass.py']),
+    # 2026-12-17 · both halves of what Andy caught by not believing the
+    # owner-card report: a player ESPN has dropped from the feed is not
+    # out (82 of 161 standing OUTs were stale), and a card that can time
+    # only SOME of its picks gets no lock (it locked 6:40 PM ET while its
+    # own POTD tipped at 6:00).
+    ('a dropped-from-feed player is not out; a half-timed card has no lock',
+     [sys.executable, 'test_stale_out_is_not_an_absence.py']),
+    # card_lock_banner carries its own self-test and was never registered,
+    # so a time-bomb assertion in it (starts_at vs a hardcoded 12-14) went
+    # red on 12-15 and nobody saw it until 12-17.
+    ('card lock banner self-test',
+     [sys.executable, 'card_lock_banner.py']),
 ]
 
 
