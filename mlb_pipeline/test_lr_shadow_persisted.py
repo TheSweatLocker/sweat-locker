@@ -144,9 +144,38 @@ check(SRC.count('shadow_only.append((ctx, pp, _shadow_add))') == 2,
 # ------------------------------------------- the write changes no pick
 # The shadow write merges onto the STORED pp, so tier/side/label/sub come
 # from the row and cannot be altered by this path.
-check('merged = dict(pp)' in SRC and 'merged.update(add)' in SRC,
-      'the shadow write merges onto the stored pick, so no tier, side, '
-      'label or conviction can change through it')
+# 2026-12-16 . THIS PIN WENT STALE AND UNSAFE ON THE SAME DAY.
+# It required the literal `merged = dict(pp)` as the proxy for "merges onto
+# the stored pick". That proxy held only by accident: the path was once
+# reachable ONLY from `before == after`, where pp could not differ from the
+# row. The gate chain MUTATES pp IN PLACE (apply_pick_gates_post_pass.py
+# ~372 -- "pp and the returned new are the SAME object"), so the moment the
+# refused-change exit started feeding this loop, `dict(pp)` could carry the
+# very pick the lock had just refused and PATCH it through a door labelled
+# "changing no pick" -- evidence in the log, a side flip in the database.
+#
+# So the guarantee is asserted DIRECTLY now, in three parts, and the old
+# spelling is BANNED rather than required. This is the same reasoning the
+# --shadow-only note below already records: pinning a spelling makes a test
+# that fails on a safe refactor and passes on an unsafe one with the same
+# words.
+_shadow_tail = SRC.split('---- shadow-only rows')[-1]
+# The ban is tested against _code, not SRC: the note in the post-pass
+# QUOTES `merged = dict(pp)` to explain why it is wrong, and a ban that
+# fires on its own documentation is the dead-sentinel bug this file
+# already guards against above
+# ([[feedback_a_handler_sentinel_is_not_a_dead_expression]]).
+check('merged = dict(stored)' in _shadow_tail
+      and not any('merged = dict(pp)' in ln for ln in _code),
+      'the shadow write merges onto a FRESH READ of the stored pick, never '
+      'onto pp -- the gate chain mutates pp in place')
+check('if k in SHADOW_KEYS' in _shadow_tail,
+      'and it merges ONLY the shadow keys, so a polluted `add` cannot carry '
+      'a tier or a side in with it')
+check('_identity(merged) != _identity(stored)' in _shadow_tail
+      and "merged.get('tier') != stored.get('tier')" in _shadow_tail,
+      'and identity AND tier are asserted equal before the PATCH, so no '
+      'tier, side, label or conviction can change through it')
 check("json={'primary_play': merged}" in SRC,
       'the shadow write sends the merged pick')
 check('pick_locked_at' not in SRC.split('---- shadow-only rows')[-1],
@@ -182,9 +211,24 @@ _pickblk = _pickblk[:_pickblk.index("grand['needs_void']")]     if "grand['needs
 check('if not args.apply:' in _pickblk and 'continue' in _pickblk,
       'and inside it the WRITE itself still requires --apply, so a dry run '
       'classifies without touching a row')
-check('if args.apply and changed and args.shadow_only:' in SRC,
+# 2026-12-16 . THE MIRROR OF THE PIN ABOVE, STALE FOR THE MIRROR REASON.
+# This required `if args.apply and changed and args.shadow_only:`. The line
+# is now `if changed and args.shadow_only:` so that a DRY RUN also reports
+# what it withheld and -- the actual 12-16 bug -- so that the branch KEEPS
+# the LR shadow of a withheld change instead of discarding it with the
+# change. (Rangers @ Flyers was the one NHL game of four carrying no
+# `_lr_ml_shadow`, because nhl_pipeline is the workflow that runs with the
+# flag.) Dropping `args.apply` widens REPORTING, not writing: the shadow
+# PATCH is separately gated, which the third check below pins.
+check('if changed and args.shadow_only:' in SRC
+      or 'if args.apply and changed and args.shadow_only:' in SRC,
+      'there is a --shadow-only branch for the withheld pick changes')
+check('[shadow-only]' in SRC and 'NOT written' in SRC,
       'and it SAYS how many pick changes it withheld, rather than '
       'silently skipping them')
+check('if args.apply and shadow_only:' in SRC,
+      'and the shadow PATCH itself still requires --apply, so a dry run '
+      'writes nothing')
 
 # ----------------------------------------------- the counters are honest
 check("grand['shadow_rows']" in SRC and "grand['shadow_written']" in SRC,
