@@ -543,6 +543,8 @@ SUITES = [
      [sys.executable, 'test_lr_shadow_persisted.py']),
     ('watchdog: a crashed check is not a pass',
      [sys.executable, 'test_watchdog_crash_is_not_a_pass.py']),
+    ('reads: an unscored read is not a pass',
+     [sys.executable, 'test_unscored_read_is_not_a_pass.py']),
 ]
 
 

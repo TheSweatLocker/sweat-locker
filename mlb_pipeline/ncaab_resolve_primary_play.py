@@ -1058,10 +1058,16 @@ def _load_games(game_date: date) -> list:
     # the wiring break was invisible in the output and would have starved
     # the weekly refit of the very number it exists to measure
     # ([[feedback_zero_rows_is_a_wiring_error]]).
+    # `primary_play` is selected because the publication-freeze branch now
+    # scores the pick ALREADY IN the row (2026-12-17). Without it in this
+    # list `g.get('primary_play')` reads None on every game and the rescue
+    # below silently does nothing -- the same unselected-column trap this
+    # file already carries twice
+    # ([[feedback_a_gate_reading_an_unselected_column_always_passes]]).
     fields = ('game_id,home_team,away_team,projected_spread,projected_total,'
               'close_spread,close_total,open_spread,open_total,'
               'close_home_ml,close_away_ml,game_time_et,is_neutral_site,'
-              'adj_em_gap,home_adj_em,away_adj_em,'
+              'adj_em_gap,home_adj_em,away_adj_em,primary_play,'
               'signal_confluence_net,mc_probabilities,panel_prediction')
     r = requests.get(
         f'{SB}/rest/v1/ncaab_game_context?select={fields}'
@@ -1165,6 +1171,72 @@ def _write(game_id, result: dict) -> bool:
     return r.status_code in (200, 204)
 
 
+def _conviction_for_pp(g: dict, pp: dict) -> int | None:
+    """Calibrated conviction for the pick ALREADY IN the context row.
+
+    == 2026-12-17 · A FROZEN PICK IS NOT AN UNSCORED ONE ==================
+    The publication freeze below is correct about the PICK and says nothing
+    about the SCORE, but it `continue`d before writing either -- so a game
+    whose pick was published while `primary_play` still held the context
+    builder's bare blob could never acquire a conviction. Measured on
+    12-16: conviction NULL on 31 of 42 NCAAB reads that carry a real side,
+    market and line, against 0 of 41 on NBA/NFL/NCAAF. The app reads a
+    missing conviction as a refusal (`conv = jr.conviction || 0`, then
+    `isPass = conv <= 0`) and renders NO PLAY over a pick we have already
+    published a receipt for.
+
+    This scores the blob that is LIVE IN THE ROW, not the pick the resolver
+    wanted instead. That matters: on a frozen game the resolver's own
+    candidate is a DIFFERENT bet (it wanted `Under 134.5` where
+    `Coppin St. +21.5` is published), so its `_cal_conviction` describes
+    something nobody can bet. `sync_jerry_reads_from_ctx` echoes this same
+    blob into `jerry_reads.call_*`, so scoring it is what keeps the number
+    and the pick describing one thing.
+
+    Returns None rather than a default when the market is unknown or the
+    price is absent -- a missing conviction must never become an invented
+    one ([[feedback_falsy_zero_invented_a_tier_and_a_confidence]]).
+    """
+    try:
+        import ncaab_conviction as _nc
+    except ImportError:
+        return None
+    mk = str((pp or {}).get('type') or '').strip().lower()
+    side = (pp or {}).get('side')
+    if not side:
+        return None
+    od = opp = None
+    if mk == 'ml' and str(side).upper() in ('HOME', 'AWAY'):
+        _hm = (g.get('close_home_ml') if g.get('close_home_ml') is not None
+               else g.get('home_ml_close'))
+        _aw = (g.get('close_away_ml') if g.get('close_away_ml') is not None
+               else g.get('away_ml_close'))
+        od, opp = ((_hm, _aw) if str(side).upper() == 'HOME' else (_aw, _hm))
+    elif mk in ('rl', 'spread', 'total'):
+        # Same two-way -110 assumption the calibration block above makes,
+        # and flagged the same way in `_cal_source`.
+        od = opp = -110
+    else:
+        return None
+    _res = _nc.p_win(g, mk, side, line=(pp or {}).get('line'),
+                     odds=od, opp_odds=opp)
+    return _nc.conviction(_res['p'])
+
+
+def _patch_primary_play(game_id, pp: dict) -> bool:
+    """PATCH primary_play alone -- never sweat_score or sweat_tier.
+
+    The freeze path must not move the tier: `enforce_pick_lock` guards
+    side/market/team, not tier, so writing a tier here would slip a real
+    change past a branch whose whole purpose is to refuse one.
+    """
+    r = requests.patch(
+        f'{SB}/rest/v1/ncaab_game_context'
+        f'?game_id=eq.{requests.utils.quote(str(game_id), safe="")}',
+        headers=H_WRITE, json={'primary_play': pp}, timeout=15)
+    return r.status_code in (200, 204)
+
+
 def _same_bet(a, b) -> bool:
     """True when two picks are the SAME BET at a possibly different number.
 
@@ -1239,6 +1311,7 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
     n_pub_same = 0
     n_started = 0
     n_published = 0
+    n_conv = 0
     for g in games:
         # A started game's pick is a record of what we published, not a
         # candidate for re-scoring. See _has_started.
@@ -1683,6 +1756,29 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
                       f'{", ".join(sorted(set(str(p["label"]) for p in _pub)))}'
                       f' on '
                       f'{", ".join(sorted(set(str(p["surface"]) for p in _pub)))}')
+                # The PICK is frozen. The SCORE is not -- see
+                # _conviction_for_pp. Only ever ADDS a conviction to a blob
+                # that has none; it never overwrites one, and never touches
+                # side, type, line or label.
+                _live = g.get('primary_play')
+                if (isinstance(_live, dict) and _live.get('side')
+                        and _live.get('conviction') is None):
+                    _lc = _conviction_for_pp(g, _live)
+                    if _lc is not None:
+                        _upd = dict(_live)
+                        _upd['conviction'] = _lc
+                        _upd['_conviction_basis'] = 'calibrated_probability'
+                        _upd['_conviction_model'] = 'ncaab_conviction/2026-11-13'
+                        _upd['_conviction_on'] = 'published_pick_frozen'
+                        if dry_run:
+                            n_conv += 1
+                            print(f'      [DRY] would score the frozen pick '
+                                  f'{str(_live.get("label") or _live.get("type"))!r} '
+                                  f'at conviction {_lc} (was unscored)')
+                        elif _patch_primary_play(g['game_id'], _upd):
+                            n_conv += 1
+                            print(f'      scored the frozen pick at '
+                                  f'conviction {_lc} (was unscored)')
                 continue
 
         tier_counts[result['sweat_tier']] = tier_counts.get(result['sweat_tier'], 0) + 1
@@ -1707,6 +1803,9 @@ def run(game_date: Optional[date] = None, dry_run: bool = False) -> int:
     if n_pub_same:
         print(f'  · {n_pub_same} game(s) are published and still the SAME bet — '
               f'line allowed to track the market')
+    if n_conv:
+        print(f'  · {n_conv} frozen pick(s) given the conviction they were '
+              f'missing — pick itself untouched')
     print(f'  ✓ {n_ok} rows resolved; tier breakdown: {tier_counts}')
     return n_ok
 

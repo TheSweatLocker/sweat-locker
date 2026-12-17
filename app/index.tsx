@@ -16355,8 +16355,28 @@ setJerryHistory(prev => {
   // the 5 badge/prose contradictions fixed in d7f803fa. Treating 0 as a
   // pass here closes the display half of that class permanently, rather
   // than relying on the writer always winning the race.
+  // ══ 2026-12-17 · "NOT SCORED" IS NOT "DECLINED" ═══════════════════════
+  // The rule above is right about an explicit 0 and wrong about a MISSING
+  // conviction, because `jr.conviction || 0` collapses the two. Measured
+  // 12-16: 31 of 42 NCAAB reads carrying a real side, market AND line had
+  // conviction NULL and so rendered NO PLAY — over picks we had already
+  // published a receipt for (Coppin St. +21.5, Under 145.5, ...). NBA,
+  // NFL and NCAAF: 0 of 41, so this was NCAAB-shaped and invisible
+  // elsewhere.
+  //
+  // Server side it is deliberate, not a bug: ncaab_resolve_primary_play
+  // omits conviction rather than invent one when it cannot score a pick
+  // ([[feedback_falsy_zero_invented_a_tier_and_a_confidence]] — the
+  // `|| 55` that shipped a LEAN at "55% confidence" onto 58 cards). So
+  // BOTH halves were defensible and the defect only existed where they
+  // compose. The client is the half that must change: absence means "we
+  // did not score this", which is not the engine declining the bet.
+  //
+  // An explicit 0 still passes, so the 2026-09-22 class above stays shut.
+  // Unscored with NO side is still a pass — there is nothing to show.
+  const convNotScored = jr.conviction === null || jr.conviction === undefined;
   const isPass = String(jr.call_market || '').toLowerCase() === 'pass'
-                 || conv <= 0;
+                 || (convNotScored ? !jr.call_side : conv <= 0);
   // 2026-09-01 ROOT-CAUSE FIX (Padres/Reds "Okay + Play" badge conflict):
   // Jerry chip color used to derive from jr.conviction thresholds
   // INDEPENDENT of the strip's tier chip (which uses TIER_COLOR[pp.tier]).
@@ -16473,7 +16493,12 @@ setJerryHistory(prev => {
           </View>
         ) : (
           <View style={{backgroundColor:chipColor + '22',borderColor:chipColor + '44',borderWidth:1,paddingHorizontal:8,paddingVertical:2,borderRadius:6}}>
-            <Text style={{color:chipColor,fontWeight:'800',fontSize:11}}>{badgeText} · {conv}</Text>
+            {/* 2026-12-17: an unscored read shows its CALL and no number.
+                `· 0` is the "why would there be a zero" chip Andy caught on
+                2026-09-22, and printing it for a pick that was simply never
+                scored would re-open that exact complaint from the other
+                side. */}
+            <Text style={{color:chipColor,fontWeight:'800',fontSize:11}}>{convNotScored ? badgeText : `${badgeText} · ${conv}`}</Text>
           </View>
         )}
         {isAmRead && (
@@ -16670,8 +16695,15 @@ setJerryHistory(prev => {
   // engine declining the bet and offering it on the same card. The chip
   // reached that state through its own fallback branch, which only
   // checked `conviction != null`, and 0 is not null.
+  // 2026-12-17: kept BYTE-FOR-BYTE in step with `isPass` above, including
+  // the unscored carve-out. The 09-22 note is about these two drifting
+  // apart; changing only one of them reopens that same contradiction
+  // mirrored — the badge offering a take while the chip suppresses it.
+  const _jrConvNotScored = jr?.conviction === null || jr?.conviction === undefined;
   const _jrIsPass = String(jr?.call_market || '').toLowerCase() === 'pass'
-                    || Number(jr?.conviction ?? 0) <= 0;
+                    || (_jrConvNotScored
+                          ? !jr?.call_side
+                          : Number(jr?.conviction ?? 0) <= 0);
   // 2026-09-06 PAYWALL GATE — tier chips carry the actual pick label
   // ("Boston Red Sox ML", "Over 7.5"), so surfacing them for free
   // users leaks the pick. Instead render a generic "🔒 Pro" chip when
