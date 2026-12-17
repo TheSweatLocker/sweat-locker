@@ -1727,6 +1727,7 @@ def _compose_other_sport_sides(rows: list, sport: str,
               f'already published elsewhere: '
               f'{len(_flip_need & _already_published)}')
     picks = []
+    dropped_unactionable = 0
     for g in rows:
         pp = g.get('primary_play') or {}
         if not isinstance(pp, dict): continue
@@ -1751,6 +1752,24 @@ def _compose_other_sport_sides(rows: list, sport: str,
         # that's handled at render, not composition.
         if (pp.get('type') or '').lower() == 'pass':
             dropped_pass += 1
+            continue
+        # ══ 2026-12-17 · A WITHDRAWN OR FLOOR PICK IS NOT A CANDIDATE ═══
+        # `_unactionable` has been stamped on withdrawn picks since
+        # 2026-11-05 and this file never read it; the COVERAGE demotion
+        # that came with it only ranks a pick last, it does not exclude
+        # one. ncaab_floor_read now also publishes a deliberate thin
+        # direction so the app is never blank, which MUST NOT be eligible
+        # here. See posted_market_gate.refuses_card_placement.
+        try:
+            from posted_market_gate import refuses_card_placement as _rcp
+            _no, _why = _rcp(pp)
+        except Exception:                                      # noqa: BLE001
+            _no, _why = False, None
+        if _no:
+            dropped_unactionable += 1
+            if dropped_unactionable <= 5:
+                print(f"    refused {g.get('away_team')} @ "
+                      f"{g.get('home_team')}: {_why}")
             continue
         # ══ 2026-10-09 · NO NCAAF TOTALS ON THE SHARP ══════════════════
         # Three independent measurements, not one thin sample:
@@ -2351,6 +2370,7 @@ def _compose_other_sport_sides(rows: list, sport: str,
     _drops = {
         'LEAN': dropped_lean, 'chalky-STRONG': dropped_chalk,
         'no-play': dropped_pass, 'anchor': dropped_anchor,
+        'unactionable/floor': dropped_unactionable,
         'no-price': dropped_no_price, 'no-edge': dropped_no_edge,
         'incoherent': dropped_incoherent,
         'lr-conflict': dropped_lr_conflict,

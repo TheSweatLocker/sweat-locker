@@ -557,6 +557,14 @@ SUITES = [
     # red on 12-15 and nobody saw it until 12-17.
     ('card lock banner self-test',
      [sys.executable, 'card_lock_banner.py']),
+    # 2026-12-17 · ANDY: "I can't stress enough of training the engine/jerry
+    # reads to have a take on every game ... something has to give". The
+    # engine was silent on 23.7% of games with every input present, and
+    # 94.2% of the totals it DID pick were UNDER -- the model's own -4.60
+    # offset wearing a read's clothes. Both halves pinned together, because
+    # fixing the silence without the noise just publishes more of it.
+    ('every game gets a take, and a take is not a bet',
+     [sys.executable, 'test_every_game_gets_a_take.py']),
 ]
 
 

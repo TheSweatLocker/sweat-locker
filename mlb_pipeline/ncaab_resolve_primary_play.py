@@ -906,6 +906,43 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
         if _alts:
             primary_play['_ensemble_all_markets'] = _alts
 
+    # ══ 2026-12-17 · A HOLDOUT MUST NOT BLANK THE READ ════════════════
+    # ANDY: "I can't stress enough of training the engine/jerry reads to
+    # have a take on every game ... something has to give, every day its
+    # excuses on why it can't be done."
+    #
+    # This resolver is NCAAB's SECOND engine. It overwrites whatever
+    # ncaab_game_context.compute_primary_play wrote, and its documented
+    # demotion "<2 lens agreement -> primary_play = None (holdout)" blanks
+    # the row. Measured tonight: the 12-18 rebuild produced a side on 24 of
+    # 24 games, 13 of them floor reads -- and after this resolver ran,
+    # **13 of 24 were back to primary_play = None**, the same 13. A fix in
+    # one of two writers is not a fix ([[feedback_fix_every_writer_to_the_
+    # table]]); it is a fix that lasts until the next cron step.
+    #
+    # The floor rule is IMPORTED, not copied, for the same reason
+    # ncaab_spread_candidate was moved out of compute_primary_play: two
+    # copies of a rule are two rules that drift. A holdout now degrades to
+    # the engine's own thin read -- COVERAGE, `_unactionable`, never
+    # bettable -- instead of to silence, and says which it did.
+    if primary_play is None:
+        try:
+            from ncaab_game_context import (ncaab_floor_read,
+                                            ncaab_total_edge_centre)
+            _c = ncaab_total_edge_centre(ctx.get('game_date'))
+            _te = (round(float(total_edge) - float(_c), 2)
+                   if (total_edge is not None and _c is not None)
+                   else total_edge)
+            _fl = ncaab_floor_read(ctx, spread_edge, _te, _c)
+            if _fl:
+                _fl['_holdout_floor'] = ('lens agreement under 2 — the '
+                                         'resolver held out, so the '
+                                         'engine read stands')
+                primary_play = _fl
+        except Exception as _e:                                # noqa: BLE001
+            print(f'    floor-read fallback raised {type(_e).__name__}: '
+                  f'{_e} — row keeps its holdout')
+
     return {
         'sweat_score': int(score),
         'sweat_tier': tier,

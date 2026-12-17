@@ -210,14 +210,31 @@ def spread_type_tests() -> int:
                   bool(ph) and ph.get('type') == 'spread'
                   and ph.get('line') == 3.0))
 
-    # Below threshold -> no spread pick, falls through.
+    # Below threshold -> no BETTABLE spread pick.
+    # ══ 2026-12-17 · THIS CASE CHANGED BY DIRECTION, NOT BY DRIFT ══════
+    # It used to assert `not (ps and type == 'spread')` -- i.e. SILENCE on
+    # a sub-2.0 edge. Andy, twice: "jerry read should have a take
+    # regardless then we promote our bets ones via features like POTD,
+    # ladder, Sweat card, the sharp". compute_primary_play returned None on
+    # 50 of 333 games (15.0%) with every input present, so silence was the
+    # thresholds talking, not the data. A floor read now fires. What must
+    # STILL hold -- and is what this case now pins -- is that it can never
+    # be mistaken for a pick: COVERAGE, `_unactionable` set, `_floor_read`
+    # set, signal_floor 0. See ncaab_floor_read.
     with contextlib.redirect_stdout(io.StringIO()):
         # edge = proj + close = 43.0 + (-44.5) = -1.5 -> AWAY (the dog),
         # magnitude 1.5, under the 2.0 threshold. (-43.0 would be an edge of
         # -87.5, which is what this case asserted by mistake at first.)
         ps = G.compute_primary_play(ctx(43.0, -44.5))
-    cases.append(('an edge under 2.0 does not produce a spread pick',
-                  not (ps and ps.get('type') == 'spread')))
+    cases.append(('a sub-2.0 edge still yields a READ, not silence',
+                  bool(ps) and bool(ps.get('side'))))
+    cases.append(('and that read is a FLOOR read, never a pick',
+                  bool(ps) and ps.get('_floor_read') is True
+                  and ps.get('tier') == 'COVERAGE'
+                  and bool(ps.get('_unactionable'))
+                  and ps.get('signal_floor') == 0))
+    cases.append(('the floor read still refuses the favourite side',
+                  bool(ps) and ps.get('side') == 'AWAY'))
 
     cases.append(('the cap constant is COVERAGE',
                   G.NCAAB_SPREAD_TIER_CAP == 'COVERAGE'))

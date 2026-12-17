@@ -1088,7 +1088,20 @@ def upsert_jerry_read(*, sport: str, game_id: str, game_date: str,
         'call_side': parsed.get('call_side'),
         'call_line': parsed.get('call_line'),
         'call_odds_est': None,
-        'conviction': parsed.get('conviction') or 0,
+        # ══ 2026-12-17 · UNSCORED IS NOT ZERO ══════════════════════════
+        # `or 0` collapsed "nobody has scored this yet" into "scored at
+        # zero", and the client reads `conviction <= 0` as a REFUSAL. So a
+        # read carrying a real side, line and label rendered NO PLAY: three
+        # on the 12-18 slate (SIUE +12.5, Over 148.5, Under 154.5) while
+        # sync_jerry_reads_from_ctx, writing the same rows, correctly wrote
+        # NULL. Same defect class as the one fixed earlier today, one
+        # writer over
+        # ([[feedback_a_present_but_empty_column_fails_silently]]):
+        # absence has to stay absent, because the client now distinguishes
+        # the two and only a genuine 0 means refused.
+        'conviction': (parsed.get('conviction')
+                       if isinstance(parsed.get('conviction'), (int, float))
+                       else None),
     }
     # ══ 2026-10-06 · A PUBLISHED CALL IS A HISTORICAL FACT ══
     # This upsert targets on_conflict=sport,game_id,game_date, so every

@@ -2111,6 +2111,7 @@ def fetch_football_picks(today: str,
         _skipped_past = 0
         _skipped_wrong_et_date = 0
         _skipped_preseason = 0
+        _skipped_unactionable = 0
         for row in rows or []:
             # Per-sport start-time column. NFL/NCAAF use kickoff_utc, NHL
             # commence_time, NBA commence_time_utc, and MLB carries none of
@@ -2159,6 +2160,25 @@ def fetch_football_picks(today: str,
                 try: pp = json.loads(pp)
                 except Exception: pp = {}
             if not isinstance(pp, dict): continue
+            # ══ 2026-12-17 · WITHDRAWN AND FLOOR PICKS ARE NOT ELIGIBLE ══
+            # `_unactionable` appears in this file exactly once -- in a
+            # COMMENT at ~2681 -- and was never read, so the posted-market
+            # gate's withdrawals have been relying on the COVERAGE demotion
+            # alone since 11-05. _TIER_RANK_CARD scores COVERAGE at 1, not
+            # 0, so that only ranks them last. ncaab_floor_read now also
+            # publishes a deliberate thin direction so the app is never
+            # blank; it must not be a candidate here.
+            try:
+                from posted_market_gate import refuses_card_placement as _rcp
+                _no, _why = _rcp(pp)
+            except Exception:                                  # noqa: BLE001
+                _no, _why = False, None
+            if _no:
+                _skipped_unactionable += 1
+                if _skipped_unactionable <= 5:
+                    print(f'    sweat: refused {row.get("away_team")} @ '
+                          f'{row.get("home_team")} — {_why}')
+                continue
             tier = str(pp.get('tier') or '').upper()
             # ══ ADMIT A FLIP INSIDE THE BAND, EVEN AT LEAN ══════════════
             # 2026-10-25. The STRONG+ floor left the Sweat Card EMPTY on an
@@ -2672,6 +2692,10 @@ def fetch_football_picks(today: str,
             print(f'  ⏭  {sport} sweat: skipped {_skipped_wrong_et_date} not-tonight games (ET play date mismatch)')
         if _skipped_preseason:
             print(f'  🚫 {sport} sweat: dropped {_skipped_preseason} PRESEASON game(s) — not bettable')
+        if _skipped_unactionable:
+            print(f'  🚫 {sport} sweat: dropped {_skipped_unactionable} '
+                  f'withdrawn/floor pick(s) — the read stays visible on the '
+                  f'game card, it is just not a candidate here')
     # ══ 2026-12-01 · THE NCAAB ENGINE IS NOW THE SOURCE OF ITS SIDES ══
     # Until today `ncaab_game_context.engine_score` was written on every
     # unplayed game by a scheduled job and read by NOTHING but a watchdog.

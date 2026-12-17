@@ -1001,6 +1001,115 @@ def revalidate_total_play(ctx, pp=None, tol=TOTAL_LINE_TOLERANCE):
 
 
 
+# ══ 2026-12-17 · THE TOTAL READ WAS 94% UNDER, AND THAT IS THE MODEL ═════
+# ANDY: "I can't stress enough ... it needs to be able to read signals
+# better. Something has to give every day, its excuses on why it can't be
+# done."
+#
+# He is right and the number is damning. Over 1,954 context rows
+# (2026-11-01..12-17) this file's compute_primary_play returned:
+#
+#     total UNDER   711  36.4%        spread AWAY  563  28.8%
+#     NO PLAY       464  23.7%        spread HOME  122   6.2%
+#     ml HOME        49   2.5%        total OVER    44   2.3%
+#
+# **94.2% of every total pick is an UNDER** (711 of 755). That is not a
+# read of 755 games. `projected_total - close_total` has median -4.60 and
+# is negative on 85.2% of 1,835 rows: the projection sits ~4.6 points below
+# market as a constant, so `abs(total_edge) >= 3.0` mostly measures the
+# OFFSET. Rule 2's own note already saw one night of this ("it does not
+# find five edges -- it restates one calibration bias five times") and
+# capped the tier instead of fixing the signal.
+#
+# CENTRING IT IS WORTH REAL ACCURACY, graded on final scores, walk-forward
+# (trailing median from games strictly BEFORE each date, n>=30):
+#
+#     RAW       edge >= 3   n=1184   588-596   49.66%
+#     CENTRED   edge >= 3   n= 876   450-426   51.37%     +1.71pp
+#
+# and the side split goes 94.2% UNDER -> 50.0% (447/447 on a 7-day window).
+# Breakeven is 52.38%, so this is NOT a bettable total and the COVERAGE cap
+# stays exactly where it is. What changes is that the read now says
+# something about the game instead of about the model.
+#
+# ══ AND THE SAME TREATMENT MAKES THE SPREAD WORSE ════════════════════════
+# Measured the identical way, same games, same walk-forward median:
+#
+#     spread RAW      all n=968  48.86%   DOG n=590  50.34%
+#     spread CENTRED  all n=979  47.50%   DOG n=456  48.46%
+#
+# So the spread edge is NOT centred. Its -0.89 median is carrying something;
+# removing it costs 1.36pp overall and 1.88pp on the dog side, which is the
+# only cell this sport has ever had near breakeven. One correction, applied
+# per signal because it was measured per signal -- a single rule for "the
+# edges" would have quietly cost more than it gained
+# ([[feedback_measure_the_feature_at_its_writer_not_the_nearest_table]]).
+NCAAB_TOTAL_CENTRE_DAYS = 7
+NCAAB_TOTAL_CENTRE_MIN_N = 30
+_TOTAL_CENTRE_CACHE: dict = {}
+
+
+def ncaab_total_edge_centre(game_date, fetch=None):
+    """Trailing median of (projected_total - close_total), or None.
+
+    WALK-FORWARD BY CONSTRUCTION: only games with `game_date <` the slate's
+    own date are read, so a centre computed for tonight never contains
+    tonight. This repo has paid for the other kind more than once
+    ([[feedback_check_computed_at_before_backtesting_a_column]]).
+
+    Returns None -- and callers then use the RAW edge -- when fewer than
+    NCAAB_TOTAL_CENTRE_MIN_N prior games are available. Failing open to
+    today's behaviour is the right default for a correction: a thin median
+    is a worse estimate of the offset than no correction at all, and an
+    early-season slate has nothing to centre on.
+    """
+    if not game_date:
+        return None
+    key = str(game_date)[:10]
+    if key in _TOTAL_CENTRE_CACHE:
+        return _TOTAL_CENTRE_CACHE[key]
+    centre = None
+    try:
+        import datetime as _dt
+        import statistics as _st
+        d0 = _dt.date.fromisoformat(key)
+        lo = (d0 - _dt.timedelta(days=NCAAB_TOTAL_CENTRE_DAYS)).isoformat()
+        if fetch is None:
+            def fetch(**params):
+                r = requests.get(f'{SUPABASE_URL}/rest/v1/ncaab_game_context',
+                                 headers=READ_HEADERS, params=params,
+                                 timeout=30)
+                return r.json() if r.status_code == 200 else []
+        rows = fetch(select='projected_total,close_total,open_total',
+                     game_date=f'gte.{lo}',
+                     **{'and': f'(game_date.lt.{key})'}, limit='4000')
+        vals = []
+        for x in (rows or []):
+            ct = x.get('close_total')
+            if ct is None:
+                ct = x.get('open_total')
+            if x.get('projected_total') is None or ct is None:
+                continue
+            try:
+                vals.append(float(x['projected_total']) - float(ct))
+            except (TypeError, ValueError):
+                continue
+        if len(vals) >= NCAAB_TOTAL_CENTRE_MIN_N:
+            centre = round(_st.median(vals), 2)
+            print(f'    total-edge centre for {key}: {centre:+.2f} '
+                  f'(median of {len(vals)} prior games, '
+                  f'{NCAAB_TOTAL_CENTRE_DAYS}d)')
+        else:
+            print(f'    total-edge centre for {key}: NOT APPLIED — only '
+                  f'{len(vals)} prior games (< {NCAAB_TOTAL_CENTRE_MIN_N}); '
+                  f'reads fall back to the RAW edge')
+    except Exception as e:                                     # noqa: BLE001
+        print(f'    total-edge centre raised {type(e).__name__}: {e} — '
+              f'reads fall back to the RAW edge')
+    _TOTAL_CENTRE_CACHE[key] = centre
+    return centre
+
+
 def ncaab_spread_candidate(ctx, spread_edge=None):
     """The NCAAB spread read, as ONE definition both writers call.
 
@@ -1074,7 +1183,122 @@ def ncaab_spread_candidate(ctx, spread_edge=None):
         return None, None
 
 
-def compute_primary_play(ctx, alias_map=None):
+def ncaab_floor_read(ctx, spread_edge=None, total_edge=None,
+                     total_centre=None):
+    """The read of last resort: a DIRECTION, tiered so it cannot be bet.
+
+    == 2026-12-17 · WHY A THRESHOLD DOES NOT BELONG ON THE READ PATH ====
+    ANDY, twice: "jerry read should have a take regardless then we promote
+    our bets ones via features like POTD, ladder, Sweat card, the sharp",
+    and then "I can't stress enough ... something has to give every day".
+
+    Measured on 333 context rows (12-08..12-17): compute_primary_play
+    returned None on 50 of them, 15.0%. **The inputs were never missing.**
+    All 50 carried both a spread and a total:
+
+        |spread edge| < 2.0, and |total edge| < 3.0      37
+        spread edge >= 2.0 but the FAVOURITE side        13
+        either input absent                               0
+
+    So the silence was made entirely by the thresholds. A threshold on the
+    READ path conflates "no confident view" with "no view": the engine
+    always holds a direction, because a projection against a posted number
+    IS one. The gating belongs on the BET path, where it already lives and
+    is already measured -- COVERAGE plus `_unactionable` keeps a pick out
+    of the records, off the cards and out of market_edge_map.
+
+    WHAT IT WILL NOT DO. It will not manufacture the one side that is
+    measured to lose. The favourite spread stays refused (44.8% on n=422,
+    ~3 SE under breakeven), and when the spread points there the read falls
+    to the total, whose sign exists on every one of these games. And the
+    total it falls to is the CENTRED one -- falling to the raw edge would
+    have produced UNDER on 27 of these 50 against OVER on 9, which is the
+    -4.60 offset wearing a read's clothes.
+
+    THE REASON STRINGS STATE A FACT, NOT AN INEQUALITY. They used to read
+    "|total edge| 3.60 < 3.0" -- false, because this function has a SECOND
+    caller: ncaab_resolve_primary_play invokes it on a lens HOLDOUT, where
+    the edge can sit above the rule's own bar and still not be published.
+    A reason that asserts a comparison it never made is the kind of text
+    that gets quoted back as evidence.
+
+    This is a READ, not an edge. Nothing here is claimed to be profitable;
+    at these magnitudes (median |spread| 1.35, |total| 1.60) it is not even
+    measured. It exists so the app shows what the engine thinks, which is
+    the thing that was missing.
+    """
+    close_spread = ctx.get('close_spread')
+    if close_spread is None:
+        close_spread = ctx.get('open_spread')
+    close_total = ctx.get('close_total') or ctx.get('open_total')
+    home_team = ctx.get('home_team') or 'Home'
+    away_team = ctx.get('away_team') or 'Away'
+
+    def _mark(pp, why):
+        pp['tier'] = NCAAB_SPREAD_TIER_CAP          # COVERAGE
+        pp['_floor_read'] = True
+        # The established "visible but never bettable" marker, not a new
+        # word -- consistency_watchdog, market_edge_map and the card
+        # builders all already honour it, and inventing a tier is how a
+        # display label became a gating one once before
+        # ([[feedback_a_display_label_became_a_gating_tier]]).
+        pp['_unactionable'] = f'floor read: {why}'
+        try:
+            from sweat_dates import et_today as _et
+            pp['_unactionable_at'] = _et()
+        except Exception:                                      # noqa: BLE001
+            pass
+        pp['signal_floor'] = 0
+        return pp
+
+    # 1. the spread, DOG side only -- any magnitude
+    if spread_edge is not None and close_spread is not None:
+        try:
+            _cs = float(close_spread)
+        except (TypeError, ValueError):
+            _cs = None
+        if _cs is not None:
+            side = 'HOME' if spread_edge > 0 else 'AWAY'
+            home_is_fav = _cs < 0
+            backing_fav = ((side == 'HOME' and home_is_fav)
+                           or (side == 'AWAY' and not home_is_fav))
+            if not backing_fav:
+                team = home_team if side == 'HOME' else away_team
+                line = _cs if side == 'HOME' else -_cs
+                return _mark({
+                    'type': 'spread',
+                    'side': side,
+                    'line': round(line, 1),
+                    'label': f'{team} {line:+g}',
+                    'sub': (f'Thin read — model {abs(spread_edge):.1f} off '
+                            f'the number, below what the spread rule '
+                            f'publishes. Dog side; not a bet.'),
+                }, f'spread edge {abs(spread_edge):.2f}, not selected by '
+                   f'the spread rule')
+
+    # 2. the total, CENTRED -- the spread either agreed with the market or
+    #    pointed at the favourite
+    if total_edge is not None and close_total is not None:
+        side = 'OVER' if total_edge > 0 else 'UNDER'
+        return _mark({
+            'type': 'total',
+            'side': side,
+            'line': close_total,
+            'label': f'{side.title()} {close_total}',
+            'sub': (f'Thin read — {abs(total_edge):.1f} off the model\'s '
+                    + (f'own {float(total_centre):+.1f} baseline'
+                       if total_centre is not None else 'projection')
+                    + ', below what the total rule publishes. Not a bet.'),
+        }, f'total edge {abs(total_edge):.2f}, not selected by the total '
+           f'rule')
+
+    # 3. nothing numeric to read. On live data this has never fired, but a
+    #    game with no spread AND no total genuinely has no read, and
+    #    inventing one would be the fabrication this is meant to avoid.
+    return None
+
+
+def compute_primary_play(ctx, alias_map=None, total_centre=None):
     """Analog of mlb_game_context.compute_primary_play. Spreads/totals/ML
     only (no NCAAB props in v1).
 
@@ -1119,8 +1343,16 @@ def compute_primary_play(ctx, alias_map=None):
     proj_total = ctx.get("projected_total")
     close_total = ctx.get("close_total") or ctx.get("open_total")
     total_edge = None
+    total_edge_raw = None
     if proj_total is not None and close_total is not None:
-        total_edge = round(float(proj_total) - float(close_total), 2)
+        total_edge_raw = round(float(proj_total) - float(close_total), 2)
+        # See NCAAB_TOTAL_CENTRE_DAYS. `total_centre` is the trailing
+        # median of this same quantity over PRIOR games; subtracting it
+        # turns "the model is 4.6 under the market, as always" into "this
+        # game is N points off where the model usually sits". None means
+        # too few prior games, and then the raw edge is used unchanged.
+        total_edge = (round(total_edge_raw - float(total_centre), 2)
+                      if total_centre is not None else total_edge_raw)
 
     # ── 2026-11-18 · AN OUT-OF-BAND MONEYLINE IS NOT SELECTED ──────────
     # See NCAAB_ML_JUICE_MAX. Column names are tried in the order the
@@ -1290,13 +1522,19 @@ def compute_primary_play(ctx, alias_map=None):
             "line": close_total,
             "label": f"{side} {close_total}",
             "sub": (f"Model projects {ctx.get('projected_total'):.1f} vs market "
-                    f"{close_total} ({total_edge:+.1f}) — INFO ONLY: NCAAB "
+                    f"{close_total} ({total_edge_raw:+.1f} raw"
+                    + (f", {total_edge:+.1f} vs the model's own "
+                       f"{float(total_centre):+.1f} baseline"
+                       if total_centre is not None else "")
+                    + f") — INFO ONLY: NCAAB "
                     f"totals measured {'45.5% in the 155-165 band' if (close_total is not None and 155 <= float(close_total) < 165) else '49.4%'} "
                     f"vs 52.38% breakeven, and this projection has no graded record"),
             "signal_floor": 72,
             "_total_cap": {"from": "STRONG", "to": NCAAB_TOTAL_TIER_CAP,
                            "basis": "ncaab 2024-25 n=5027: UNDER 49.38%, "
                                     "155-165 band 45.49% n=576 CI[41.5,49.6]"},
+            "_total_centre": total_centre,
+            "_total_edge_raw": total_edge_raw,
         }
 
     # 3. STRONG ML — moderate confluence + meaningful spread edge
@@ -1324,9 +1562,20 @@ def compute_primary_play(ctx, alias_map=None):
             "side": side.upper(),
             "line": close_total,
             "label": f"{side} {close_total}",
-            "sub": f"Model {ctx.get('projected_total'):.1f} vs line {close_total}",
+            "sub": (f"Model {ctx.get('projected_total'):.1f} vs line "
+                    f"{close_total} ({total_edge:+.1f}"
+                    + (" centred)" if total_centre is not None else " raw)")),
             "signal_floor": 60,
+            "_total_centre": total_centre,
+            "_total_edge_raw": total_edge_raw,
         }
+
+    # ══ 5. THE FLOOR READ — there is always a take ════════════════════
+    # See ncaab_floor_read. Returns None only when the game carries no
+    # number at all to read, which on live data is never.
+    _floor = ncaab_floor_read(ctx, spread_edge, total_edge, total_centre)
+    if _floor:
+        return _floor
 
     return None
 
@@ -1558,7 +1807,12 @@ def build_context_row(event, team_stats, alias_map, stored_orientation=None):
         "sweat_score": sweat,
         "sweat_tier": tier,
     }
-    row["primary_play"] = compute_primary_play(row, alias_map)
+    # The total-edge centre is per-DATE and cached, so this is one query
+    # per slate, not one per game. Passed rather than looked up inside
+    # compute_primary_play so that function stays pure and testable.
+    row["primary_play"] = compute_primary_play(
+        row, alias_map,
+        total_centre=ncaab_total_edge_centre(row.get("game_date")))
     # A suppression only counts as a WITHDRAWAL if it actually left us with
     # no pick. When the engine fell through to a total and picked one, the
     # ml suppression did its job and the lock has nothing to release.

@@ -136,6 +136,42 @@ def market_is_posted(ctx_row: dict, market) -> tuple[bool, str]:
                    'the books do not carry it' % (m, '/'.join(cols)))
 
 
+def refuses_card_placement(pick: dict):
+    """(True, why) when this pick must never reach a betting surface.
+
+    == 2026-12-17 · `_unactionable` WAS WRITTEN AND NEVER READ ==========
+    `pick_is_actionable` below has withdrawn picks since 2026-11-05 by
+    stamping `_unactionable` and demoting the tier to COVERAGE. Measured
+    today: **neither card builder reads that key.** It appears in
+    generate_sweat_card.py exactly once, inside a COMMENT, and not at all
+    in generate_sharp_card.py. The demotion was doing all the work alone --
+    and it cannot, because `_TIER_RANK_CARD` scores COVERAGE at 1, not 0,
+    so a withdrawn pick is merely ranked last rather than excluded. Every
+    NCAAB pick is COVERAGE by cap, and NCAAB picks do reach the cards.
+
+    So the marker gets a reader. Two keys, one meaning:
+      `_unactionable`  the posted-market gate withdrew it (no quote), or
+                       ncaab_floor_read built it as a thin direction.
+      `_floor_read`    specifically the floor read -- a take the engine
+                       publishes so the app is never blank, explicitly not
+                       an edge (ncaab_game_context.ncaab_floor_read).
+
+    Read at the candidate intake of BOTH builders, because a gate on one
+    surface is how `Boston Celtics -12.5` reached the Sharp on 11-08 after
+    the Sweat Card had refused it by name in the same run
+    ([[feedback_gate_at_source_not_just_scorer]]).
+    """
+    if not isinstance(pick, dict):
+        return False, None
+    if pick.get('_floor_read'):
+        return True, (f'floor read — {pick.get("_unactionable") or "thin"}; '
+                      f'a direction for the app, never a bet')
+    _u = pick.get('_unactionable')
+    if _u:
+        return True, f'withdrawn: {_u}'
+    return False, None
+
+
 def pick_is_actionable(pick: dict, ctx_row: dict,
                        sport: str = None) -> tuple[bool, str]:
     """Can a subscriber actually place this pick? (ok, reason).
