@@ -2206,9 +2206,32 @@ def write_alert(alert: dict, run_date: str, dry_run: bool = False) -> None:
         print(f'    ✗ write failed {r.status_code}: {r.text[:150]}')
 
 
-def resolve_stale_alerts(active_check_names: set, run_date: str,
+def resolve_stale_alerts(passed_check_names: set, run_date: str,
                          dry_run: bool = False) -> None:
-    """Mark alerts as resolved if their check passed this run."""
+    """Resolve an alert only when ITS OWN check ran this pass and returned
+    clean.
+
+    ══ 2026-12-16 · RESOLVED BY ABSENCE, WHICH IS NOT THE SAME THING ══
+    The predicate was `check_name not in active_check_names` under the
+    docstring "resolved if their check passed this run". Absence from the
+    active set is not a pass. Two populations are also absent:
+
+      * a check that CRASHED (see run_all's except branch), and
+      * every check this script does not own.
+
+    watchdog_alerts is SHARED with consistency_watchdog.py, which writes to
+    it and never resolves anything. So this sweep silently cleared all of
+    its alerts on every run. Measured over 30 days:
+
+        watchdogs.py's own 23 checks :  102/289 = 35% resolved, median 19.9h
+        consistency_watchdog's checks:   61/61  = 100% resolved, median 1.2h
+
+    61 of 61, inside roughly one 2-hourly cycle, whether or not the problem
+    was still there. `--check X` had the same shape at larger scale: it
+    resolved the other 22.
+
+    Resolving only what actually ran and passed fixes all three at once.
+    """
     if dry_run: return
     # Get all unresolved alerts
     r = requests.get(f'{SB}/rest/v1/watchdog_alerts',
@@ -2216,20 +2239,26 @@ def resolve_stale_alerts(active_check_names: set, run_date: str,
         headers=H_READ, timeout=10)
     unresolved = r.json() if r.status_code == 200 else []
     for a in (unresolved if isinstance(unresolved, list) else []):
-        if a.get('check_name') not in active_check_names:
-            # Passed this run — resolve
+        if a.get('check_name') in passed_check_names:
+            # Ran this pass and came back clean — resolve
             requests.patch(f'{SB}/rest/v1/watchdog_alerts?id=eq.{a["id"]}',
                 headers=H_WRITE,
                 json={'resolved_at': datetime.now(timezone.utc).isoformat()},
                 timeout=10)
 
 
-def run_all(dry_run: bool = False, only: Optional[str] = None) -> int:
-    """Returns count of tripped alerts. Exit code = 2 on any CRITICAL,
-    1 on WARNING+, 0 clean."""
+def run_all(dry_run: bool = False, only: Optional[str] = None):
+    """Returns (max_severity_rank, crashed_check_names).
+
+    rank: 3 CRITICAL, 2 WARNING, 1 INFO, 0 clean.
+    crashed: checks that RAISED and therefore reported nothing. A crash is
+    not a pass -- see the note in the except branch below.
+    """
     run_date = _et_today()
     print(f'=== watchdogs · {run_date} · dry={dry_run} ===\n')
     active: set = set()
+    passed: set = set()
+    crashed: list = []
     max_severity_rank = 0
     severity_rank = {'INFO': 1, 'WARNING': 2, 'CRITICAL': 3}
     checks = [c for c in CHECKS if only is None or c.__name__ == f'check_{only}']
@@ -2242,9 +2271,36 @@ def run_all(dry_run: bool = False, only: Optional[str] = None) -> int:
         try:
             result = check()
         except Exception as e:
+            # ══ 2026-12-16 · A CRASHED CHECK IS NOT A PASS ═══════════════
+            # This branch printed one line and `continue`d, which did three
+            # things the docstring and the 08-20 exit policy both promised
+            # it would not. All three measured, not reasoned:
+            #
+            #   1. rank was never raised, so the process exited 0 AND the
+            #      summary printed "✅ all N checks passed" with N crashed.
+            #   2. no alert row was written, so NOTHING anywhere recorded
+            #      that the check had not run.
+            #   3. the name never entered the set handed to the resolve
+            #      sweep, so the check's OUTSTANDING alert was marked
+            #      RESOLVED -- a crash erased the very finding it existed
+            #      to re-confirm.
+            #
+            # The 08-20 policy note already reads "Exit 0 unless a CRITICAL
+            # trips OR A CHECK ITSELF COULDN'T RUN". The second clause was
+            # never implemented. It is now.
             print(f'  ⚠️  {name}: check raised {type(e).__name__}: {e}')
+            print(f'  !! {name}: DID NOT RUN — its state is UNKNOWN, not '
+                  f'clean ({type(e).__name__}: {e})', file=sys.stderr)
+            crashed.append(name)
+            write_alert({'check_name': name, 'severity': 'CRITICAL',
+                         'message': (f'check did not run — '
+                                     f'{type(e).__name__}: {e}'),
+                         'detail': {'crashed': True,
+                                    'exception': type(e).__name__}},
+                        run_date, dry_run=dry_run)
             continue
         if result is None:
+            passed.add(name)
             print(f'  ✓  {name}: clean')
             continue
         active.add(result['check_name'])
@@ -2253,12 +2309,16 @@ def run_all(dry_run: bool = False, only: Optional[str] = None) -> int:
         print(f'  {icon}  {sev:8s} {name}: {result["message"]}')
         write_alert(result, run_date, dry_run=dry_run)
         max_severity_rank = max(max_severity_rank, severity_rank.get(sev, 0))
-    resolve_stale_alerts(active, run_date, dry_run=dry_run)
-    if not active:
+    # Only the checks that RAN AND CAME BACK CLEAN may resolve anything.
+    resolve_stale_alerts(passed, run_date, dry_run=dry_run)
+    if crashed:
+        print(f'\n🚨 {len(crashed)}/{len(checks)} checks DID NOT RUN: '
+              f'{", ".join(crashed)}')
+    if not active and not crashed:
         print(f'\n✅ all {len(checks)} checks passed')
-    else:
+    elif active:
         print(f'\n⚠️  {len(active)}/{len(checks)} checks tripped')
-    return max_severity_rank
+    return max_severity_rank, crashed
 
 
 def main():
@@ -2268,7 +2328,7 @@ def main():
     ap.add_argument('--fail-on-warning', action='store_true',
                     help='Exit non-zero on WARNING too (for on-demand runs only)')
     args = ap.parse_args()
-    rank = run_all(dry_run=args.dry_run, only=args.check)
+    rank, crashed = run_all(dry_run=args.dry_run, only=args.check)
     # 2026-08-20: exit-code policy revised. Prior design exited 1 for any
     # WARNING → GitHub Actions marked the workflow "failed" on every run
     # because signal_source_dark is a persistent WARNING waiting on the
@@ -2277,9 +2337,16 @@ def main():
     # only job is to CHECK. Exit 0 unless a CRITICAL trips or a check
     # itself couldn't run. --fail-on-warning flag preserved for
     # manual/dev runs where you want the exit code to bubble severity.
+    #
+    # 2026-12-16: "or a check itself couldn't run" is now actually wired.
+    # It was in this note for four months and in no line of code.
+    if crashed:
+        print(f'\n!! {len(crashed)} check(s) did not run: '
+              f'{", ".join(crashed)} — exiting non-zero because their state '
+              f'is unknown, not clean', file=sys.stderr)
     if args.fail_on_warning:
-        sys.exit(2 if rank == 3 else 1 if rank >= 1 else 0)
-    sys.exit(2 if rank == 3 else 0)
+        sys.exit(2 if (rank == 3 or crashed) else 1 if rank >= 1 else 0)
+    sys.exit(2 if (rank == 3 or crashed) else 0)
 
 
 if __name__ == '__main__':

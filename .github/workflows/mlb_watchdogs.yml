@@ -5,7 +5,22 @@ name: MLB Watchdogs
 # watchdog_alerts table. Every check here catches a real leak the
 # user has personally been the alerting layer for.
 #
-# Exit codes: 0 = clean, 1 = warning/info, 2 = critical
+# Exit codes: 0 = clean OR warning OR info, 2 = a CRITICAL tripped or a
+# check could not run. There is NO exit 1 here: the 08-20 policy in
+# watchdogs.py main() moved WARNING to exit 0 precisely so a persistent
+# warning could not red the run, and `1` is reachable only under the
+# --fail-on-warning flag, which this workflow does not pass.
+#
+# 2026-12-16: that is a correction. This comment used to read
+# "0 = clean, 1 = warning/info, 2 = critical", describing the policy the
+# same commit REMOVED, and it stayed wrong for four months. It was read in
+# preference to the code and produced a false diagnosis ("six red runs a
+# day, every one a warning") before anybody checked main(). Measured
+# instead: watchdogs.py's own checks put it at exit 2 on 29 of 31 days,
+# driven by record_discontinuity (20d), reads_missing_near_kickoff (17d),
+# sharp_source_dropped (17d), coverage_audit (10d) and
+# locked_pick_line_drift (9d). The red X is real and it is CRITICALs.
+#
 # GitHub Actions surfaces exit != 0 as a red X — see the run tab.
 
 on:

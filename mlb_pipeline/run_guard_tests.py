@@ -541,6 +541,8 @@ SUITES = [
     # gate reading an absent key and admitting candidates UNCHECKED.
     ('LR shadow persisted by the post-pass',
      [sys.executable, 'test_lr_shadow_persisted.py']),
+    ('watchdog: a crashed check is not a pass',
+     [sys.executable, 'test_watchdog_crash_is_not_a_pass.py']),
 ]
 
 
