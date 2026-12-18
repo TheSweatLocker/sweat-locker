@@ -64,6 +64,32 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
 CTX_TABLE = {
     'MLB': 'mlb_game_context', 'NFL': 'nfl_game_context',
     'NCAAF': 'ncaaf_game_context', 'NCAAB': 'ncaab_game_context',
+}
+
+# ══ 2026-12-17 · FOOTBALL LINES ARE CAPTURED DAYS BEFORE THE GAME ═══════
+# The line_history lookback used to start at {game_date}T00:00Z, which is
+# right for a sport that posts and plays the same day. Football does not:
+# measured 2026-12-17, a 12-30 bowl game already had captures stamped
+# 12-18T04:16, and a 12-26 date joined 5/5 context games but found
+# **0 line_history rows** inside the window -- so NCAAF showed 978 context
+# rows with a close spread and ZERO with its price, and every NCAAF spread
+# and total ROI was computed at an assumed -110.
+#
+# Widening is safe rather than sloppy for two measured reasons:
+#   1. line_history game_id embeds its own date (`ncaaf_20261219_Away_Home`),
+#      and rows are grouped BY game_id, so a wider window cannot mix one
+#      game's prices into another's.
+#   2. best_prices() keeps only the LATEST capture per (market, side, book),
+#      so the price that survives is the one closest to kickoff -- the
+#      actual close -- not the oldest in the window.
+#
+# Post-kickoff contamination is not a risk here either: the football
+# pullers gate on is_pregame(), so football line_history holds pre-kickoff
+# captures only. NCAAB/NBA/NHL keep the old same-day window (0), where
+# captures DO land after tip (51.8% of NCAAB spread captures) and a wider
+# window would reach them.
+LOOKBACK_DAYS = {
+    'NFL': 21, 'NCAAF': 21,
     'NBA': 'nba_game_context', 'NHL': 'nhl_game_context',
 }
 
@@ -216,6 +242,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--sport', default='NCAAB', choices=list(CTX_TABLE))
     ap.add_argument('--date', default=None, help='YYYY-MM-DD (default ET today)')
+    ap.add_argument('--lookback-days', type=int, default=None,
+                    help='days before game_date to scan line_history '
+                         '(default: 21 for football, 0 elsewhere)')
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('--self-test', action='store_true')
     a = ap.parse_args()
@@ -230,6 +259,28 @@ def main() -> int:
 
     if a.sport == 'NCAAB':
         from ncaab_team_resolver import resolve
+    elif a.sport == 'NCAAF':
+        # ══ 2026-12-17 · THE SECOND HALF OF THE NCAAF PRICE GAP ══
+        # Widening the lookback got 15,552 rows to the join and still wrote
+        # nothing: every game landed in `no_context_row`. line_history's
+        # `matchup` carries Odds API FULL names ("Minnesota Golden Gophers
+        # @ UCF Knights") while ncaaf_game_context stores canonical short
+        # names ("Minnesota", "UCF"), and NCAAF's resolver here was the
+        # identity function -- so nothing could ever match.
+        #
+        # ncaaf_team_aliases already holds the mapping (2,871 variants) and
+        # ncaaf_odds_pull.load_alias_map already reads it; reusing that is
+        # one query and no new source of truth. A name already canonical
+        # passes through unchanged.
+        from ncaaf_odds_pull import load_alias_map
+        _ncaaf_aliases = load_alias_map()
+        print(f'  alias map: {len(_ncaaf_aliases)} name variants')
+
+        def resolve(n):
+            if not n:
+                return None
+            n = str(n).strip()
+            return (_ncaaf_aliases.get(n) or n) or None
     else:
         def resolve(n):
             return (str(n).strip() or None) if n else None
@@ -251,15 +302,52 @@ def main() -> int:
         idx.setdefault((hm, aw), (c, True))
     print(f'  context games {len(ctx)} · joinable {len(pairs)}')
 
+    back = (a.lookback_days if a.lookback_days is not None
+            else LOOKBACK_DAYS.get(a.sport, 0))
+    floor = (dt.datetime.strptime(date, '%Y-%m-%d')
+             - dt.timedelta(days=back)).strftime('%Y-%m-%d')
     lh = _page('line_history',
                {'sport': f'eq.{a.sport}',
-                'captured_at': f'gte.{date}T00:00:00',
+                'captured_at': f'gte.{floor}T00:00:00',
                 'market': 'in.(spread,total)'},
                'game_id,matchup,market,side,line,price,book,captured_at')
-    print(f'  line_history spread/total rows since {date}T00:00Z: {len(lh)}')
+    print(f'  line_history spread/total rows since {floor}T00:00Z '
+          f'(lookback {back}d): {len(lh)}')
+    # ══ 2026-12-17 · A WIDER WINDOW LETS A NAME KEY COLLIDE ═══════════
+    # Caught on the first --apply run: 2026-12-18 had 4 context games and
+    # wrote 5 patches. The join index below is keyed on (away, home) NAMES
+    # ONLY, so once the lookback spans more than one slate, a DIFFERENT
+    # date's game between the same two teams matches this date's context
+    # row and overwrites its price with the wrong game's number. With the
+    # old same-day window this was impossible, so widening the window
+    # without pinning the date would have quietly traded one bug for a
+    # worse one -- a wrong price reads as a real price.
+    #
+    # line_history's game_id embeds its own date (`ncaaf_20261226_A_B`), so
+    # the date is checked straight off the key. A game_id that does not
+    # have that shape is NOT dropped: the filter must never silently
+    # discard a sport whose keys are composed some other way.
+    _want_day = date.replace('-', '')
+
+    def _day_of(gid: str):
+        parts = str(gid or '').split('_')
+        for seg in parts[1:3]:
+            if len(seg) == 8 and seg.isdigit():
+                return seg
+        return None
+
     by_game = collections.defaultdict(list)
+    _offslate = 0
     for r in lh:
-        by_game[r.get('game_id')].append(r)
+        gid = r.get('game_id')
+        d = _day_of(gid)
+        if d is not None and d != _want_day:
+            _offslate += 1
+            continue
+        by_game[gid].append(r)
+    if _offslate:
+        print(f'  dropped {_offslate} line_history row(s) from other slates '
+              f'(game_id date != {_want_day})')
 
     stats = collections.Counter()
     patches = []

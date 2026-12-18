@@ -57,12 +57,18 @@ def _run(rows, stored):
             posted.append(kw.get('json')); return _Resp(201, [])
         @staticmethod
         def patch(url, **kw): return _Resp(204, [])
-    real = ctx.requests
+    # The freeze lives in close_line_freeze, which holds its OWN `requests`
+    # reference -- stubbing only the builder's left the guard talking to the
+    # network and silently taking its lookup-failure path.
+    import close_line_freeze as clf
+    real, real_clf = ctx.requests, clf.requests
     ctx.requests = _Req
+    clf.requests = _Req
     try:
         ctx.upsert_context(rows, dry_run=False)
     finally:
         ctx.requests = real
+        clf.requests = real_clf
     assert posted, 'upsert_context never POSTed'
     return posted[0]
 
@@ -102,6 +108,94 @@ out = _run([_live_row('sf_lac', '2026-12-18T01:16:15+00:00'),
 keysets = {frozenset(r.keys()) for r in out}
 check('all rows in the batch carry the same keys', len(keysets) == 1,
       f'{len(keysets)} distinct key sets')
+
+# ── the shared module directly: the NBA/NHL shape ────────────────────────
+# Those two builders never put the kickoff ON the row -- the column is
+# populated in the table by a different writer. If the guard trusted
+# row[kickoff_key] alone it would score a clean zero on both sports.
+import close_line_freeze as clf
+
+def _mod_run(rows, stored, status=200):
+    class _Req:
+        @staticmethod
+        def get(url, **kw): return _Resp(status, stored)
+    real = clf.requests
+    clf.requests = _Req
+    try:
+        return clf.freeze_started_close('nba_game_context', rows,
+                                        'http://stub', {},
+                                        kickoff_key='commence_time_utc',
+                                        verbose=False)
+    finally:
+        clf.requests = real
+
+print('== kickoff ONLY in the stored row (NBA/NHL): must still freeze ==')
+row = {'game_id': 'g1', 'home_team': 'BOS', 'away_team': 'WAS',
+       'close_spread': -23.5, 'close_spread_home_price': 324,
+       'close_total': 38.5}
+n = _mod_run([row], [{'game_id': 'g1',
+                      'commence_time_utc': '2026-12-18T01:16:15+00:00',
+                      'close_spread': -9.5, 'close_spread_home_price': -110,
+                      'close_total': 50.5}])
+check('froze despite no kickoff on the row', n == 1, f'froze {n}')
+check('close_spread restored', row['close_spread'] == -9.5, f"got {row['close_spread']!r}")
+check('price restored', row['close_spread_home_price'] == -110,
+      f"got {row['close_spread_home_price']!r}")
+
+print('== pregame per the stored kickoff: must NOT freeze ==')
+fut = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+row2 = {'game_id': 'g2', 'close_spread': -4.5, 'close_total': 220.5}
+n = _mod_run([row2], [{'game_id': 'g2', 'commence_time_utc': fut,
+                       'close_spread': -9.9, 'close_total': 9.9}])
+check('pregame left alone', n == 0, f'froze {n}')
+check('fresh close_spread kept', row2['close_spread'] == -4.5, f"got {row2['close_spread']!r}")
+
+print('== lookup FAILS: leave the pull alone, never guess ==')
+# The row must carry a PAST kickoff of its own, or this case passes for the
+# wrong reason: with no kickoff anywhere the guard bails one step earlier and
+# a missing looked_up check would go undetected (mutation MISSED, 2026-12-17).
+row3 = {'game_id': 'g3', 'close_spread': -23.5,
+        'commence_time_utc': '2026-12-18T01:16:15+00:00'}
+n = _mod_run([row3], {'message': 'boom'}, status=500)
+check('no freeze on a failed lookup', n == 0, f'froze {n}')
+check('close_spread untouched on failure', row3['close_spread'] == -23.5,
+      f"got {row3['close_spread']!r}")
+
+print('== MIXED slate: a finished game has no close_* keys of its own ==')
+# Once a game is over the Odds API drops it, so enrich_market writes no
+# close_* onto that row -- while a pregame sibling does. Key-union
+# normalization then sends the started row as an explicit NULL.
+gone = {'game_id': 'done', 'home_team': 'IND', 'away_team': 'POR'}
+live = {'game_id': 'soon', 'home_team': 'TOR', 'away_team': 'GSW',
+        'close_spread': -1.5, 'close_total': 221.5}
+n = _mod_run([gone, live],
+             [{'game_id': 'done',
+               'commence_time_utc': '2026-12-18T01:16:15+00:00',
+               'close_spread': -6.5, 'close_total': 219.5},
+              {'game_id': 'soon', 'commence_time_utc': fut,
+               'close_spread': None, 'close_total': None}])
+check('the finished game was frozen', n == 1, f'froze {n}')
+check('stored close restored onto a keyless row',
+      gone.get('close_spread') == -6.5, f"got {gone.get('close_spread')!r}")
+check('stored total restored too', gone.get('close_total') == 219.5,
+      f"got {gone.get('close_total')!r}")
+check('the pregame sibling kept its fresh pull',
+      live['close_spread'] == -1.5, f"got {live['close_spread']!r}")
+check('both rows now carry the same close keys',
+      {k for k in gone if k.startswith('close_')} ==
+      {k for k in live if k.startswith('close_')},
+      f"{sorted(k for k in gone if k.startswith('close_'))} vs "
+      f"{sorted(k for k in live if k.startswith('close_'))}")
+
+print('== close_columns picks up every naming family ==')
+cc = clf.close_columns({'close_spread': 1, 'close_puckline_home_price': 2,
+                        'home_ml_close': 3, 'close_price_book': 4,
+                        'projected_total': 5, 'home_ml_open': 6})
+check('finds close_* and *_ml_close', set(cc) == {
+      'close_spread', 'close_puckline_home_price', 'home_ml_close',
+      'close_price_book'}, f'got {cc}')
+check('does not touch projections or opens',
+      'projected_total' not in cc and 'home_ml_open' not in cc, f'got {cc}')
 
 print()
 if fails:

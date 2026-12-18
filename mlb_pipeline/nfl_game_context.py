@@ -2151,64 +2151,15 @@ def upsert_context(rows: list, dry_run: bool = False) -> int:
             print(f'  ⚠ open-preserve lookup failed ({_e}) — proceeding with fresh mirror')
 
     # ══ 2026-12-17 · A STARTED GAME HAS NO CLOSING LINE ═══════════════
-    #
-    # `is_pregame()` was written 2026-09-21 for exactly this hazard and
-    # its docstring says it outright: "a live line would be written
-    # straight into close_spread / close_total, which is the number
-    # grading compares against - so we would silently corrupt the closing
-    # line". Four PULLERS call it (nfl_odds_pull, ncaaf_odds_pull,
-    # ncaab_odds_pull, odds_pull_core). The three CONTEXT BUILDERS that
-    # write the same columns - this file, nba_game_context,
-    # nhl_game_context - never did. The guard was put on one of the two
-    # doors.
-    #
-    # It bit on 2026-12-17: the slate filter above deliberately keeps
-    # games that kicked off up to 6 HOURS ago (`_now_utc - 6h <= _ko`),
-    # so a build run at 04:09Z picked up SF @ LAC (kickoff 01:16Z) and
-    # wrote its IN-GAME line over the close: spread -9.5 -> -23.5 at
-    # +324/-478, total 50.5 -> 38.5 at +168/-226. The last pre-kickoff
-    # capture in line_history (00:56Z, 20 min out) had spread -9.5 -110
-    # and total 50.5 -109 on 4-6 books.
-    #
-    # Dropping started games from the slate would be the wrong fix - the
-    # -6h window is there so an in-progress game keeps its enrichment
-    # refreshed. Only the MARKET columns must freeze. So: for a started
-    # game, every close_* value is replaced by whatever is already
-    # stored, which is by construction the last pre-kickoff pull.
-    #
-    # The key is kept and set to the stored value rather than popped,
-    # even when that value is None: PostgREST batches a single INSERT
-    # from these dicts, so a row missing a key its siblings have is a
-    # schema mismatch for the whole batch. Writing None where None is
-    # already stored is a no-op; popping could 400 the slate.
-    _CLOSE_COLS = ('close_spread', 'close_total', 'close_home_ml',
-                   'close_away_ml', 'close_spread_home_price',
-                   'close_spread_away_price', 'close_total_over_price',
-                   'close_total_under_price')
+    # The guard, its measurement and the reason it restores rather than
+    # skips all live in close_line_freeze.py. Shared with nba_game_context
+    # and nhl_game_context, which had the identical unguarded door.
     try:
-        from odds_pull_core import is_pregame
-        _frozen = 0
-        for _rk in rows:
-            if is_pregame({'commence_time': _rk.get('kickoff_utc')}):
-                continue
-            _stored = existing_opens.get(_rk.get('game_id'))
-            if _stored is None:
-                # Never seen before AND already started: there is no close
-                # to preserve and the live line must not become one.
-                for _c in _CLOSE_COLS:
-                    if _c in _rk:
-                        _rk[_c] = None
-            else:
-                for _c in _CLOSE_COLS:
-                    if _c in _rk:
-                        _rk[_c] = _stored.get(_c)
-            _frozen += 1
-            print(f"  🔒 {_rk.get('away_team')}@{_rk.get('home_team')} has "
-                  f"started — close_* frozen at the last pre-kickoff pull")
-        if _frozen:
-            print(f'  🔒 froze market columns on {_frozen} started game(s)')
+        from close_line_freeze import freeze_started_close
+        freeze_started_close('nfl_game_context', rows, SB, H_READ,
+                             kickoff_key='kickoff_utc')
     except ImportError:
-        print('  ⚠ is_pregame unavailable — close_* NOT guarded this run')
+        print('  ⚠ close_line_freeze unavailable — close_* NOT guarded')
 
     # ══ 2026-09-27 · REFUSE A TOTAL THAT CANNOT BE REAL ══
     #

@@ -625,6 +625,27 @@ def enrich_market(rows: list[dict]) -> None:
         print('    A miss is a name or date mismatch between the NHL API '
               '(context) and the Odds API (results) — check NHL_NAME_ALIASES.')
 
+    # ══ 2026-12-17 · A STARTED GAME HAS NO CLOSING LINE ═══════════════
+    # This builder runs over a whole date's slate and writes close_puckline
+    # / close_total / close_home_ml / close_away_ml off the live feed with
+    # no kickoff test, so an evening run reaches games already in progress.
+    # Rationale and measurement: close_line_freeze.py.
+    #
+    # MUST precede the opening-line capture below: that mirrors close ->
+    # open on first sighting, so freezing afterwards would store an
+    # IN-GAME line as the opener, which is the one value that cannot be
+    # repaired later.
+    #
+    # The kickoff is NOT on the row here -- nhl_game_context.commence_time
+    # is populated by another writer -- so the guard reads it from the
+    # stored row. That is exactly why it does the lookup first.
+    try:
+        from close_line_freeze import freeze_started_close
+        freeze_started_close('nhl_game_context', rows, SB, H_READ,
+                             kickoff_key='commence_time')
+    except ImportError:
+        print('  ⚠ close_line_freeze unavailable — close_* NOT guarded')
+
     # ══ 2026-09-27 · CAPTURE THE OPENING LINE ══
     #
     # nhl_game_context has open_total / open_puckline / home_ml_open /

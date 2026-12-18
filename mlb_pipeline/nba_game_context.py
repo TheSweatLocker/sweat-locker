@@ -795,6 +795,24 @@ def preserve_opens(rows: list[dict]) -> None:
 
 def upsert(rows: list[dict], dry_run: bool = False) -> int:
     if not rows: return 0
+    # ══ 2026-12-17 · A STARTED GAME HAS NO CLOSING LINE ═══════════════
+    # enrich_market writes close_spread / close_total / the four prices
+    # straight off the live Odds API with no kickoff test, and this builder
+    # runs over a whole date's slate, so an evening run reaches games that
+    # already tipped. Rationale and measurement: close_line_freeze.py.
+    #
+    # MUST precede preserve_opens. That mirrors close -> open whenever no
+    # opener is on file, and the `freeze_opening_lines` DB trigger makes
+    # the first write the one that counts -- so freezing afterwards would
+    # leave an IN-GAME line stored as the opening line, permanently and
+    # unrepairably (see preserve_opens' own docstring).
+    try:
+        from close_line_freeze import freeze_started_close
+        freeze_started_close('nba_game_context', rows, SB, H_READ,
+                             kickoff_key='commence_time_utc')
+    except ImportError:
+        print('  ⚠ close_line_freeze unavailable — close_* NOT guarded')
+
     # Opens BEFORE the ensemble/date pass so the row carries them into the
     # same upsert. Must run after the market pull, which is where
     # close_spread/close_total are set.
