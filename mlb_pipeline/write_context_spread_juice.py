@@ -277,10 +277,47 @@ def main() -> int:
         print(f'  alias map: {len(_ncaaf_aliases)} name variants')
 
         def resolve(n):
+            # ══ RESOLVE TO A FIXED POINT, BOTH SIDES ══
+            # 2026-12-18. One game survived every other fix:
+            # 12-21 Appalachian State @ Middle Tennessee, which HAD a -112
+            # spread capture and still landed in `no_context_row`.
+            #
+            # The map is applied to the CONTEXT side as well as the
+            # matchup side, and a single hop is not symmetric:
+            #   matchup  'Appalachian State Mountaineers' -> 'Appalachian State'
+            #   context  'Appalachian State'              -> 'App State'
+            # because 'Appalachian State' is itself an alt_name of the
+            # canonical 'App State'. One hop from each side therefore ends
+            # on two DIFFERENT names and the join misses.
+            #
+            # Following the chain to a fixed point makes both sides agree:
+            # 'Appalachian State Mountaineers' -> 'Appalachian State' ->
+            # 'App State', and the context side -> 'App State' too. Names
+            # already canonical (no entry) are returned unchanged. The hop
+            # cap stops a cycle in the alias data from hanging the run.
+            # And the chain can CYCLE. ncaaf_team_aliases lists
+            # 'Appalachian State' -> 'App State' AND 'App State' ->
+            # 'Appalachian State', so no fixed point exists and simply
+            # capping the hops makes the answer depend on where you
+            # started (an even number of hops from the matchup side, an
+            # odd number from the context side -- the two sides landed on
+            # opposite members of the same cycle). On a cycle, both sides
+            # must agree on ONE representative, so take the
+            # lexicographically smallest member of the cycle.
             if not n:
                 return None
             n = str(n).strip()
-            return (_ncaaf_aliases.get(n) or n) or None
+            seen = [n]
+            while True:
+                nxt = _ncaaf_aliases.get(seen[-1])
+                if not nxt or nxt == seen[-1]:
+                    return seen[-1] or None
+                if nxt in seen:
+                    cycle = seen[seen.index(nxt):]
+                    return min(cycle) or None
+                seen.append(nxt)
+                if len(seen) > 12:          # pathological data; stop
+                    return seen[-1] or None
     else:
         def resolve(n):
             return (str(n).strip() or None) if n else None

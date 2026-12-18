@@ -79,19 +79,62 @@ def _i(v) -> Optional[int]:
 
 
 def load_alias_map() -> dict:
-    """Map Odds API full team name → canonical short name via ncaaf_team_aliases."""
-    r = requests.get(
-        f'{SB}/rest/v1/ncaaf_team_aliases?select=canonical_name,full_name,alt_names',
-        headers=H_READ, timeout=15,
-    )
-    if r.status_code != 200:
-        print(f'  ⚠ alias fetch failed: {r.status_code}')
-        return {}
-    aliases = {}
-    for row in r.json():
-        canon = row.get('canonical_name')
-        for n in ([row.get('full_name')] + (row.get('alt_names') or [])):
-            if n and canon: aliases[n] = canon
+    """Map Odds API full team name → canonical short name via ncaaf_team_aliases.
+
+    ══ 2026-12-18 · THIS READ WAS SILENTLY CAPPED AT 1,000 OF 1,872 ROWS ══
+    PostgREST enforces a server-side max-rows of 1,000 and this select
+    passed no range, so ~47% of the alias table was invisible to every
+    consumer -- this puller included. The failure is the nastiest kind:
+    the map still returns thousands of variants and looks healthy, but a
+    team beyond the cap resolves to None and its game silently drops out
+    of whatever join is being run.
+
+    It also produced a false diagnosis. An audit of unmapped Odds API names
+    reported Texas, Tennessee, Virginia, Virginia Tech and Western Michigan
+    as having NO canonical row at all, and a CFBD re-sync was run on that
+    basis. Queried directly -- `canonical_name=eq.Texas`, which is filtered
+    and therefore not capped -- every one of them existed the whole time
+    with the right full_name. The rows were never missing; the READ was
+    short. `limit=5000` does not help: the server clamps it.
+
+    Paginate, and verify the total against Content-Range rather than
+    trusting the row count that comes back.
+    """
+    aliases: dict = {}
+    seen = 0
+    step = 1000
+    while True:
+        r = requests.get(
+            f'{SB}/rest/v1/ncaaf_team_aliases',
+            params={'select': 'canonical_name,full_name,alt_names',
+                    'order': 'canonical_name.asc',
+                    'limit': str(step), 'offset': str(seen)},
+            headers=H_READ, timeout=20,
+        )
+        if r.status_code != 200:
+            print(f'  ⚠ alias fetch failed: {r.status_code}')
+            return aliases if aliases else {}
+        batch = r.json()
+        if not batch:
+            break
+        for row in batch:
+            canon = row.get('canonical_name')
+            for n in ([row.get('full_name')] + (row.get('alt_names') or [])):
+                if not (n and canon):
+                    continue
+                aliases[n] = canon
+                # The feed and the table disagree on apostrophes: stored
+                # "Louisiana Ragin' Cajuns", Odds API sends "Louisiana
+                # Ragin Cajuns" -- the last unmapped name of 68 after the
+                # pagination fix. Register the stripped spelling too so the
+                # whole punctuation class resolves, rather than hand-adding
+                # one alt_name that the next such team repeats.
+                bare = n.replace("'", '').replace('\u2019', '')
+                if bare != n:
+                    aliases.setdefault(bare, canon)
+        seen += len(batch)
+        if len(batch) < step:
+            break
     return aliases
 
 

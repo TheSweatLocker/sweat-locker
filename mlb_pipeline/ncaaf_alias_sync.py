@@ -128,6 +128,49 @@ def sync(dry_run: bool = False, fbs_only: bool = False) -> None:
     print(f'  breakdown: {by_class}')
     print(f'  deduped candidates: {len(rows)}')
 
+    # ══ 2026-12-18 · THE SYNC USED TO DESTROY HAND-ADDED ALIASES ═══════
+    # alt_names is rebuilt from CFBD alone and upserted with
+    # merge-duplicates, which REPLACES the stored array. Measured before
+    # this change: a plain run would have dropped 1,079 alt_names across
+    # 393 existing rows -- among them real alternates like "Southern
+    # Methodist Mustangs" -- while adding 872 new canonical rows. The
+    # adds are the point of the run; the drops are collateral, and they
+    # silently break the resolver for a name that works today.
+    #
+    # Several one-off patches have hand-seeded this table over the
+    # months (_add_fort_wayne_alias_1103, _haslam_alias_fix,
+    # _seed_ncaaf_missing_aliases_2026_09_03). A nightly refresher that
+    # erases them guarantees those fixes decay. So: UNION with what is
+    # already stored. CFBD remains the source for every other column.
+    try:
+        _cur = requests.get(
+            f'{SB}/rest/v1/ncaaf_team_aliases',
+            headers={k: v for k, v in H.items() if k != 'Prefer'},
+            params={'select': 'canonical_name,alt_names', 'limit': '10000'},
+            timeout=30)
+        if _cur.status_code == 200:
+            _stored = {x['canonical_name']: set(x.get('alt_names') or [])
+                       for x in _cur.json()}
+            _kept = 0
+            for r in rows:
+                prev = _stored.get(r['canonical_name'])
+                if not prev:
+                    continue
+                merged = prev | set(r.get('alt_names') or [])
+                if len(merged) > len(set(r.get('alt_names') or [])):
+                    _kept += len(merged) - len(set(r.get('alt_names') or []))
+                r['alt_names'] = sorted(merged)
+            print(f'  preserved {_kept} stored alt_name(s) the CFBD feed '
+                  f'does not carry')
+        else:
+            print(f'  ⚠ alt_names preserve lookup {_cur.status_code} — '
+                  f'ABORTING rather than overwrite stored aliases')
+            return
+    except Exception as _e:                                  # noqa: BLE001
+        print(f'  ⚠ alt_names preserve lookup failed ({_e}) — ABORTING '
+              f'rather than overwrite stored aliases')
+        return
+
     if dry_run:
         print(f'\n  [DRY] sample first 3 rows:')
         for r in rows[:3]: print(f'    {r}')
