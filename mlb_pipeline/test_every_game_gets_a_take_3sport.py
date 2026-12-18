@@ -175,6 +175,37 @@ def main() -> int:
     chk(rcp({'type': 'spread', 'side': 'HOME', '_floor_read': True})[0],
         '_floor_read alone is refused, without _unactionable')
 
+    print('\n6. and it reaches jerry_reads with NO score attached')
+    # The floor read sets no conviction. But the dual write only overrides
+    # `conviction` from primary_play, so when primary_play has none the
+    # field keeps whatever the LANGUAGE MODEL wrote. Read back on 12-18,
+    # eight NCAAB floor reads carried 50 and two carried 53 and 58 -- prose
+    # rendered as a score, on reads measured at roughly a coin flip.
+    from jerry_reads_dual_write import enforce_primary_play_alignment as E
+    _parsed = {'call_market': 'ml', 'call_side': 'HOME', 'call_line': None,
+               'call_text': 'NSH ML', 'conviction': 58,
+               'short_read': 'Nashville looks the better side here.'}
+    _fl = FR.build('NHL', {'home_team': 'NSH', 'away_team': 'WPG',
+                           'projected_spread': 0.17})
+    _out = E('NHL', dict(_parsed),
+             {'home_team': 'NSH', 'away_team': 'WPG', 'primary_play': _fl})
+    chk(_out.get('conviction') is None,
+        'a floor read is written with conviction NULL, not the LLM\'s 58 '
+        f'(got {_out.get("conviction")!r})')
+    chk(_out.get('conviction') != 0,
+        'and NULL rather than 0 -- zero already means "the engine WITHDREW '
+        'this pick", and a falsy zero renders as a confidence')
+    chk(_out.get('call_text') == 'NSH ML',
+        'while the take itself still ships')
+    _real = E('NHL', dict(_parsed),
+              {'home_team': 'NSH', 'away_team': 'WPG',
+               'primary_play': {'type': 'ml', 'side': 'HOME',
+                                'tier': 'COVERAGE', 'label': 'NSH ML',
+                                'conviction': 61}})
+    chk(_real.get('conviction') == 61,
+        'a REAL COVERAGE pick keeps its own conviction -- the rule targets '
+        f'floor reads only (got {_real.get("conviction")!r})')
+
     print(f'\n{len(FAILS)} FAILED' if FAILS else '\nALL PASS')
     return 1 if FAILS else 0
 
