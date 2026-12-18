@@ -565,6 +565,13 @@ SUITES = [
     # fixing the silence without the noise just publishes more of it.
     ('every game gets a take, and a take is not a bet',
      [sys.executable, 'test_every_game_gets_a_take.py']),
+    # 2026-12-17 · the same shape in UFC: 113 of 153 reads were a bare
+    # 'pass' while the snapshot beside them held model_pick_side,
+    # win_probability_pct and a conviction. The direction grades 50.0% on
+    # n=70, so the half that matters is the refusal -- the receipt builder
+    # skips ONLY call_market='pass' and would have cut 113 receipts.
+    ('a UFC pass still has a take, and it is not a bet',
+     [sys.executable, 'test_ufc_pass_still_has_a_take.py']),
 ]
 
 

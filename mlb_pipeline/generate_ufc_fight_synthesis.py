@@ -533,6 +533,57 @@ def upsert_read(fight: dict, parsed: dict, struct: dict,
     else:
         call_market = 'pass'; call_side = None
 
+    # ══ 2026-12-17 · A PASS THREW AWAY A VIEW THE MODEL ALREADY HELD ════
+    # ANDY: "I can't stress enough of training the engine/jerry reads to
+    # have a take on every game ... something has to give, every day its
+    # excuses on why it can't be done."
+    #
+    # Measured: 113 of 153 UFC reads (73.9%) were call_market='pass' with
+    # call_side NULL -- and **113 of 113 carried `model_pick_side`,
+    # `win_probability_pct` and a conviction** in the very snapshot written
+    # beside them, 103 of 113 a price too. The call_text even named the
+    # fighter ("Phillips ML", "Angela Hill ML"); the direction was in the
+    # row and the surface showed nothing. `ev_tier` is SKIP on all of them,
+    # so the PASS is an EV/price judgement, not an absence of a view --
+    # exactly the NCAAB shape, where a threshold sat on the READ path.
+    #
+    # WHICH SIDE, MEASURED. Graded against ufc_fight_results on settled
+    # passed fights (post-2026-07 only -- every row before that is
+    # winner='a', a backfill orientation artifact worth nothing):
+    #
+    #     model_pick_side      35-35   50.0%   n=70
+    #     ev_recommended_side  23-35   39.7%   n=58
+    #
+    # So the read carries the WIN-PROBABILITY model's pick, not the EV
+    # layer's, which chases price into dogs and is 10pp worse at picking
+    # winners. A coin flip is not an edge and nothing here claims it is --
+    # the conviction stays the model's own (8-32 on these rows, honestly
+    # thin) and `_floor_read` keeps it off every betting surface.
+    _floor_why = None
+    if call_market == 'pass':
+        _ms = str((struct or {}).get('model_pick_side') or '').upper()
+        _mf = (struct or {}).get('model_pick_fighter')
+        _wp = (struct or {}).get('win_probability_pct')
+        if _ms in ('A', 'B') and _mf:
+            call_market = 'fight'
+            call_side = _ms
+            _floor_why = (f'engine read only — EV tier '
+                          f'{(struct or {}).get("ev_tier") or "SKIP"}, '
+                          f'no publishable edge at this price')
+            parsed = dict(parsed or {})
+            parsed['call_text'] = (f'{_mf}'
+                                   + (f' ({float(_wp):.0f}% model)'
+                                      if _wp is not None else ''))
+            # The prose argued for a pass and no longer describes this row,
+            # the same rewrite the NFL and NCAAB promoters already do.
+            _sr = str(parsed.get('short_read') or '').strip()
+            if (not _sr) or 'pass' in _sr.lower()[:40] or 'insufficient' in _sr.lower():
+                parsed['short_read'] = (
+                    f'Model favours {_mf}'
+                    + (f' at {float(_wp):.1f}%' if _wp is not None else '')
+                    + '. Read only — the price does not support a bet, so '
+                      'this is not on the card.')[:2000]
+
     payload = {
         'sport': 'UFC',
         'game_id': gid,
@@ -546,7 +597,17 @@ def upsert_read(fight: dict, parsed: dict, struct: dict,
         'conviction': parsed.get('conviction'),
         'generated_at': datetime.now(timezone.utc).isoformat(),
         'prompt_version': PROMPT_VERSION,
-        'input_snapshot': struct,
+        # `_floor_read` rides in the snapshot because jerry_reads has no
+        # column for it and there is no DDL path here. Every consumer that
+        # must refuse it already selects input_snapshot:
+        # backfill_public_receipts (which otherwise skips ONLY
+        # call_market='pass' and would start cutting receipts on these) and
+        # the Sharp's UFC intake. Dawg needs no change -- its
+        # PLAYABLE_MARKETS is ('ml','rl') and never admits a fight.
+        'input_snapshot': ({**struct, '_floor_read': True,
+                            '_floor_read_why': _floor_why}
+                           if (_floor_why and isinstance(struct, dict))
+                           else struct),
     }
 
     # The price must be for the side we are BACKING, which on a FADE verdict
