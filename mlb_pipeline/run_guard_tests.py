@@ -561,6 +561,13 @@ SUITES = [
     # so the module covers the two college sports only. The suite also pins
     # the Sharp's SELECT: neither builder requested oddscrowd_snapshot when
     # this was written, and every behaviour check passes with it absent.
+    # 2026-12-17 · the scorecard's first run flagged NHL SPREAD as a playable
+    # 64.29% edge (n=280, z=+3.99). It was a hardcoded -110 break-even applied
+    # to the puck line, where a +1.5 dog is routinely -200; at the real price
+    # that bucket is 62.55% vs a 67.82% break-even, ROI -6.98%. Third time in
+    # one day the same trap faked a finding, so it is pinned.
+    ('the line-vs-close scorecard never calls a price a skill',
+     [sys.executable, 'test_line_vs_close_scorecard.py']),
     ('a college total siding with the money is refused',
      [sys.executable, 'total_money_fade.py']),
     ('card lock banner self-test',
