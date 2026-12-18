@@ -2056,6 +2056,33 @@ def build_row(event: dict, aliases: dict, team_stats: dict, stats_source: str = 
         if isinstance(row['primary_play'], dict):
             row['primary_play']['_engine'] = 'legacy_nfl_compute_primary_play'
 
+    # ══ 2026-12-17 · A SILENT ROW IS NOT A READ ════════════════════════
+    # ANDY: "I can't stress enough of training the engine/jerry reads to
+    # have a take on every game ... something has to give". Measured since
+    # 12-01: 3 of 93 NFL rows had no side, and ALL THREE carried both a
+    # projection and a market number (HOU@GB, DEN@NE, PHI@SF) -- so NFL's
+    # silence is entirely threshold-driven, with no data gap behind it.
+    #
+    # After BOTH branches, so the legacy compute_primary_play path is
+    # covered too and not just the ensemble one -- the same placement the
+    # edge ceiling below already uses for the same reason.
+    #
+    # NFL's spread sign is the OPPOSITE of NBA's and NCAAB's: the cover
+    # rule is (hs-as) - close_spread, verified 7282/7282. floor_read
+    # delegates that to spread_convention rather than restating it.
+    if not (isinstance(row.get('primary_play'), dict)
+            and row['primary_play'].get('side')):
+        try:
+            import floor_read as _FR
+            _fl = _FR.build('NFL', row)
+            if _fl:
+                row['primary_play'] = _fl
+                print(f"    floor read: {_fl.get('label')} "
+                      f"(COVERAGE, not bettable)")
+        except Exception as _e:                                # noqa: BLE001
+            print(f'    floor read raised {type(_e).__name__}: {_e} '
+                  f'-- row stays silent')
+
     # 2026-09-27 · edge ceiling. Placed after BOTH branches so the legacy
     # compute_primary_play path is covered too, not just the ensemble one.
     # One definition in model_edge.py; the full reasoning is at the NHL call

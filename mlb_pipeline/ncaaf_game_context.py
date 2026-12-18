@@ -1946,6 +1946,32 @@ def build_context_row(g: dict, team_stats: dict, stats_source: str = 'current',
         if isinstance(row['primary_play'], dict):
             row['primary_play']['_engine'] = 'legacy_ncaaf_compute_primary_play'
 
+    # ══ 2026-12-17 · A SILENT ROW IS NOT A READ ════════════════════════
+    # NCAAF measured 61 ctx rows since 12-01 and 0 of them silent, so this
+    # fires on nothing today. It is wired anyway because floor_read.SUPPORTED
+    # names NCAAF, and a supported sport with no call site is a reader with
+    # nowhere to read -- the mirror of the `_unactionable` marker that sat
+    # unread from 11-05 to today. NCAAF signs the spread like NCAAB and NOT
+    # like NFL ((hs-as)+cs, 3036/3036) even though it names every column the
+    # NFL way; floor_read delegates that to spread_convention rather than
+    # restating it here.
+    #
+    # Before the edge ceiling, which is a no-op on a floor read either way:
+    # apply_to_pick returns untouched unless type == 'ml', and a floor read
+    # is only ever 'spread' or 'total'.
+    if not (isinstance(row.get('primary_play'), dict)
+            and row['primary_play'].get('side')):
+        try:
+            import floor_read as _FR
+            _fl = _FR.build('NCAAF', row)
+            if _fl:
+                row['primary_play'] = _fl
+                print(f"    floor read: {_fl.get('label')} "
+                      f"(COVERAGE, not bettable)")
+        except Exception as _e:                                # noqa: BLE001
+            print(f'    floor read raised {type(_e).__name__}: {_e} '
+                  f'-- row stays silent')
+
     # 2026-09-27 · edge ceiling, after both branches so the legacy path is
     # covered too. One definition in model_edge.py — see the NHL call site.
     try:

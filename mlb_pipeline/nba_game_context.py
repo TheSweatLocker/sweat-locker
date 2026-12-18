@@ -805,6 +805,45 @@ def upsert(rows: list[dict], dry_run: bool = False) -> int:
     # wrapped in try/except).
     for row in rows:
         _apply_ensemble(row)
+    # ══ 2026-12-17 · A SILENT ROW IS NOT A READ ════════════════════════
+    # ANDY: "I can't stress enough of training the engine/jerry reads to
+    # have a take on every game ... something has to give".
+    # Measured since 12-01: 4 of 122 NBA rows had no side, 2 of them with a market.
+    #
+    # PLACED HERE, AT THE CALL SITE, NOT INSIDE _apply_ensemble. That
+    # function returns EARLY in three places -- the preseason gate,
+    # `decision is None` and `top.pick is None` -- and the last two are
+    # exactly the paths that leave primary_play empty. A floor read added
+    # after them inside the function would never run on the rows it was
+    # written for, which is the same shape as a gate placed after a return.
+    #
+    # Rows with BOTH a projection and a market number get the engine's own
+    # thin direction; rows with no market number stay silent, because a
+    # read there would be invented. Preseason stays silent either way --
+    # _apply_ensemble returns before writing anything and floor_read has no
+    # number to work from. Tier COVERAGE with `_unactionable`, so it is
+    # visible and graded and never bettable: both card builders read
+    # posted_market_gate.refuses_card_placement. See floor_read.py for the
+    # per-sport sign measurements, and for why NCAAB's de-meaning is NOT
+    # applied here.
+    _n_floor = 0
+    for row in rows:
+        if (isinstance(row.get('primary_play'), dict)
+                and row['primary_play'].get('side')):
+            continue
+        try:
+            import floor_read as _FR
+            _fl = _FR.build('NBA', row)
+        except Exception as _e:                                # noqa: BLE001
+            print(f'    floor read raised {type(_e).__name__}: {_e} '
+                  f'-- row stays silent')
+            continue
+        if _fl:
+            row['primary_play'] = _fl
+            _n_floor += 1
+    if _n_floor:
+        print(f'  {_n_floor} floor read(s): a direction where the engine '
+              f'had none, COVERAGE and not bettable')
     for row in rows:
         d = row.get('game_date')
         if isinstance(d, date): row['game_date'] = d.isoformat()

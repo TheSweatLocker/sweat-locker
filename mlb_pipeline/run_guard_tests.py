@@ -572,6 +572,19 @@ SUITES = [
     # skips ONLY call_market='pass' and would have cut 113 receipts.
     ('a UFC pass still has a take, and it is not a bet',
      [sys.executable, 'test_ufc_pass_still_has_a_take.py']),
+    # 2026-12-17 · and the remaining four sports. 14 of 441 ctx rows since
+    # 12-01 had no side; 7 carried both a projection and a market number and
+    # now read, 7 carry no number and stay silent -- inventing one there is
+    # the only thing worse than the silence. The sign is the hazard, not the
+    # threshold: my first pass hardcoded the handicap form and labelled all
+    # three real NFL games as dogs when every one was a favourite, because
+    # NFL stores close_spread as a home MARGIN and the other three store a
+    # handicap. floor_read asks spread_convention instead.
+    ('NBA/NHL/NFL/NCAAF: a game with a number has a direction',
+     [sys.executable, 'test_every_game_gets_a_take_3sport.py']),
+    # The floor read's own sign + marker self-test, run directly so a
+    # regression in spread_convention surfaces here and not on a card.
+    ('floor_read self-test', [sys.executable, 'floor_read.py']),
 ]
 
 
