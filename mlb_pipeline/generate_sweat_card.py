@@ -114,7 +114,7 @@ CARD_INELIGIBLE_MARKETS = {('NHL', 'rl')}
 # contributing composers (feedback_guard_belongs_at_the_chokepoint). Reads
 # the pick's OWN published price, which is the number the user would be
 # betting, not a context column that can disagree with it.
-CARD_ML_JUICE_MAX = -300
+CARD_ML_JUICE_MAX = -200
 
 
 # == 2026-11-12 . A SPORT WITH NO MEASURED CARD EDGE MUST CLEAR A BAR =====
@@ -2172,6 +2172,18 @@ def fetch_football_picks(today: str,
                 _no, _why = _rcp(pp)
             except Exception:                                  # noqa: BLE001
                 _no, _why = False, None
+            # ══ 2026-12-17 · A COLLEGE TOTAL SIDING WITH THE MONEY ══════
+            # NCAAB 47.17% (n=265) agreeing with pre-tip money vs 54.13%
+            # (n=436) against it; NCAAF 43.66% vs 49.67%. The sign REVERSES
+            # in NBA/NHL/NFL, so total_money_fade scopes itself to college
+            # and this call is a no-op elsewhere. Here as well as the Sharp:
+            # a gate on one surface is how a refused pick reaches the other.
+            if not _no:
+                try:
+                    from total_money_fade import refuses_total as _rft
+                    _no, _why = _rft(sport, pp, row)
+                except Exception:                              # noqa: BLE001
+                    _no, _why = False, None
             if _no:
                 _skipped_unactionable += 1
                 if _skipped_unactionable <= 5:

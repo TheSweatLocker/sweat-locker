@@ -27,7 +27,9 @@ WHAT THIS PINS
      that prints and returns is the defect class this bar was found inside.
   4. It REFUSES, it does not flip. No branch may rewrite side/label, because
      a negative cell is not an invitation to take the other side.
-  5. ML_JUICE_MAX is untouched at -300.0.
+  5. ML_JUICE_MAX is -200.0 (tightened from -300.0 on 2026-12-17 by
+     Andy's "make it -200 everywhere"; this case pins the NEW number
+     so a drift back to -300 still fails).
 """
 from __future__ import annotations
 import ast
@@ -110,7 +112,7 @@ def main() -> int:
     v = const(tree, 'ML_DOG_MIN')
     checks.append((v == -100.0, f'ML_DOG_MIN is -100.0 (got {v})'))
     j = const(tree, 'ML_JUICE_MAX')
-    checks.append((j == -300.0, f'ML_JUICE_MAX still -300.0 (got {j})'))
+    checks.append((j == -200.0, f'ML_JUICE_MAX is -200.0 (got {j})'))
 
     cmps = dog_comparisons(tree)
     checks.append((len(cmps) >= 2,

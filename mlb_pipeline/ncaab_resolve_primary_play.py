@@ -103,7 +103,7 @@ from ncaab_game_context import (NCAAB_ML_TIER_CAP,  # noqa: E402
 #: buried as a local. Same -300 already enforced by
 #: defensive_gates._ml_odds_too_juiced, SOLE_PICK_ML_JUICE_MAX and
 #: apply_ml_juice_cap_to_card; POTD stays stricter at -250.
-ML_JUICE_MAX = -300.0
+ML_JUICE_MAX = -200.0
 
 #: Shortest price NCAAB will SELECT on a moneyline, i.e. the DOG bar. A
 #: price ABOVE this (-99, +150, +600) is an underdog moneyline.

@@ -813,7 +813,7 @@ NCAAB_ML_TIER_CAP = "COVERAGE"
 #: matching _ml_odds_too_juiced exactly rather than inventing a second rule.
 #: A DOG with an unknown price still passes -- a dog's absent price is a feed
 #: gap, not a sentinel.
-NCAAB_ML_JUICE_MAX = -300.0
+NCAAB_ML_JUICE_MAX = -200.0
 
 #: Shortest price NCAAB will SELECT on a moneyline, i.e. the DOG bar. A price
 #: strictly ABOVE this (-99, +114, +215) is an underdog moneyline; -100 itself

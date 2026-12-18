@@ -1782,7 +1782,7 @@ def apply_ml_lr_override(pp: dict | None, ctx: dict, sport: str = 'MLB') -> dict
     return _apply_ml_lr_override_impl(pp, ctx, model, sport)
 
 
-def _ml_odds_too_juiced(ctx: dict, side: str, max_juice: int = -300) -> bool:
+def _ml_odds_too_juiced(ctx: dict, side: str, max_juice: int = -200) -> bool:
     """Return True if ML odds on the picked side are worse than max_juice.
     Default -300: anything at -301 or juicier (e.g., -500, -1000) fails.
 

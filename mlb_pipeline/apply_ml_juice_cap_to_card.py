@@ -75,7 +75,7 @@ H_W = dict(H_R)
 H_W.update({'Content-Type': 'application/json',
             'Prefer': 'return=representation'})
 
-MAX_JUICE = -300                      # defensive_gates._ml_odds_too_juiced
+MAX_JUICE = -200                      # defensive_gates._ml_odds_too_juiced
 from card_summaries import CARD_LISTS as BLOBS   # includes football_picks
 VOIDS = ('VOID', 'VOIDED')
 SPORTS = ('NCAAF', 'NFL', 'NBA', 'NHL', 'MLB', 'NCAAB')

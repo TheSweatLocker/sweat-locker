@@ -67,7 +67,24 @@ PRICE_SANITY = (-100000.0, 100000.0)
 #: PRIME 1, LEAN 2) and 3 are on the sweat_card itself, so this was not
 #: only coverage.
 #:
-#: -300 is NOT A NEW RULE. It is the number already used in four places:
+#: ══ 2026-12-17 · -300 -> -200, ANDY'S CALL ══════════════════════
+#: "make it -200 everywhere." Break-even at -200 is 66.7%; the old -300
+#: asked for 75%, and the measured factor-comparison edge at every price
+#: band from -110 down is NEGATIVE (-6.23pp at -150..-110, -7.07pp at
+#: -200..-150 on n=168/118). So the ceiling was paying for ground we have
+#: no evidence we win on.
+#:
+#: FORWARD-LOOKING. 52 ML play receipts already sit between -300 and -200,
+#: written when -300 was the rule, and a published receipt's price is
+#: immutable. They are not violations of anything that was in force when
+#: they were written -- so an audit flagging them is reporting history, not
+#: a regression. Only 3 sit past -300.
+#:
+#: The POTD gate needed no change: it has been -200 since 2026-09-29, when
+#: Andy reverted the 09-12 loosening. CLAUDE.md still says -250 and is
+#: STALE on that point.
+#:
+#: The old note follows. -300 was the number used in four places:
 #:   defensive_gates._ml_odds_too_juiced(max_juice=-300)
 #:   generate_sharp_card.SOLE_PICK_ML_JUICE_MAX = -300
 #:   apply_ml_juice_cap_to_card.py (card + Sharp, -300)
@@ -79,7 +96,7 @@ PRICE_SANITY = (-100000.0, 100000.0)
 #: game and is deliberately not a PLAY_SURFACE, so refusing it would delete
 #: coverage. The label claiming a "lean" at -20000 is a separate defect,
 #: fixed at the source rather than by rewriting a frozen column here.
-ML_JUICE_MAX = -300.0
+ML_JUICE_MAX = -200.0
 
 #: Surfaces that publish a PLAY: the record is a claim we staked, so a row
 #: that cannot be priced cannot be graded honestly and is refused.

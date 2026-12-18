@@ -555,6 +555,14 @@ SUITES = [
     # card_lock_banner carries its own self-test and was never registered,
     # so a time-bomb assertion in it (starts_at vs a hardcoded 12-14) went
     # red on 12-15 and nobody saw it until 12-17.
+    # 2026-12-17 · measured, then scoped. Our COLLEGE total pick hits 47.17%
+    # (n=265) when it sides with the pre-tip money and 54.13% (n=436) when
+    # it does not; NCAAF 43.66% vs 49.67%. The sign REVERSES in NBA/NHL/NFL,
+    # so the module covers the two college sports only. The suite also pins
+    # the Sharp's SELECT: neither builder requested oddscrowd_snapshot when
+    # this was written, and every behaviour check passes with it absent.
+    ('a college total siding with the money is refused',
+     [sys.executable, 'total_money_fade.py']),
     ('card lock banner self-test',
      [sys.executable, 'card_lock_banner.py']),
 ]

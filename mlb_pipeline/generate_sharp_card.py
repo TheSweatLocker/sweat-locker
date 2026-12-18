@@ -143,7 +143,7 @@ SHARP_CARD_ITEM_CAP = 5
 # (chalk parlays, teasers) intentionally keeps heavier chalks — the
 # compounding math on a 3-leg parlay of -300 legs still pays +170,
 # so a juiced fav is fine as a parlay leg, not as a sole play.
-SOLE_PICK_ML_JUICE_MAX = -300
+SOLE_PICK_ML_JUICE_MAX = -200
 
 #: Does a POSITIVE close_spread mean the HOME team is favoured?
 #:
@@ -590,6 +590,9 @@ def _fetch_all(today: str) -> dict:
             # the drop explicit surfaces it in the discipline-drops log.
             cols = ('game_id,home_team,away_team,primary_play,'
                     'close_home_ml,close_away_ml,close_spread,close_total,'
+                    # total_money_fade reads these two; a gate on an
+                    # unselected column is a gate that always passes.
+                    'projected_total,oddscrowd_snapshot,'
                     'spread_anchor_weight,'
                     # ══ 2026-11-08 · A GATE ON AN UNSELECTED COLUMN IS A
                     # GATE THAT ALWAYS PASSES. The coherence/side guards
@@ -610,6 +613,9 @@ def _fetch_all(today: str) -> dict:
         elif sport == 'ncaab':
             cols = ('game_id,home_team,away_team,primary_play,'
                     'close_home_ml,close_away_ml,close_spread,close_total,'
+                    # total_money_fade reads these two; a gate on an
+                    # unselected column is a gate that always passes.
+                    'projected_total,oddscrowd_snapshot,'
                     'projected_spread')
         elif sport == 'nhl':
             # ══ 2026-11-04 · THE PUCK-LINE PRICE WAS NEVER SELECTED ══════
@@ -625,12 +631,14 @@ def _fetch_all(today: str) -> dict:
             # for one is a 42703 that empties the whole sport.
             cols = ('game_id,home_team,away_team,primary_play,'
                     'home_ml_close,away_ml_close,close_spread,close_total,'
+                    'projected_total,oddscrowd_snapshot,'
                     'projected_spread,'
                     'close_puckline,close_puckline_home,'
                     'close_puckline_home_price,close_puckline_away_price')
         else:  # nba
             cols = ('game_id,home_team,away_team,primary_play,'
                     'home_ml_close,away_ml_close,close_spread,close_total,'
+                    'projected_total,oddscrowd_snapshot,'
                     'projected_spread')
         out[f'{sport}_ctx'] = _get(f'{SB}/rest/v1/{tbl}',
                                     params={'select': cols, 'game_date': f'eq.{today}'})
@@ -1764,6 +1772,19 @@ def _compose_other_sport_sides(rows: list, sport: str,
             _no, _why = _rcp(pp)
         except Exception:                                      # noqa: BLE001
             _no, _why = False, None
+        # ══ 2026-12-17 · A COLLEGE TOTAL THAT SIDES WITH THE MONEY ═════
+        # Measured: our NCAAB total pick hits 47.17% (n=265) when it agrees
+        # with the pre-tip money and 54.13% (n=436) when it does not; NCAAF
+        # 43.66% vs 49.67%. The sign REVERSES in NBA/NHL/NFL, so the module
+        # scopes itself to the two college sports -- see total_money_fade.
+        # Called HERE and not only at the context build because flow lands
+        # midday-plus and the morning slate has none.
+        if not _no:
+            try:
+                from total_money_fade import refuses_total as _rft
+                _no, _why = _rft(g.get('sport') or sport, pp, g)
+            except Exception:                                  # noqa: BLE001
+                _no, _why = False, None
         if _no:
             dropped_unactionable += 1
             if dropped_unactionable <= 5:

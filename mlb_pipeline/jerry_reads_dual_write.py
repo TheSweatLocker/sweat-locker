@@ -618,7 +618,7 @@ def _fresh_primary_play(sport: str, game_id: str, game_date: str):
 try:
     from receipt_invariants import ML_JUICE_MAX as _ML_JUICE_MAX
 except Exception:
-    _ML_JUICE_MAX = -300.0
+    _ML_JUICE_MAX = -200.0
 
 # The closing-moneyline column names, home first then away. THREE naming
 # conventions are in use across the six ctx tables and not every table has
