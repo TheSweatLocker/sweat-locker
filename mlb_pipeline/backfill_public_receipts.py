@@ -800,14 +800,6 @@ def backfill_jerry_reads(sport: str, dry_run: bool = False) -> int:
            f'&select=id,sport,game_id,game_date,call_market,call_side,'
            f'call_line,call_text,conviction,result,generated_at,resolved_at,'
            f'price_american,priced_at,matchup:input_snapshot->>matchup,'
-           # ══ 2026-12-17 · A FLOOR READ IS NOT A PICK ══════════════════
-           # The skip below tests ONLY call_market == 'pass'. UFC's
-           # synthesis now publishes the win-probability model's side on a
-           # PASS verdict so the app is never blank -- 113 of 153 UFC reads
-           # were blank -- and that direction grades 50.0% on n=70, a coin
-           # flip. Without this column those 113 would start cutting
-           # receipts and put a coin flip into the public record.
-           f'floor_read:input_snapshot->>_floor_read,'
            # ══ THE TIER THE GATE USED, FROM THE FROZEN SNAPSHOT ══
            # B179. `tier` below was hardcoded None, so all 327 graded
            # game_read spread receipts carried no tier -- and tier is
@@ -862,11 +854,6 @@ def backfill_jerry_reads(sport: str, dry_run: bool = False) -> int:
         market = row.get('call_market') or ''
         # 'pass' verdict = Jerry decided to pass — skip as receipt (was not a pick)
         if market == 'pass':
-            continue
-        # A floor read HAS a market and a side on purpose -- it is the
-        # engine's take, shown so the surface is never blank -- but it is
-        # explicitly not a bet. See the select above.
-        if str(row.get('floor_read') or '').lower() in ('true', 't', '1'):
             continue
         # ══ 2026-10-07 · NO CALL YET IS NOT A PICK ══
         # This used to write `market or 'game'` — a literal placeholder for a

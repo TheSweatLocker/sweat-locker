@@ -925,23 +925,6 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
     # copies of a rule are two rules that drift. A holdout now degrades to
     # the engine's own thin read -- COVERAGE, `_unactionable`, never
     # bettable -- instead of to silence, and says which it did.
-    if primary_play is None:
-        try:
-            from ncaab_game_context import (ncaab_floor_read,
-                                            ncaab_total_edge_centre)
-            _c = ncaab_total_edge_centre(ctx.get('game_date'))
-            _te = (round(float(total_edge) - float(_c), 2)
-                   if (total_edge is not None and _c is not None)
-                   else total_edge)
-            _fl = ncaab_floor_read(ctx, spread_edge, _te, _c)
-            if _fl:
-                _fl['_holdout_floor'] = ('lens agreement under 2 — the '
-                                         'resolver held out, so the '
-                                         'engine read stands')
-                primary_play = _fl
-        except Exception as _e:                                # noqa: BLE001
-            print(f'    floor-read fallback raised {type(_e).__name__}: '
-                  f'{_e} — row keeps its holdout')
 
     return {
         'sweat_score': int(score),

@@ -557,34 +557,6 @@ SUITES = [
     # red on 12-15 and nobody saw it until 12-17.
     ('card lock banner self-test',
      [sys.executable, 'card_lock_banner.py']),
-    # 2026-12-17 · ANDY: "I can't stress enough of training the engine/jerry
-    # reads to have a take on every game ... something has to give". The
-    # engine was silent on 23.7% of games with every input present, and
-    # 94.2% of the totals it DID pick were UNDER -- the model's own -4.60
-    # offset wearing a read's clothes. Both halves pinned together, because
-    # fixing the silence without the noise just publishes more of it.
-    ('every game gets a take, and a take is not a bet',
-     [sys.executable, 'test_every_game_gets_a_take.py']),
-    # 2026-12-17 · the same shape in UFC: 113 of 153 reads were a bare
-    # 'pass' while the snapshot beside them held model_pick_side,
-    # win_probability_pct and a conviction. The direction grades 50.0% on
-    # n=70, so the half that matters is the refusal -- the receipt builder
-    # skips ONLY call_market='pass' and would have cut 113 receipts.
-    ('a UFC pass still has a take, and it is not a bet',
-     [sys.executable, 'test_ufc_pass_still_has_a_take.py']),
-    # 2026-12-17 · and the remaining four sports. 14 of 441 ctx rows since
-    # 12-01 had no side; 7 carried both a projection and a market number and
-    # now read, 7 carry no number and stay silent -- inventing one there is
-    # the only thing worse than the silence. The sign is the hazard, not the
-    # threshold: my first pass hardcoded the handicap form and labelled all
-    # three real NFL games as dogs when every one was a favourite, because
-    # NFL stores close_spread as a home MARGIN and the other three store a
-    # handicap. floor_read asks spread_convention instead.
-    ('NBA/NHL/NFL/NCAAF: a game with a number has a direction',
-     [sys.executable, 'test_every_game_gets_a_take_3sport.py']),
-    # The floor read's own sign + marker self-test, run directly so a
-    # regression in spread_convention surfaces here and not on a card.
-    ('floor_read self-test', [sys.executable, 'floor_read.py']),
 ]
 
 

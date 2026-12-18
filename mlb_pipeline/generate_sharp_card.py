@@ -659,23 +659,12 @@ def _fetch_all(today: str) -> dict:
         # cross-day-UTC issue that doesn't reproduce for NBA/NHL/NCAAB).
         if sport in ('nfl', 'ncaaf'):
             out[f'{sport}_ctx'] = _future_only(out[f'{sport}_ctx'], 'kickoff_utc')
-    # ══ 2026-12-17 · DO NOT LEAN ON THE CONVICTION FLOOR ALONE ════════
-    # UFC's synthesis now publishes the win-probability model's side on a
-    # PASS verdict, so the app is never blank on 113 of 153 fights. Those
-    # floor reads carry the model's own conviction (8-32 on measured rows)
-    # and so happen to fall under the 55 floor today -- but a surface that
-    # is safe only because of a threshold is one re-tune away from
-    # publishing a coin flip (the direction grades 50.0% on n=70). The
-    # marker is checked explicitly.
-    out['ufc_reads'] = [r for r in (_get(
-        f'{SB}/rest/v1/jerry_reads',
-        params={'select': 'game_id,call_side,conviction,input_snapshot',
-                'sport': 'eq.UFC',
-                'game_date': f'eq.{today}',
-                'call_market': 'eq.fight',
-                'conviction': 'gte.55'}) or [])
-        if not (isinstance(r.get('input_snapshot'), dict)
-                and r['input_snapshot'].get('_floor_read'))]
+    out['ufc_reads'] = _get(f'{SB}/rest/v1/jerry_reads',
+                             params={'select': 'game_id,call_side,conviction,input_snapshot',
+                                     'sport': 'eq.UFC',
+                                     'game_date': f'eq.{today}',
+                                     'call_market': 'eq.fight',
+                                     'conviction': 'gte.55'})
     out['playbook']  = _get(f'{SB}/rest/v1/prop_playbook_decisions',
                              params={'select': 'player_name,prop_type,direction,prop_line,'
                                      'playbook_tier,playbook_side',
@@ -1764,13 +1753,12 @@ def _compose_other_sport_sides(rows: list, sport: str,
         if (pp.get('type') or '').lower() == 'pass':
             dropped_pass += 1
             continue
-        # ══ 2026-12-17 · A WITHDRAWN OR FLOOR PICK IS NOT A CANDIDATE ═══
+        # ══ 2026-12-17 · A WITHDRAWN PICK IS NOT A CANDIDATE ════════
         # `_unactionable` has been stamped on withdrawn picks since
         # 2026-11-05 and this file never read it; the COVERAGE demotion
         # that came with it only ranks a pick last, it does not exclude
-        # one. ncaab_floor_read now also publishes a deliberate thin
-        # direction so the app is never blank, which MUST NOT be eligible
-        # here. See posted_market_gate.refuses_card_placement.
+        # one. 362 NCAAB context rows carry the marker.
+        # See posted_market_gate.refuses_card_placement.
         try:
             from posted_market_gate import refuses_card_placement as _rcp
             _no, _why = _rcp(pp)

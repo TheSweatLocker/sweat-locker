@@ -149,23 +149,22 @@ def refuses_card_placement(pick: dict):
     so a withdrawn pick is merely ranked last rather than excluded. Every
     NCAAB pick is COVERAGE by cap, and NCAAB picks do reach the cards.
 
-    So the marker gets a reader. Two keys, one meaning:
-      `_unactionable`  the posted-market gate withdrew it (no quote), or
-                       ncaab_floor_read built it as a thin direction.
-      `_floor_read`    specifically the floor read -- a take the engine
-                       publishes so the app is never blank, explicitly not
-                       an edge (ncaab_game_context.ncaab_floor_read).
+    So the marker gets a reader: `_unactionable` means the posted-market
+    gate withdrew this pick and it must reach no betting surface. 362
+    NCAAB context rows carry it, going back to 2026-11-06.
 
     Read at the candidate intake of BOTH builders, because a gate on one
     surface is how `Boston Celtics -12.5` reached the Sharp on 11-08 after
     the Sweat Card had refused it by name in the same run
     ([[feedback_gate_at_source_not_just_scorer]]).
+
+    (A `_floor_read` arm was added and removed on 2026-12-17. The floor
+    read itself is gone -- see the revert note in the daily log. Nothing
+    writes that key now, and a gate with no writer is the mirror of the
+    bug this docstring is about.)
     """
     if not isinstance(pick, dict):
         return False, None
-    if pick.get('_floor_read'):
-        return True, (f'floor read — {pick.get("_unactionable") or "thin"}; '
-                      f'a direction for the app, never a bet')
     _u = pick.get('_unactionable')
     if _u:
         return True, f'withdrawn: {_u}'

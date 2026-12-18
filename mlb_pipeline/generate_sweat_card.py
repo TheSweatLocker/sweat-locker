@@ -2160,14 +2160,13 @@ def fetch_football_picks(today: str,
                 try: pp = json.loads(pp)
                 except Exception: pp = {}
             if not isinstance(pp, dict): continue
-            # ══ 2026-12-17 · WITHDRAWN AND FLOOR PICKS ARE NOT ELIGIBLE ══
+            # ══ 2026-12-17 · A WITHDRAWN PICK IS NOT ELIGIBLE ══════
             # `_unactionable` appears in this file exactly once -- in a
             # COMMENT at ~2681 -- and was never read, so the posted-market
             # gate's withdrawals have been relying on the COVERAGE demotion
             # alone since 11-05. _TIER_RANK_CARD scores COVERAGE at 1, not
-            # 0, so that only ranks them last. ncaab_floor_read now also
-            # publishes a deliberate thin direction so the app is never
-            # blank; it must not be a candidate here.
+            # 0, so that only ranks them last. 362 NCAAB context rows
+            # carry the marker.
             try:
                 from posted_market_gate import refuses_card_placement as _rcp
                 _no, _why = _rcp(pp)

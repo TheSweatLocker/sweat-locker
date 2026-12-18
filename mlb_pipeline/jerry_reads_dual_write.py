@@ -764,26 +764,6 @@ def enforce_primary_play_alignment(sport: str, parsed: dict, struct: dict) -> di
         parsed['call_text'] = label
         if isinstance(conviction, (int, float)):
             parsed['conviction'] = max(0, min(100, int(conviction)))
-        # ══ 2026-12-17 · A FLOOR READ HAS NO SCORE, AND THE LLM'S IS NOT ONE ══
-        # The floor read exists so no game is blank; by construction it has
-        # NO measured edge -- NBA 48.07% (n=285) and NFL 47.27% (n=55) at
-        # their own rule's threshold. It therefore sets no conviction.
-        #
-        # But `conviction` above is primary_play's, and when that is absent
-        # the field keeps whatever the LANGUAGE MODEL wrote in its
-        # CONVICTION: line. Read back on 12-18, eight NCAAB floor reads
-        # carried 50 and two carried 53 and 58 -- prose rendered as a score,
-        # on reads we have measured at roughly a coin flip. A client doing
-        # `Number(conviction)` shows that as "58% confidence".
-        #
-        # NULL, NOT 0. Zero already means something else here: the engine
-        # WITHDREW the pick (defensive_gates stamps exactly 0 for "no stake
-        # earned", and generate_dawg_multisport reads it that way). Writing
-        # 0 would collapse "unscored" into "refused", and a falsy zero is
-        # how 58 live cards once rendered a demotion as "55% confidence"
-        # (feedback_falsy_zero_invented_a_tier_and_a_confidence).
-        if pp.get('_floor_read') is True:
-            parsed['conviction'] = None
         # Prose that argued for a PASS no longer describes this row.
         _sr = (parsed.get('short_read') or '').strip()
         if (not _sr) or 'engine passed' in _sr.lower() or _sr.lower().startswith('pass'):

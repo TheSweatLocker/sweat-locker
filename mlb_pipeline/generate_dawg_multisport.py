@@ -162,33 +162,13 @@ def candidates(gd: str) -> list:
                               # reads; NULL is written when it is absent
                               # rather than minting one from conviction,
                               # which is a per-sport scale.
-                              'snap_tier:input_snapshot->primary_play->>tier,'
-                              # ══ 2026-12-17 · THE FLOOR READ IS NOT A CANDIDATE ══
-                              # floor_read.py gives every game a direction so
-                              # the app is never blank; those reads are
-                              # COVERAGE and `_unactionable` and must reach no
-                              # betting surface. Dawg was ALREADY safe from
-                              # them -- a floor read carries no price and the
-                              # NULL-price filter below drops it -- but that
-                              # is safety by coincidence, and the price filter
-                              # is one requirements change away from not being
-                              # there. Both shapes are read because both
-                              # exist: the game-context sports nest the pick
-                              # under primary_play, UFC's synthesis puts the
-                              # marker at the top of its own struct.
-                              'floor_read:input_snapshot->primary_play->>'
-                              '_floor_read,'
-                              'floor_read_top:input_snapshot->>_floor_read',
+                              'snap_tier:input_snapshot->primary_play->>tier',
                     'order': 'conviction.desc'})
     if not isinstance(rows, list):
         print('  read failed (HTTP %s)' % st)
         return []
     out = []
     for r in rows:
-        if (str(r.get('floor_read') or '').lower() in ('true', 't', '1')
-                or str(r.get('floor_read_top') or '').lower()
-                in ('true', 't', '1')):
-            continue
         mkt = str(r.get('call_market') or '').lower()
         if mkt not in PLAYABLE_MARKETS:
             continue

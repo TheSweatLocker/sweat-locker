@@ -1183,121 +1183,6 @@ def ncaab_spread_candidate(ctx, spread_edge=None):
         return None, None
 
 
-def ncaab_floor_read(ctx, spread_edge=None, total_edge=None,
-                     total_centre=None):
-    """The read of last resort: a DIRECTION, tiered so it cannot be bet.
-
-    == 2026-12-17 · WHY A THRESHOLD DOES NOT BELONG ON THE READ PATH ====
-    ANDY, twice: "jerry read should have a take regardless then we promote
-    our bets ones via features like POTD, ladder, Sweat card, the sharp",
-    and then "I can't stress enough ... something has to give every day".
-
-    Measured on 333 context rows (12-08..12-17): compute_primary_play
-    returned None on 50 of them, 15.0%. **The inputs were never missing.**
-    All 50 carried both a spread and a total:
-
-        |spread edge| < 2.0, and |total edge| < 3.0      37
-        spread edge >= 2.0 but the FAVOURITE side        13
-        either input absent                               0
-
-    So the silence was made entirely by the thresholds. A threshold on the
-    READ path conflates "no confident view" with "no view": the engine
-    always holds a direction, because a projection against a posted number
-    IS one. The gating belongs on the BET path, where it already lives and
-    is already measured -- COVERAGE plus `_unactionable` keeps a pick out
-    of the records, off the cards and out of market_edge_map.
-
-    WHAT IT WILL NOT DO. It will not manufacture the one side that is
-    measured to lose. The favourite spread stays refused (44.8% on n=422,
-    ~3 SE under breakeven), and when the spread points there the read falls
-    to the total, whose sign exists on every one of these games. And the
-    total it falls to is the CENTRED one -- falling to the raw edge would
-    have produced UNDER on 27 of these 50 against OVER on 9, which is the
-    -4.60 offset wearing a read's clothes.
-
-    THE REASON STRINGS STATE A FACT, NOT AN INEQUALITY. They used to read
-    "|total edge| 3.60 < 3.0" -- false, because this function has a SECOND
-    caller: ncaab_resolve_primary_play invokes it on a lens HOLDOUT, where
-    the edge can sit above the rule's own bar and still not be published.
-    A reason that asserts a comparison it never made is the kind of text
-    that gets quoted back as evidence.
-
-    This is a READ, not an edge. Nothing here is claimed to be profitable;
-    at these magnitudes (median |spread| 1.35, |total| 1.60) it is not even
-    measured. It exists so the app shows what the engine thinks, which is
-    the thing that was missing.
-    """
-    close_spread = ctx.get('close_spread')
-    if close_spread is None:
-        close_spread = ctx.get('open_spread')
-    close_total = ctx.get('close_total') or ctx.get('open_total')
-    home_team = ctx.get('home_team') or 'Home'
-    away_team = ctx.get('away_team') or 'Away'
-
-    def _mark(pp, why):
-        pp['tier'] = NCAAB_SPREAD_TIER_CAP          # COVERAGE
-        pp['_floor_read'] = True
-        # The established "visible but never bettable" marker, not a new
-        # word -- consistency_watchdog, market_edge_map and the card
-        # builders all already honour it, and inventing a tier is how a
-        # display label became a gating one once before
-        # ([[feedback_a_display_label_became_a_gating_tier]]).
-        pp['_unactionable'] = f'floor read: {why}'
-        try:
-            from sweat_dates import et_today as _et
-            pp['_unactionable_at'] = _et()
-        except Exception:                                      # noqa: BLE001
-            pass
-        pp['signal_floor'] = 0
-        return pp
-
-    # 1. the spread, DOG side only -- any magnitude
-    if spread_edge is not None and close_spread is not None:
-        try:
-            _cs = float(close_spread)
-        except (TypeError, ValueError):
-            _cs = None
-        if _cs is not None:
-            side = 'HOME' if spread_edge > 0 else 'AWAY'
-            home_is_fav = _cs < 0
-            backing_fav = ((side == 'HOME' and home_is_fav)
-                           or (side == 'AWAY' and not home_is_fav))
-            if not backing_fav:
-                team = home_team if side == 'HOME' else away_team
-                line = _cs if side == 'HOME' else -_cs
-                return _mark({
-                    'type': 'spread',
-                    'side': side,
-                    'line': round(line, 1),
-                    'label': f'{team} {line:+g}',
-                    'sub': (f'Thin read — model {abs(spread_edge):.1f} off '
-                            f'the number, below what the spread rule '
-                            f'publishes. Dog side; not a bet.'),
-                }, f'spread edge {abs(spread_edge):.2f}, not selected by '
-                   f'the spread rule')
-
-    # 2. the total, CENTRED -- the spread either agreed with the market or
-    #    pointed at the favourite
-    if total_edge is not None and close_total is not None:
-        side = 'OVER' if total_edge > 0 else 'UNDER'
-        return _mark({
-            'type': 'total',
-            'side': side,
-            'line': close_total,
-            'label': f'{side.title()} {close_total}',
-            'sub': (f'Thin read — {abs(total_edge):.1f} off the model\'s '
-                    + (f'own {float(total_centre):+.1f} baseline'
-                       if total_centre is not None else 'projection')
-                    + ', below what the total rule publishes. Not a bet.'),
-        }, f'total edge {abs(total_edge):.2f}, not selected by the total '
-           f'rule')
-
-    # 3. nothing numeric to read. On live data this has never fired, but a
-    #    game with no spread AND no total genuinely has no read, and
-    #    inventing one would be the fabrication this is meant to avoid.
-    return None
-
-
 def compute_primary_play(ctx, alias_map=None, total_centre=None):
     """Analog of mlb_game_context.compute_primary_play. Spreads/totals/ML
     only (no NCAAB props in v1).
@@ -1569,13 +1454,6 @@ def compute_primary_play(ctx, alias_map=None, total_centre=None):
             "_total_centre": total_centre,
             "_total_edge_raw": total_edge_raw,
         }
-
-    # ══ 5. THE FLOOR READ — there is always a take ════════════════════
-    # See ncaab_floor_read. Returns None only when the game carries no
-    # number at all to read, which on live data is never.
-    _floor = ncaab_floor_read(ctx, spread_edge, total_edge, total_centre)
-    if _floor:
-        return _floor
 
     return None
 
