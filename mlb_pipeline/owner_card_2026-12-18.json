@@ -1,0 +1,15 @@
+{"date": "2026-12-18",
+ "plays": [
+  {"tier": "T1", "team": "Air Force", "opp": "Alabama St.",
+   "market": "spread", "line": -9.5, "price": -110,
+   "books": ["fanduel"],
+   "why": "Biggest two-factor gaps on the board - free throws 25.1 and rebounding 9.6 - on a spread under 10. Line moved a point toward Air Force, 5-1 ATS at home. Risk: Alabama St. plays slow (67 possessions vs Air Force 75), which makes the margin harder to predict."},
+  {"tier": "T1", "team": "William & Mary", "opp": "Richmond",
+   "market": "spread", "line": 6.5, "price": -110,
+   "books": ["hardrockbet"],
+   "why": "Both factors on the underdog (10.9 / 4.7), plus the extra point over 5.5. Line has moved toward them."},
+  {"tier": "T1", "team": "Little Rock", "opp": "Kansas St.",
+   "market": "spread", "line": 13.5, "price": -110,
+   "books": ["betmgm", "espnbet", "fanduel"],
+   "why": "Both factors on the underdog (9.9 / 8.5), and the line moved toward them. Covered on Tuesday."}
+ ]}
