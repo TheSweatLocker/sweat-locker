@@ -144,6 +144,42 @@ def espn_finals(date: str) -> dict:
     return out
 
 
+def match_final(away: str, home: str, finals: dict):
+    """(away_score, home_score, overtime, flipped) for our orientation, or None.
+
+    ══ 2026-12-18 · A NEUTRAL-SITE GAME HAS NO AGREED HOME TEAM ══
+    Four NCAAF games sat unscored for up to 16 days with ESPN reporting
+    three of them final. The names resolved perfectly; the ORIENTATION did
+    not. All three were neutral-site (ESPN neutralSite=true) with ESPN's
+    designated home team the opposite of ours:
+
+        ours Army @ Navy            <-> ESPN Navy @ Army        27-24
+        ours North Texas @ Buffalo  <-> ESPN Buffalo @ N.Texas  44-35
+        ours Fresno St @ S.Alabama  <-> ESPN S.Alabama @ Fresno  38-7
+
+    An exact (away, home) tuple cannot match those, so every score was
+    skipped as "no ESPN match" -- and two COVERAGE receipts on Army-Navy
+    were voided with no reason and never graded, because the game their
+    receipt pointed at had no final score. Bowl season is almost entirely
+    neutral-site, so this would have repeated for ~40 more games.
+
+    THE SCORE FOLLOWS THE TEAM, NOT THE SLOT. On a flipped match the pair
+    is swapped back into OUR orientation before anything is written:
+    grade() reads close_spread as the HOME handicap in our frame, so
+    storing ESPN's slots unswapped would attach each score to the wrong
+    team and grade the spread BACKWARDS -- far worse than a missing score.
+    """
+    hit = finals.get((away, home))
+    if hit is not None:
+        asc, hsc, ot = hit
+        return asc, hsc, ot, False
+    hit = finals.get((home, away))
+    if hit is not None:
+        asc, hsc, ot = hit
+        return hsc, asc, ot, True      # swap into our orientation
+    return None
+
+
 def grade(hs: int, as_: int, spread, total):
     """close_spread is the HOME handicap in NCAAF (verified n=7,325)."""
     res = {}
@@ -195,13 +231,66 @@ def main() -> int:
         if not finals:
             stats['dates with no ESPN finals'] += 1
             continue
+
+        # ══ 2026-12-18 · NEVER SCORE BOTH ORIENTATIONS OF ONE GAME ══
+        # This step selects every row with a NULL score, and a neutral-site
+        # game exists in this table TWICE -- once per orientation (the
+        # documented NCAAF composed-game_id hazard). Filling the empty twin
+        # of an already-scored game does not recover a missing result, it
+        # DOUBLE-COUNTS a played game in every record computed off this
+        # table. That happened on 2026-12-16: the canonical row
+        # (`South Alabama_Fresno State`, the one
+        # ncaaf_game_context.results_game_id points at) already held 7-38,
+        # and the mirror got filled with the same game.
+        #
+        # So: a row whose reversed (away, home) pair is already scored on
+        # the same date is skipped. Cheap, self-contained, and it does not
+        # need the context join -- the mirror's presence IS the evidence.
+        scored_pairs = set()
+        _all = requests.get(f'{SB}/rest/v1/ncaaf_game_results', headers=H,
+                            timeout=60,
+                            params={'select': 'away_team,home_team,home_score',
+                                    'game_date': f'eq.{d}', 'limit': '400'})
+        if _all.status_code in (200, 206):
+            for _r in _all.json():
+                if _r.get('home_score') is not None:
+                    scored_pairs.add((_r['away_team'], _r['home_team']))
         for g in need:
-            key = (g['away_team'], g['home_team'])
-            hit = finals.get(key)
-            if not hit:
+            # ══ 2026-12-18 · A NEUTRAL-SITE GAME HAS NO AGREED HOME TEAM ══
+            # Four NCAAF games sat unscored and ungraded for up to 16 days
+            # with ESPN reporting all but one of them as final. The names
+            # resolved perfectly; the ORIENTATION did not. Every one was a
+            # neutral-site game (ESPN neutralSite=true) where ESPN's
+            # designated home team is the opposite of ours:
+            #
+            #   ours Army @ Navy          <-> ESPN Navy @ Army      27-24
+            #   ours North Texas @ Buffalo<-> ESPN Buffalo @ N.Texas 44-35
+            #   ours Fresno St @ S.Alabama<-> ESPN S.Alabama @ Fresno 38-7
+            #
+            # An exact (away, home) tuple can never match those, so the
+            # scores were silently skipped as "no ESPN match" -- and a
+            # COVERAGE receipt (Army +3) was voided with no reason and
+            # never graded because its game had no final score. Bowl season
+            # is almost entirely neutral-site, so this would have kept
+            # happening for another ~40 games.
+            #
+            # THE SCORE MUST FOLLOW THE TEAM, NOT THE SLOT. On a flipped
+            # match the pair is swapped back into OUR orientation before
+            # anything is written: grade() reads close_spread as the HOME
+            # handicap in our frame, so storing ESPN's slots unswapped
+            # would attach each score to the wrong team and grade the
+            # spread backwards -- far worse than the missing score.
+            asc, hsc, ot, flipped = (None, None, None, False)
+            _m = match_final(g['away_team'], g['home_team'], finals)
+            if _m is None:
                 stats['no ESPN match'] += 1
                 continue
-            asc, hsc, ot = hit
+            asc, hsc, ot, flipped = _m
+            if (g['home_team'], g['away_team']) in scored_pairs:
+                stats['skipped: mirror row already scored'] += 1
+                continue
+            if flipped:
+                stats['matched with home/away flipped'] += 1
             patch = {'away_score': asc, 'home_score': hsc,
                      'total_points': asc + hsc, 'home_win': hsc > asc,
                      'overtime': ot}
