@@ -134,13 +134,21 @@ def main() -> int:
         and not real['primary_play'].get('_floor_read'),
         'a PRIME pick survives the floor-read pass untouched')
 
-    print('\n4. it never invents a number')
-    chk(FR.build('NBA', {'home_team': 'A', 'away_team': 'B',
-                         'projected_spread': -5.4}) is None,
-        'a projection with NO market number returns None -- 7 of the 14 '
-        'silent games are here and must stay silent')
+    print('\n4. it never invents a NUMBER -- but a side is not a number')
+    pm = FR.build('NBA', {'home_team': 'DAL', 'away_team': 'CHI',
+                          'projected_spread': -5.4})
+    chk(pm and pm['type'] == 'ml' and pm['line'] is None
+        and pm['label'] == 'DAL ML',
+        'a projection with NO market names the side and shows NO line -- '
+        f'inventing a line is the fabrication, naming a side is not '
+        f'(got {pm and pm.get("label")!r} line={pm and pm.get("line")})')
+    chk(pm and 'no NBA market number is posted' in str(pm.get('sub')),
+        'and it says so in the words the user reads')
     chk(FR.build('NBA', {'home_team': 'A', 'away_team': 'B'}) is None,
         'no numbers at all returns None')
+    chk(FR.build('NBA', {'home_team': 'A', 'away_team': 'B',
+                         'projected_spread': 0.0}) is None,
+        'a projection of exactly zero has no side to name')
     chk(FR.build('MLB', {'projected_spread': 1, 'close_spread': 2}) is None
         and FR.build('NCAAB', {'projected_spread': 1,
                                'close_spread': 2}) is None,
@@ -149,12 +157,14 @@ def main() -> int:
                             'projected_spread': -1.5, 'close_spread': -1.5,
                             'projected_total': 220.0, 'close_total': 220.0})
     chk(zero is None,
-        'a dead-flat game has no direction to read and stays silent')
+        'a market we agree with to the half-point is NOT a '
+        '"no market posted" read -- it stays silent rather than printing '
+        'a false reason')
 
     print('\n5. and it is never bettable')
     from posted_market_gate import refuses_card_placement as rcp
-    reads = [p for p in (nfl, nba, nhl, ncf, pp, pp2) if p]
-    chk(len(reads) == 6, f'6 reads built, got {len(reads)}')
+    reads = [p for p in (nfl, nba, nhl, ncf, pp, pp2, pm) if p]
+    chk(len(reads) == 7, f'7 reads built, got {len(reads)}')
     chk(all(rcp(p)[0] for p in reads),
         'the shared card gate refuses every one of them')
     chk(all(p.get('tier') == 'COVERAGE' and p.get('signal_floor') == 0

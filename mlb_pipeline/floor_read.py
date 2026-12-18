@@ -17,8 +17,12 @@ and were never the headline number, but they are the same defect:
     NHL                       165         7                            5
 
 So 7 games across the three carry BOTH a projection and a market number and
-still said nothing. That is the fixable set; the other 7 have no number to
-read and inventing one would be fabrication.
+still said nothing -- a pure threshold gap. The other 7 have no market number
+at all, and the first cut of this module called them "correctly silent,
+because a read there would be invented". Half right: inventing a LINE would be
+fabrication, but naming a SIDE from our own projection invents nothing. Those
+7 now get a sideless read too (step 3), so the no-play count across all four
+sports is zero wherever a projection exists.
 
 == THE SIGN IS NOT GUESSED HERE ==========================================
 Each sport stores its spread differently, and this module takes none of
@@ -81,9 +85,15 @@ def _f(v):
 def build(sport: str, ctx: dict) -> dict | None:
     """A floor read for `ctx`, or None when there is nothing to read.
 
-    None is returned when the game carries no market number at all, which
-    is 7 of the 14 silent games measured on 2026-12-01..17. A read there
-    would be invented, and that is the one thing this must not do.
+    Three tiers, each one a step further from the market:
+      1. spread  -- projection vs posted spread, via spread_convention
+      2. total   -- projection vs posted total
+      3. ml      -- projection ALONE, no number shown, only when no market
+                    number is posted at all
+
+    None is returned only when there is no projection either. Inventing a
+    LINE is the one thing this must not do; naming a SIDE from our own
+    number is not inventing anything.
     """
     sport = str(sport or '').upper()
     if sport not in SUPPORTED or not isinstance(ctx, dict):
@@ -163,7 +173,56 @@ def build(sport: str, ctx: dict) -> dict | None:
                         f'Not a bet.'),
             }, f'{sport} total edge {e:+.2f}, not selected by the total rule')
 
-    # 3. nothing numeric. Half the silent games are here and they stay here.
+    # ══ 3. PROJECTION ONLY, NO MARKET NUMBER ANYWHERE ═════════════════
+    # The first cut of this module stopped at step 2 and called the
+    # remaining 7 of 14 "correctly silent, because a read there would be
+    # invented". Half right. Inventing a LINE would be fabrication -- but
+    # naming a SIDE from our own projection invents nothing; the number is
+    # already ours. NBA's own ensemble has always done exactly this: on
+    # 12-19/12-20, with close_spread NULL on every row, it shipped
+    # "Charlotte Hornets ML", "Atlanta Hawks ATS" and "Over".
+    #
+    # So this tier names the side and carries NO number at all -- no line,
+    # no price. It says who our number likes, not what the market offers,
+    # and the distinction is visible in the label ("DET ML", never
+    # "DET -1.5").
+    #
+    # 5 NHL games on 12-19..12-22 are here, with margins from 0.17 to 0.60
+    # goals. A 0.17-goal lean is a coin flip and this read says so. It is
+    # COVERAGE and `_unactionable` like every other floor read, so it
+    # reaches the app and no betting surface.
+    #
+    # type 'ml' is safe past model_edge.apply_to_pick: that function looks
+    # up a price and returns untouched when edge_pp is None, which it is
+    # here because a floor read carries no conviction.
+    #
+    # GATED ON THE MARKET BEING ABSENT, not merely on the earlier tiers
+    # declining. Without that guard it fired on a game where the market IS
+    # posted and our number agrees with it exactly (ps -1.5 against cs -1.5,
+    # total 220 against 220) -- and then printed "no market number is posted
+    # for this game yet", which was simply false. A model that agrees with
+    # the market to the half-point has no disagreement to report, and that
+    # is a different thing from having no market at all.
+    if ps is not None and cs is None and ct is None:
+        try:
+            import spread_convention as SC
+            mhm = SC.model_home_margin(sport, ps)
+        except Exception:                                      # noqa: BLE001
+            mhm = None
+        if mhm is not None and mhm != 0:
+            side = 'HOME' if mhm > 0 else 'AWAY'
+            team = home if side == 'HOME' else away
+            return _mark({
+                'type': 'ml',
+                'side': side,
+                'line': None,
+                'label': f'{team} ML',
+                'sub': (f'Thin read — no {sport} market number is posted for '
+                        f'this game yet, so this is our projection alone: it '
+                        f'has {team} by {abs(mhm):.2f}. Not a bet.'),
+            }, f'{sport} projection-only lean {mhm:+.2f}, no market posted')
+
+    # 4. no projection either. Nothing honest can be said and nothing is.
     return None
 
 
@@ -222,8 +281,19 @@ def _self_test() -> int:
     chk(t and t['type'] == 'total' and t['side'] == 'OVER',
         'with no spread it falls to the total')
     chk(build('NBA', {'home_team': 'A', 'away_team': 'B'}) is None,
-        'with no number at all it returns None -- 7 of the 14 silent games '
-        'are here and must stay silent')
+        'with no projection AND no market it returns None')
+    pm = build('NHL', {'home_team': 'NSH', 'away_team': 'WPG',
+                       'projected_spread': 0.17, 'projected_total': 6.17})
+    chk(pm and pm['type'] == 'ml' and pm['side'] == 'HOME'
+        and pm['line'] is None and pm['label'] == 'NSH ML',
+        'with a projection and NO market it names the side and shows NO '
+        f'number; got {pm and pm.get("label")!r} line={pm and pm.get("line")}')
+    agree = build('NBA', {'home_team': 'A', 'away_team': 'B',
+                          'projected_spread': -1.5, 'close_spread': -1.5,
+                          'projected_total': 220.0, 'close_total': 220.0})
+    chk(agree is None,
+        'but a posted market we agree with to the half-point is NOT a '
+        '"no market posted" read -- it stays silent')
     chk(build('MLB', {'projected_spread': 1, 'close_spread': 1}) is None,
         'an unsupported sport abstains rather than guessing its sign')
     chk(build('NCAAB', {'projected_spread': 1, 'close_spread': 1}) is None,
