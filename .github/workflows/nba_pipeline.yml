@@ -348,8 +348,20 @@ jobs:
           # receipts grader never got it. Sport-agnostic and idempotent, so
           # running it in both places is safe
           # ([[project_mlb_pipeline_yml_owns_shared_surfaces_1103]]).
-          python grade_public_receipts.py --days 4
+          #
+          # ══ 2026-12-19 · ORDER MATTERS: LEDGER FIRST ══════════════════
+          # grade_public_receipts ends with inherit_from_source, which
+          # copies a ledger_snapshots grade onto its public_receipts row.
+          # With the ledger grader BELOW it, the source was always still
+          # ungraded when the inherit pass ran, so every ledger receipt
+          # fell through to the next nightly_cross_sport.sh run — and that
+          # script has had the correct order all along (ledger at 222,
+          # receipts at 242). On 2026-12-18 this left [5553080]
+          # chalk_parlay NULL while ledger_snapshots id 637 already held
+          # result='L', legs_hit=2, unit_pnl=-1.0.
+          # Both scripts are idempotent, so the swap is free.
           python grade_ledger_snapshots.py --days 4
+          python grade_public_receipts.py --days 4
 
       # ══ 2026-11-14 · LAST NIGHT'S BOARD, BEFORE THE 8AM CADENCE ══════
       # NBA is the LAST sport to settle each night (this pipeline's earliest

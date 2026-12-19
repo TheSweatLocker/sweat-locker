@@ -1902,8 +1902,17 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: |
           cd mlb_pipeline
-          python grade_public_receipts.py --days 4
+          #
+          # ══ 2026-12-19 · ORDER MATTERS: LEDGER FIRST ══════════════════
+          # grade_public_receipts ends with inherit_from_source, which
+          # copies a ledger_snapshots grade onto its public_receipts row.
+          # With the ledger grader BELOW it the source was always still
+          # ungraded when the inherit pass ran, so ledger receipts fell
+          # through to the next nightly_cross_sport.sh run — which has had
+          # the correct order all along (ledger at 222, receipts at 242).
+          # Both scripts are idempotent, so the swap is free.
           python grade_ledger_snapshots.py --days 4
+          python grade_public_receipts.py --days 4
 
       # ══ 2026-11-10 · OUR OWN NUMBER WAS ON NONE OF 11,949 RESULT ROWS ══
       # ncaab_game_results carried home_score on 99.3%, close_spread on

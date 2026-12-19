@@ -199,10 +199,26 @@ def is_manual_potd(data) -> bool:
     writer and leaving the chokepoint is exactly
     feedback_fix_every_writer_to_the_table, and a lock that cannot see a
     hand-set decision is feedback_lock_must_see_a_manual_decision.
+
+    == 2026-12-19 - A THIRD TEST, BECAUSE TWO OF THESE ARE ONE STRING ===
+    `_manual` and `anchor` are both written by the same line of
+    apply_owner_card_to_blob.py, so the two tests below are really one
+    fact. That is how this hole opened twice already (10-25 and 11-02):
+    each time, protection hung on a single key matching a single literal.
+
+    `_owner_curated` is the marker the Sweat Card and The Sharp are
+    protected by (owner_curation_lock.MARKER), and until now best_bet was
+    the one store of the four that never carried it. Writing it there and
+    reading it here means the POTD survives any ONE of the three being
+    dropped, renamed or missed by a new writer. Checked for a non-empty
+    dict, matching owner_curation_lock.is_owner_curated exactly - a bare
+    `True` or `{}` is not a curation record and must not lock the day.
     """
     if not isinstance(data, dict):
         return False
     if isinstance(data.get('_manual'), dict):
+        return True
+    if isinstance(data.get('_owner_curated'), dict) and data['_owner_curated']:
         return True
     return str(data.get('anchor') or '') in MANUAL_ANCHORS
 

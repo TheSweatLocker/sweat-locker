@@ -600,6 +600,19 @@ def main() -> int:
         # release, and reusing it as the gate key would have left the three
         # surfaces gated on three different things.
         bb = mark_live(bb, 'Andy', 1)
+        # ══ 2026-12-19 · best_bet WAS ALSO THE ONE STORE WITH NO MARKER ══
+        # `_owner_curated` is what protects the Sweat Card and The Sharp
+        # (owner_curation_lock.MARKER); best_bet carried `anchor` and
+        # `_manual` instead. Those two are written by THIS block, from the
+        # same decision, so they are one fact wearing two names -- and that
+        # is how the POTD hole opened twice (10-25, 11-02), each time with
+        # protection resting on one key matching one literal.
+        # potd_publish_lock.is_manual_potd now reads this key as a third,
+        # independent test, so the pick survives any one of the three being
+        # dropped or renamed by a future writer. Copied from the Sweat Card
+        # payload so all four stores carry the SAME provenance record, with
+        # n=1 because best_bet holds exactly one play.
+        bb['_owner_curated'] = dict(blob['_owner_curated'], n=1)
         body = {'data': bb,
                 'narrative': f'Play of the Day: {g.get("matchup")} | '
                              f'{potd["pick"]}'}
@@ -624,11 +637,15 @@ def main() -> int:
         # stale flag LEFT either -- so the read-back checks its absence.
         _still = [k for k in ('noPlay', 'noGames', 'noPrime')
                   if b3.get(k)]
+        _oc = b3.get('_owner_curated')
+        _oc_ok = isinstance(_oc, dict) and bool(_oc)
         okb = (b3.get('leanDisplay') == potd['pick']
                and b3.get('anchor') == 'manual_owner_pick'
+               and _oc_ok
                and not _still)
         print(f'  {bkey}: leanDisplay={b3.get("leanDisplay")!r} '
-              f'anchor={b3.get("anchor")!r} no_play_markers={_still or "none"} '
+              f'anchor={b3.get("anchor")!r} _owner_curated={_oc_ok} '
+              f'no_play_markers={_still or "none"} '
               f'verified={okb}')
         if _still:
             print(f'  !! {_still} survived the write -- the app would render '
