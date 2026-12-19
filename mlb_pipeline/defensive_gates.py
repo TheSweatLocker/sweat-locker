@@ -3567,6 +3567,160 @@ def apply_nfl_big_favourite_spread_cap(pp: dict | None, ctx: dict) -> dict | Non
         return pp
 
 
+#: NBA spread picks on a favourite of this many points or more are not
+#: published at all. See apply_nba_big_favourite_spread_suppression.
+NBA_BIG_FAV_POINTS = float(os.environ.get('NBA_BIG_FAV_POINTS', '6.0'))
+
+
+def apply_nba_big_favourite_spread_suppression(pp: dict | None,
+                                               ctx: dict) -> dict | None:
+    """Stop publishing NBA SPREAD picks that lay 6+ as the favourite.
+
+    Andy 2026-12-19, approving this: "yes implement the gate."
+
+    == THE BOOK, 398 graded NBA spread receipts since 2026-10-01 ==
+
+        ALL                 194-204  48.74%  n=398  -28.52u  ROI  -7.17%
+          favourite         115-129  47.13%  n=244  -25.59u  ROI -10.49%
+          dog                79-75   51.30%  n=154   -2.93u  ROI  -1.90%
+
+    Break-even at -110 is 52.38%, so the book is a measured loser. Inside it
+    the damage is almost entirely one cell -- our picks ON THE FAVOURITE at
+    6 points or more:
+
+        SUPPRESSED (fav, |line|>=6)   64-82  43.84%  n=146  -24.83u  -17.01%
+        SURVIVES                     130-122 51.59%  n=252   -3.69u   -1.46%
+
+    That is 87.1% of the whole loss on 36.7% of the volume. With this cell
+    gone NBA spreads run -1.46% instead of -7.17%.
+
+    == WHY THIS IS NOT OUR VARIANCE: THE LEAGUE DOES THE SAME THING ==
+
+    The honest reading is that we have no selection skill here at all -- our
+    favourite picks track the raw league favourite-cover rate band for band,
+    on two independent populations:
+
+        |line| band   OUR fav picks          LEAGUE fav cover
+        0-3           57.89%  n= 38          57.28%  n=103
+        3-6           48.33%  n= 60          51.89%  n=106
+        6-9           46.58%  n= 73          44.71%  n= 85
+        9+            41.10%  n= 73          40.65%  n=123
+        >=6           43.84%  n=146          42.31%  n=208
+
+    Monotone in both columns, and nearly equal in every row. So the 6+
+    favourite loses for us because the 6+ favourite loses for EVERYONE: the
+    league rate in the gate band is 42.31% on n=208 games we did not select,
+    a full 10pp under break-even. That n=208 is the load-bearing evidence --
+    it cannot be explained by our own luck, and it is why this ships on a
+    146-pick slice that would otherwise be too thin to act on.
+
+    == NO MODEL-SIDE FIX EXISTS, SO THERE IS NOTHING TO REPAIR INSTEAD ==
+
+    projected_spread - close_spread runs mean -2.900 / median -2.600 /
+    sd 5.549 over 421 rows, the same shape as the NCAAB -4.60 offset. But
+    betting the projected side goes 48.73% RAW and 48.59% DE-MEANED -- the
+    offset is real and correcting it recovers nothing, because there is no
+    signal underneath it to uncover. Tier does not rank either: STRONG is the
+    WORST spread tier at 40.74% against COVERAGE's 47.76% (n=27, under the
+    n>=30 gate, so flagged and not claimed).
+
+    == SUPPRESSION, NOT A FADE ==
+
+    feedback_fade_not_suppress_803 says a sub-45% bucket should fade the
+    other side, and 6+ dogs do cover 57.69% pooled (z=+2.22). That is NOT
+    shipped: split-half reads 50.96% then 64.42%, and the league favourite-
+    cover rate fell 52.38 -> 43.86 -> 30.77 across those same months. A
+    number that climbs while its base rate collapses is a SLOPE, not an
+    edge, and betting it would repeat the NCAAB error. Abstention needs no
+    edge to justify -- only the absence of one.
+
+    ROUTES TO PASS, same target and same reason as
+    apply_ncaaf_total_suppression: PASS is rank 0 in _DG_TIER_RANK beside
+    SKIP and is excluded from every publishable set, while COVERAGE is NOT
+    (aggregate_daily_records rolls it into the record). So the read stays
+    visible in game detail and leaves the card and the record.
+
+    MONEYLINE AND TOTAL ARE UNTOUCHED. This caps one market on one sport; it
+    does not stop NBA publishing.
+
+    SCOPE NOTE: the 'fade' surface went 7-4 inside this band on n=11. The
+    Fade is a different writer (generate_the_fade.py) and does not come
+    through this stack, so it is unaffected either way -- not an exemption
+    carved here, just a fact about what this function can reach.
+
+    RE-MEASURE IN A MONTH. December's league favourite-cover rate is 30.77%,
+    which is itself unstable; the condition that earns these picks back is
+    the league band returning above break-even, or projected_spread beating
+    the close. Reversible by deleting the call in apply_all_defensive_gates.
+    """
+    try:
+        if not (pp and isinstance(pp, dict)):
+            return pp
+        if str(pp.get('type') or '').lower() not in ('rl', 'spread', 'ats'):
+            return pp
+        side = str(pp.get('side') or '').upper()
+        if side not in ('HOME', 'AWAY'):
+            return pp
+        cs = ctx.get('close_spread')
+        cs = float(cs) if cs is not None else None
+        if cs is None or cs == 0:
+            return pp
+        # NBA signs the spread the NCAAB way, NOT the NFL way, even though
+        # apply_nfl_big_favourite_spread_cap right above tests the opposite
+        # sign on an identically-named column. Verified 2026-12-19 on the 417
+        # graded 2026-27 games rather than assumed:
+        #     (home_score - away_score) + close_spread > 0 => home_covered
+        #         agrees 417, disagrees 0      (the NFL rule: 286 / 131)
+        #     home wins 69.30% when close_spread < 0  (n=228)
+        #     home wins 28.57% when close_spread > 0  (n=189)
+        # So NEGATIVE close_spread = HOME favoured. Getting this backwards
+        # would suppress exactly the dogs and publish exactly the favourites.
+        took_favourite = ((side == 'HOME' and cs < 0)
+                          or (side == 'AWAY' and cs > 0))
+        if not took_favourite or abs(cs) < NBA_BIG_FAV_POINTS:
+            return pp
+        before = str(pp.get('tier') or '').upper()
+        if before == 'PASS':
+            return pp
+        pp = dict(pp)
+        pp['tier'] = 'PASS'
+        pp['_nba_big_fav_spread_suppressed'] = {
+            'tier_before': before, 'tier_after': 'PASS',
+            'side': side, 'close_spread': cs,
+            'conviction': pp.get('conviction'),
+            'threshold': NBA_BIG_FAV_POINTS,
+            'basis': ('NBA spread picks laying 6+ as the favourite are '
+                      '64-82 (43.84%, n=146, ROI -17.01%) = 87.1% of the '
+                      'book loss on 36.7% of volume; the LEAGUE favourite '
+                      'covers 42.31% in the same band (n=208), so this is '
+                      'the base rate, not our selection. De-meaning the '
+                      '-2.900 projection offset moves 48.73% -> 48.59%.'),
+        }
+        if isinstance(pp.get('conviction'), (int, float)):
+            pp['conviction'] = 0
+        _r = pp.get('edge_reason') or ''
+        pp['edge_reason'] = ((_r + ' - ') if _r else '') + (
+            f'NBA spread unpublished - laying {abs(cs):.1f} as the '
+            f'favourite; league favourites cover 42.31% at 6+ (n=208)')
+        _n = pp.get('audit_note') or ''
+        pp['audit_note'] = (((_n + ' | ') if _n else '')
+                            + f'nba_big_fav_spread_suppression: '
+                              f'{before}->PASS (line {cs:+.1f})')[:900]
+        if not pp.get('sub'):
+            pp['sub'] = ('PASS - NBA 6+ favourite spreads are 43.84% '
+                         '(n=146)')
+        # ASCII only. A defensive gate that THROWS is worse than the bias it
+        # was added to fix.
+        print(f"  [gate] NBA spread suppressed {before} -> PASS "
+              f"(laying {abs(cs):.1f} as {side} favourite) "
+              f"({pp.get('label') or side})")
+        return pp
+    except Exception as _e:                                    # noqa: BLE001
+        print(f'  [gate] NBA big-fav spread suppression SKIPPED '
+              f'(fail-open): {type(_e).__name__}: {_e}')
+        return pp
+
+
 _TRAILING_LINE_RE = _re_mod.compile(r'(?:^|\s)([+-]?\d+(?:\.\d+)?)\s*$')
 
 
@@ -4340,6 +4494,16 @@ def apply_all_defensive_gates(pp: dict | None, ctx: dict, sport: str = 'MLB') ->
     pp = apply_fade_collision_gate(pp, ctx, sport=sport)
     if sport == 'NFL':
         pp = apply_nfl_big_favourite_spread_cap(pp, ctx)
+    # 2026-12-19: the same cell on NBA, SUPPRESSED rather than capped.
+    # NFL above demotes because its loss is spread across the whole
+    # curated spread book; NBA's is concentrated -- 87.1% of a -28.52u
+    # book sits in "favourite, 6+" alone, and the LEAGUE covers only
+    # 42.31% there on n=208 games we did not pick. Placed beside the NFL
+    # cap for the reason its comment gives: after apply_ml_lr_override and
+    # apply_heavy_ml_spread_reroute, so a rerouted spread is caught too
+    # and a fresh override pick cannot discard the verdict.
+    if sport == 'NBA':
+        pp = apply_nba_big_favourite_spread_suppression(pp, ctx)
     # 2026-09-03 MLB TOTAL LR OVERRIDE — supervised total model.
     # Test acc 59.8%, PRIME_OVER 69% n=71, PRIME_UNDER 62% n=111.
     if sport == 'MLB':
