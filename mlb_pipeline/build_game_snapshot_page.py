@@ -1303,6 +1303,17 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
           f'is {rw}-{rl} ({r_hit:.1f}%) on real prices at n={r_n}, '
           f'{r_roi:+.2f}% ROI &mdash; under the 52.4% you need, so it is not '
           f'a recommendation.</span></p>\n')
+    else:
+        # 2026-12-19 - SAY IT, DON'T JUST OMIT IT. A game the engine
+        # declined used to render nothing here, so the doc read as 83
+        # games of which some mysteriously lacked a read -- the reader
+        # cannot tell "engine passed" from "the section broke", which is
+        # exactly the confusion that hid the side=None bug above. The
+        # other-sports block below has always said this out loud; this
+        # is parity with it.
+        A('        <p class="eng"><span class="gm">No engine read on this '
+          'game &mdash; the engine declined to publish one. That is a '
+          'pass, not a missing value.</span></p>\n')
 
     # ══ 2026-12-08 · MONEY FLOW. Andy: "why isnt money flwo on the doc?" ══
     # It was never rendered here at all, though the data has been stored all
