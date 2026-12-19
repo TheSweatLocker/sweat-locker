@@ -750,6 +750,18 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
             # The cap is the measured policy and the measurement still
             # holds, so it is applied here as the ML cap already is.
             'tier': NCAAB_TOTAL_TIER_CAP,
+            # 2026-12-19: `side` was omitted here while the label carried
+            # the word, the same omission as `line` below and for the same
+            # reason -- the local `side` was built for the label and never
+            # put in the dict. 17 of 34 total picks on the 12-19 board
+            # stored side=None, and build_game_snapshot_page gates its
+            # engine-read block on pp['side'], so the factor doc silently
+            # showed NO read on 17 games that had one. Uppercase because
+            # that is what the 138 readers of this key compare against,
+            # and derived from the same expression as the label so the two
+            # cannot disagree -- see the _ensemble_all_markets dict below,
+            # which already spelled it this way.
+            'side': 'OVER' if total_edge > 0 else 'UNDER',
             'label': f'{side} {close_total}',
             # 2026-12-06: `line` was never set here while the label
             # carried the number, so posted_market_gate stamped the
@@ -786,6 +798,18 @@ def resolve(ctx: dict, mc: Optional[dict], panel: Optional[dict],
             'type': 'total',
             # Same cap as branch 2 above, same reason.
             'tier': NCAAB_TOTAL_TIER_CAP,
+            # 2026-12-19: `side` was omitted here while the label carried
+            # the word, the same omission as `line` below and for the same
+            # reason -- the local `side` was built for the label and never
+            # put in the dict. 17 of 34 total picks on the 12-19 board
+            # stored side=None, and build_game_snapshot_page gates its
+            # engine-read block on pp['side'], so the factor doc silently
+            # showed NO read on 17 games that had one. Uppercase because
+            # that is what the 138 readers of this key compare against,
+            # and derived from the same expression as the label so the two
+            # cannot disagree -- see the _ensemble_all_markets dict below,
+            # which already spelled it this way.
+            'side': 'OVER' if total_edge > 0 else 'UNDER',
             'label': f'{side} {close_total}',
             # 2026-12-06: `line` was never set here while the label
             # carried the number, so posted_market_gate stamped the

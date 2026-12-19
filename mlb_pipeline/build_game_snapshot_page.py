@@ -1279,7 +1279,17 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
           'reason.</span></p>\n')
 
     pp = c.get('primary_play') or {}
-    if isinstance(pp, dict) and pp.get('side'):
+    # 2026-12-19 · GATE ON A USABLE READ, NOT ON ONE OPTIONAL KEY.
+    # This used to require pp['side']. ncaab_resolve_primary_play's two
+    # TOTAL branches built their side for the label and never wrote the
+    # key, so 17 of 34 total picks on the 12-19 board stored side=None
+    # and this block dropped them -- the doc showed "no engine pick" on
+    # 17 games whose read was sitting right there with a label, a line,
+    # a tier and a conviction. The writer is fixed, but a reader that
+    # blanks a whole section on one missing optional field is the part
+    # that made it invisible, so it now renders whenever there is
+    # something to render. label already falls back to side+type below.
+    if isinstance(pp, dict) and (pp.get('side') or pp.get('label')):
         # The PICK's own tier, not the game's. Indiana @ Iowa carries
         # sweat_tier LIGHT_LEAN while primary_play was capped to COVERAGE
         # by _total_cap -- printing the game tier beside a capped pick
@@ -1396,7 +1406,8 @@ def other_card(sp, r) -> str:
         bits.append(f'ML {aml:+.0f} / {hml:+.0f}')
     if bits:
         L.append(f'    <p class="oline">{" &middot; ".join(bits)}</p>\n')
-    if isinstance(pp, dict) and pp.get('side'):
+    # Same widened gate as the main block above, same reason.
+    if isinstance(pp, dict) and (pp.get('side') or pp.get('label')):
         label = pp.get('label') or f'{pp.get("side")} {pp.get("type") or ""}'
         L.append(f'    <p class="opick">Engine: <b>{esc(label)}</b> '
                  f'&mdash; {esc(tier or "?")}, conviction '
