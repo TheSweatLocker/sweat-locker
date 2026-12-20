@@ -79,7 +79,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 
 from build_game_snapshot_page import (                         # noqa: E402
-    SB, H, esc, f, gm, num, pct, plain, ts,
+    SB, H, best_board, esc, f, gm, num, page, pct, plain, ts,
 )
 import factor_doc_template as _tpl                            # noqa: E402
 
@@ -429,7 +429,7 @@ def situation_block(c) -> str:
     return '    <p class="venue">' + ' &middot; '.join(bits) + '</p>\n'
 
 
-def game_card(c, forms) -> str:
+def game_card(c, forms, bd=None, rec=None) -> str:
     """One fixture, in the shared factor-doc shape.
 
     Same markup vocabulary as the NCAAB doc -- `article.game` with a
@@ -527,6 +527,59 @@ def game_card(c, forms) -> str:
 
     # ---- the side rail ----------------------------------------------------
     A('      <div class="side">\n')
+
+    # ══ 2026-12-20 · BEST NUMBER, AND WHERE ═══════════════════════════════
+    # Parity with the NCAAB doc, which has carried this since 12-11. The
+    # per-book rows were in line_history all along; this board simply never
+    # fetched them, so every card quoted the single stored close as though
+    # the whole market agreed on it.
+    #
+    # The join is the EXISTING bridge, not a new key. nfl_game_context.game_id
+    # is an md5 while line_history.game_id is composed (20261220_NYJ_ARI), but
+    # nfl_game_context.results_game_id already holds exactly that composed
+    # form -- look for a bridge column before scoping a re-key
+    # ([[feedback_two_tables_two_key_spaces]]).
+    #
+    # flipped=False, and that is MEASURED, not assumed. line_history stores
+    # each side's own betting line, so its `home` row is the home team's
+    # takeable number -- the same thing `.mkt` above renders as -cs. On the
+    # 12-20 slate close_spread == -(line_history home line) on 11 of 12 games
+    # exactly, the 12th being a half-point move (JAX_HOU, +4.5 vs -4.0), so
+    # the sign agreed 12/12. Passing flipped=True here would hand every
+    # favourite the dog's number and vice versa.
+    A('        <p class="cap">Best number, and where</p>\n')
+    if bd:
+        A('        <table class="bn"><tbody>')
+        for lbl, key, signed in ((ht, ('spread', 'home'), True),
+                                 (at, ('spread', 'away'), True),
+                                 ('Over', ('total', 'over'), False),
+                                 ('Under', ('total', 'under'), False)):
+            e = bd.get(key)
+            if not e or e.get('line') is None:
+                continue
+            ln = e['line']
+            shown = (f'{ln:+.1f}' if signed else f'{ln:.1f}')
+            pxv = e.get('price')
+            pxs = f' at {pxv:+.0f}' if pxv is not None else ''
+            note = ('<span class="gm">all '
+                    f'{e["n_books"]} agree</span>' if not e.get('gain')
+                    else f'<b class="gain">{e["gain"]:.1f} pt better than the '
+                         f'worst book</b>')
+            age = e.get('age_min')
+            pill = ('<span class="ok-pill">fresh</span>'
+                    if age is not None and age < 60 else
+                    f'<span class="warn-pill">recheck &mdash; '
+                    f'{age:.0f} min old</span>' if age is not None else '')
+            A(f'<tr><th>{esc(lbl)}</th><td class="bl"><b>{shown}</b>{pxs}'
+              f'</td><td>{esc(", ".join(e["books"]))}</td>'
+              f'<td>{note}<br>{pill}</td></tr>')
+        A('</tbody></table>\n')
+    else:
+        A('        <p class="onote">No per-book prices joined for this game '
+          '&mdash; line_history had no row that resolved onto this fixture, '
+          'so there is no best number to quote. The line above is the stored '
+          'close.</p>\n')
+
     if hml is not None or aml is not None:
         # An American moneyline must carry its sign: `num()` drops the
         # plus, so a +237 underdog rendered as a bare "237" and reads like
@@ -583,6 +636,56 @@ def game_card(c, forms) -> str:
 
     A(qb_block(c, ht, at))
 
+    # ══ 2026-12-20 · THE ENGINE'S OWN READ ════════════════════════════════
+    # `select: '*'` has been fetching primary_play on every row from the
+    # first build; nothing here ever printed it, so the board showed the
+    # market and our projection and stayed silent on what the engine
+    # actually picked. The data being in the dict is not the same as the
+    # doc saying it ([[feedback_a_models_own_score_is_not_evidence]]).
+    #
+    # Gate on (side or label), never on `side` alone: that exact
+    # single-key gate hid 17 of 34 NCAAB total reads on the 12-19 board,
+    # because the writer built the side for its label and never stored the
+    # key. A reader that blanks a section on one optional field is what
+    # makes a writer bug invisible, so this renders on anything usable.
+    pp = c.get('primary_play') or {}
+    if isinstance(pp, dict) and (pp.get('side') or pp.get('label')):
+        _tier = esc(pp.get('tier') or c.get('sweat_tier') or '?')
+        _conv = c.get('sweat_score')
+        _label = pp.get('label') or f'{pp.get("side")} {pp.get("type") or ""}'
+        # The engine's record at real prices, or nothing. A conviction
+        # number is the model scoring itself, which is not evidence that it
+        # is right -- so it is only ever printed next to the measured
+        # record, and the record is omitted rather than estimated when the
+        # sample is under 30.
+        # `hit` is None when every graded row pushed, which passes an n>=30
+        # test and would then format None as a float.
+        if (rec and rec.get('n') and rec['n'] >= 30
+                and rec.get('hit') is not None
+                and rec.get('roi') is not None):
+            _ctx = (f'<span class="gm">Our NFL game reads are '
+                    f'{rec["w"]}-{rec["l"]} ({rec["hit"]:.1f}%) at real '
+                    f'prices on n={rec["n"]}, {rec["roi"]:+.2f}% ROI '
+                    f'&mdash; {"above" if rec["hit"] >= 52.4 else "under"} '
+                    f'the 52.4% a -110 bet needs, so read it as the '
+                    f'engine&rsquo;s opinion, not a recommendation.</span>')
+        else:
+            _n = (rec or {}).get('n') or 0
+            _ctx = ('<span class="gm">No graded NFL game-read record at a '
+                    f'usable sample yet (n={_n}), so there is no hit rate '
+                    'to quote beside this. Conviction is the model scoring '
+                    'itself, not evidence.</span>')
+        A(f'        <p class="eng">Engine says <b>{esc(_label)}</b> &mdash; '
+          f'{_tier}, conviction {esc(_conv)}. {_ctx}</p>\n')
+    else:
+        # Say it out loud. A game the engine declined rendering nothing
+        # leaves the reader unable to tell "engine passed" from "the
+        # section broke" -- which is precisely what concealed the
+        # side=None bug on the NCAAB board.
+        A('        <p class="eng"><span class="gm">No engine read on this '
+          'game &mdash; the engine declined to publish one. That is a '
+          'pass, not a missing value.</span></p>\n')
+
     fl = flow_line(c, ht, at)
     if fl.strip():
         A('        <p class="cap">Money flow</p>\n' + fl)
@@ -617,6 +720,63 @@ def build(date: str, out_path: Path) -> int:
           f'unknown {unk}')
     flow = sum(1 for c in ctx if c.get('oddscrowd_snapshot'))
     print(f'  money flow present on {flow}/{len(ctx)}')
+
+    # ---- line_history, joined on the bridge column that already exists ---
+    # Keyset to exhaustion: PostgREST clamps any request to 1000 rows
+    # whatever `limit` says, and a plain read would silently return a
+    # truncated slice of today's captures with the best number computed on
+    # it ([[feedback_a_capped_unordered_scan_drops_the_newest_rows]]).
+    lh = page('line_history',
+              [('select', 'id,game_id,market,side,line,price,book,'
+                          'captured_at'),
+               ('sport', 'eq.NFL'),
+               ('captured_at', f'gte.{date}T00:00:00'),
+               ('market', 'in.(spread,total,ml)')])
+    by_lh: dict = {}
+    for r in lh:
+        by_lh.setdefault(r.get('game_id'), []).append(r)
+    now = dt.datetime.now(dt.timezone.utc)
+    board, joined = {}, 0
+    for c in ctx:
+        rows = by_lh.get(c.get(BRIDGE))
+        if not rows:
+            continue
+        # flipped=False -- see the measured note in game_card.
+        board[c['game_id']] = best_board(rows, False, now)
+        joined += 1
+    print(f'  line_history: {len(lh)} row(s) since {date}T00:00Z -> '
+          f'{joined}/{len(ctx)} game(s) joined on {BRIDGE}')
+
+    # ---- the engine's own NFL record, at the prices we actually got ------
+    rrows = page('public_receipts',
+                 [('select', 'id,result,pick_odds,surface'),
+                  ('sport', 'eq.NFL'), ('surface', 'eq.game_read')])
+    rw = rl = 0
+    rets = []
+    for r in rrows:
+        _res = str(r.get('result') or '').upper()
+        o = ('W' if _res in ('WIN', 'W') else 'L' if _res in ('LOSS', 'L')
+             else 'P' if _res in ('PUSH', 'P') else None)
+        if o is None:
+            continue
+        px = f(r.get('pick_odds'))
+        if px in (None, 0):
+            continue
+        pay = px / 100.0 if px > 0 else 100.0 / abs(px)
+        if o == 'W':
+            rw += 1
+            rets.append(pay)
+        elif o == 'L':
+            rl += 1
+            rets.append(-1.0)
+        else:
+            rets.append(0.0)
+    rec = {'w': rw, 'l': rl, 'n': len(rets),
+           'hit': (100.0 * rw / (rw + rl)) if (rw + rl) else None,
+           'roi': (100.0 * sum(rets) / len(rets)) if rets else None}
+    print(f'  NFL game_read record: {rw}-{rl} on n$={rec["n"]}'
+          + (f' ({rec["hit"]:.1f}%, roi {rec["roi"]:+.2f}%)'
+             if rec['hit'] is not None else ' (no graded priced rows)'))
 
     L = []
     A = L.append
@@ -664,7 +824,7 @@ def build(date: str, out_path: Path) -> int:
 
     A(f'<h2>All {len(ctx)} games</h2>\n')
     for c in ctx:
-        A(game_card(c, forms))
+        A(game_card(c, forms, board.get(c.get('game_id')), rec))
     A('<footer>\n'
       '  <p>Built by build_nfl_snapshot_page.py. Every figure is queried at\n'
       ' build time; none of it is stored prose. Form and record\n'
@@ -786,7 +946,13 @@ def self_test() -> int:
     # here would silently grade 30.5% of games to the wrong side.
     _src = Path(__file__).read_text(encoding='utf-8')
     _imports = _src.split('CTX_TABLE =')[0]
-    chk('    SB, H, esc' in _imports and 'spread_cover,' not in _imports,
+    # The non-vacuity guard used to be the literal `    SB, H, esc`, which
+    # pinned the exact member list: adding best_board and page on 2026-12-20
+    # failed this test while the thing it protects -- spread_cover staying
+    # out -- was never in question. Assert the import STATEMENT is in view
+    # instead, so the test still cannot pass on an empty split.
+    chk('from build_game_snapshot_page import' in _imports
+            and 'spread_cover,' not in _imports,
         'spread_cover is NOT imported -- NFL has the opposite sign')
     chk(cover_from({'spread_result': 'home_covered'}) == 'H',
         'stored home_covered maps to H')
@@ -848,6 +1014,59 @@ def self_test() -> int:
     chk('0.41666' not in _c, 'no raw fraction leaks into the page')
     chk('(0.0%)' not in _c and '(nan' not in _c,
         'a 0-0 ATS record omits the percentage instead of printing 0.0%')
+
+    # ---- best number + engine read (added 2026-12-20) -------------------
+    _bd = {('spread', 'home'): {'line': -6.5, 'price': -105,
+                                'books': ['DK', 'MGM'], 'n_books': 4,
+                                'gain': 1.0, 'age_min': 12.0},
+           ('spread', 'away'): {'line': 7.5, 'price': -110,
+                                'books': ['FD'], 'n_books': 4,
+                                'gain': None, 'age_min': 900.0},
+           ('total', 'over'): {'line': 44.5, 'price': -108,
+                               'books': ['DK'], 'n_books': 3,
+                               'gain': 0.5, 'age_min': 5.0}}
+    _pp = {'home_team': 'KC', 'away_team': 'LV', TIP_COL: k.isoformat(),
+           'primary_play': {'label': 'KC -6.5', 'tier': 'LEAN'},
+           'sweat_score': 61}
+    s2 = game_card(_pp, {}, _bd, {'w': 40, 'l': 30, 'n': 70,
+                                  'hit': 57.1, 'roi': 4.25})
+    chk('Best number, and where' in s2, 'best-number block renders')
+    chk('-6.5</b> at -105' in s2, 'home spread shown in the betting frame')
+    chk('1.0 pt better than the worst book' in s2, 'the gain is quoted')
+    chk('ok-pill' in s2 and 'recheck' in s2,
+        'freshness pills split at the 60-minute threshold')
+    chk('all 4 agree' in s2, 'a no-gain side says the books agree')
+    chk('Engine says <b>KC -6.5</b>' in s2, 'engine read renders')
+    chk('57.1%' in s2 and 'n=70' in s2,
+        'the engine record is quoted with its n')
+    chk('above' in s2.split('Engine says')[1][:600],
+        'a 57.1% record reads as above the 52.4% break-even')
+
+    # a label with no `side` key must still render -- the exact shape that
+    # hid 17 NCAAB reads
+    s3 = game_card({'home_team': 'KC', 'away_team': 'LV',
+                    TIP_COL: k.isoformat(),
+                    'primary_play': {'label': 'OVER 44.5'}}, {}, None, None)
+    chk('Engine says <b>OVER 44.5</b>' in s3,
+        'a primary_play with a label but no side still renders')
+    chk('No per-book prices joined' in s3,
+        'an unjoined game says so instead of rendering nothing')
+    chk('n=0' in s3, 'an absent record says n=0 rather than inventing one')
+
+    s4 = game_card({'home_team': 'KC', 'away_team': 'LV',
+                    TIP_COL: k.isoformat()}, {}, None, None)
+    chk('No engine read on this game' in s4,
+        'a declined game says "pass", not nothing')
+
+    # a thin record must NOT be quoted as a hit rate
+    s5 = game_card(_pp, {}, None, {'w': 6, 'l': 4, 'n': 10,
+                                   'hit': 60.0, 'roi': 9.0})
+    chk('60.0%' not in s5, 'an n=10 record is not quoted as a hit rate')
+    chk('n=10' in s5, 'the thin sample is still disclosed')
+    # all-push: n clears 30 but there is no hit rate to format
+    s6 = game_card(_pp, {}, None, {'w': 0, 'l': 0, 'n': 44,
+                                   'hit': None, 'roi': 0.0})
+    chk('Engine says' in s6, 'an all-push record does not crash the card')
 
     print(f'\n{len(fails)} failed' if fails else '\nALL PASS')
     return 1 if fails else 0
