@@ -44,7 +44,7 @@ on:
     # so an earlier landing pulls the Sweat Card and POTD forward too.
     #
     # NOT a substitute for fixing the queue -- see docs/daily/2026-12-10.md.
-    - cron: '0 7 * * *'    # 02:00 ET — earliest slot that still means today
+    - cron: '28 7 * * *'    # 02:00 ET — earliest slot that still means today
     # 2026-08-28 Phase 4 kill #9: dropped from 2x/day to 1x/day pre-season.
     # All steps are silent no-ops until Oct 22 season opener. Restore
     # 22 UTC (post-market) cron once preseason starts ~early Oct.

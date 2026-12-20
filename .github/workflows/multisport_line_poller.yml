@@ -66,8 +66,8 @@ on:
     # soon — measured today that was ZERO of 147 forward games across four
     # sports, so a poll costs one API call and no storage until a slate is
     # genuinely close.
-    - cron: '*/30 16-23 * * *'  # noon ET -> 8pm ET, every 30 min
-    - cron: '*/30 0-4 * * *'    # 8pm ET  -> midnight ET, every 30 min
+    - cron: '6,36 16-23 * * *'  # noon ET -> 8pm ET, every 30 min
+    - cron: '6,36 0-4 * * *'    # 8pm ET  -> midnight ET, every 30 min
     - cron: '49 5-15 * * *'      # 1am ET  -> 11am ET, hourly (quiet hours)
   workflow_dispatch:
     inputs:

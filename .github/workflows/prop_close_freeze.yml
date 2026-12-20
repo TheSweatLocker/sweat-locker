@@ -41,8 +41,8 @@ on:
   schedule:
     # Every 10 min from 22:00 UTC through 04:00 UTC next day.
     # Covers 6 PM ET → midnight ET (all MLB windows + NFL SNF/MNF).
-    - cron: '*/10 22-23 * * *'
-    - cron: '*/10 0-4 * * *'
+    - cron: '2,12,22,32,42,52 22-23 * * *'
+    - cron: '2,12,22,32,42,52 0-4 * * *'
     # ══ 2026-10-04 · SUNDAY AFTERNOON WAS UNCOVERED BY EITHER FREEZER ══
     # Andy, on an IND@WAS "edge" of +23.3: "that was surely a live spread
     # changing in game — locking just pregame movement is the real story."
@@ -79,7 +79,7 @@ on:
     # entirely on freeze_closing_lines.py — GAME closing spreads and totals,
     # which is what CLV on sides is measured against. The prop freezer in the
     # same step gains from the MLB and NFL hours, not the Saturday one.
-    - cron: '*/10 15-21 * * 0,6'
+    - cron: '2,12,22,32,42,52 15-21 * * 0,6'
     # Weekday evenings: Thursday/Friday CFB and weeknight NFL, 14 more games.
     # +90 runs/week for 97.5% -> 98.9%.
     #
@@ -88,7 +88,7 @@ on:
     # */10 13-21 Mon-Fri — 180 additional runs a week for 4 more games. Bad
     # trade; left uncovered on purpose and recorded in B60 rather than
     # silently accepted.
-    - cron: '*/10 19-21 * * 1-5'
+    - cron: '2,12,22,32,42,52 19-21 * * 1-5'
   workflow_dispatch:
 
 concurrency:

@@ -26,8 +26,8 @@ name: MLB Watchdogs
 on:
   schedule:
     # Every 2 hours 12pm-10pm ET = 16, 18, 20, 22, 00, 02 UTC
-    - cron: '0 16,18,20,22 * * *'
-    - cron: '0 0,2 * * *'
+    - cron: '14 16,18,20,22 * * *'
+    - cron: '14 0,2 * * *'
   workflow_dispatch:
 
 env:

@@ -23,11 +23,11 @@ name: MLB OddsCrowd Refresh (6-shot daily cadence)
 on:
   schedule:
     # EDT window (Mar–Nov)  — 12/15/16/19/22/01 UTC
-    - cron: '0 12,15,16,19,22 * * *'
-    - cron: '0 1 * * *'
+    - cron: '8 12,15,16,19,22 * * *'
+    - cron: '8 1 * * *'
     # EST window (Nov–Mar) — 13/16/17/20/23/02 UTC (double-fire OK, idempotent)
-    - cron: '0 13,16,17,20,23 * * *'
-    - cron: '0 2 * * *'
+    - cron: '8 13,16,17,20,23 * * *'
+    - cron: '8 2 * * *'
   workflow_dispatch:
 
 jobs:

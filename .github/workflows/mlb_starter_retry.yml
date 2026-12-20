@@ -16,8 +16,8 @@ name: MLB Starter Retry (Late-Announce)
 
 on:
   schedule:
-    - cron: '0 21 * * *'  # 5:00pm ET
-    - cron: '0 0 * * *'   # 8:00pm ET
+    - cron: '16 21 * * *'  # 5:00pm ET
+    - cron: '16 0 * * *'   # 8:00pm ET
   workflow_dispatch:
 
 jobs:

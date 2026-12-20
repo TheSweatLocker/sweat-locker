@@ -43,8 +43,8 @@ on:
     #
     # Delete this schedule once the local task has proven itself over a few
     # days; keep workflow_dispatch either way.
-    - cron: '0 10-23 * * *'  # hourly fallback, 6am ET → 7pm ET
-    - cron: '0 0-3 * * *'    # hourly fallback, 8pm ET → 11pm ET
+    - cron: '4 10-23 * * *'  # hourly fallback, 6am ET → 7pm ET
+    - cron: '4 0-3 * * *'    # hourly fallback, 8pm ET → 11pm ET
   workflow_dispatch:
 
 jobs:

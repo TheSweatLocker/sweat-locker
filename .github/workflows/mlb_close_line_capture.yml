@@ -15,7 +15,7 @@ name: MLB Close-Line Capture
 
 on:
   schedule:
-    - cron: '0 15 * * *'  # 11:00am EDT (15:00 UTC)
+    - cron: '21 15 * * *'  # 11:00am EDT (15:00 UTC)
   workflow_dispatch:
 
 jobs:

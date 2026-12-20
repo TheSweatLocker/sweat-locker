@@ -12,7 +12,7 @@ name: MLB Refit Weekly Retrain
 on:
   schedule:
     # Every Monday at 8am ET (12:00 UTC) — after weekend games have graded
-    - cron: '0 12 * * 1'
+    - cron: '26 12 * * 1'
   workflow_dispatch:
 
 jobs:
