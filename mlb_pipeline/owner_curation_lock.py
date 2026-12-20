@@ -47,8 +47,31 @@ from __future__ import annotations
 import datetime as _dt
 
 #: Fields an owner curation owns outright on the Sweat Card payload.
+#:
+#: 2026-12-20: `football_picks` ADDED, after Andy found "Gonzaga +1.5" on the
+#: 12-19 card -- the OPPOSITE SIDE of his own declared "Michigan St. -1.5", on
+#: the same game, shown to every user.
+#:
+#: apply_owner_card_to_blob.py already narrows this key to owner football
+#: plays only (so an all-NCAAB card gets `[]`), and it did that correctly at
+#: 13:26:52. But a card generator re-ran at 16:24:15, nearly three hours
+#: later, and `football_picks` was not in this tuple -- so preserve() carried
+#: top_8 and unified_top_picks over the rebuild, kept all six hand-declared
+#: picks intact, and let the engine rewrite the one key nobody was guarding.
+#: index.tsx line 2168 concatenates `football_picks` into the rendered list,
+#: so the engine's fade of his own pick went straight onto the home screen.
+#:
+#: The tell that this is a HOLE and not a near-miss: the 12-20 card rebuilt
+#: 4 minutes after its owner card and came out clean, purely because the
+#: engine happened to place no football pick that run. Protection you only
+#: have when the engine declines is not protection.
+#:
+#: Identical in shape to the `potd` gap closed here on 12-10, and safe for
+#: the same reason: preserve() copies only keys PRESENT in the stored
+#: payload, so a card the owner never touched is unaffected.
 SWEAT_OWNED = ('top_8', 'unified_top_picks', 'unified_top_picks_cap',
-               'potd', 'potd_narrative', '_owner_curated', '_release')
+               'potd', 'potd_narrative', 'football_picks',
+               '_owner_curated', '_release')
 
 #: Same, for the Sharp payload.
 #:
@@ -276,6 +299,32 @@ def _self_test() -> int:
                                'holds on the NEXT rebuild too')
     chk(note and 'Andy' in note and '2' in note,
         'the note names who and how many')
+
+    # ══ 2026-12-20 · THE 12-19 GONZAGA SEQUENCE, REPLAYED ═════════════════
+    # The owner applier sets football_picks to the owner's football plays
+    # only -- [] on an all-NCAAB card -- and a later rebuild then offered
+    # the engine's own appendix. index.tsx concatenates that key into the
+    # rendered list, so the engine's fade of Andy's own pick reached users.
+    # An EMPTY owner value must beat a non-empty engine one, which is the
+    # case a truthiness test would silently get wrong.
+    _ex = {'top_8': ['Michigan St. -1.5'], 'football_picks': [],
+           '_owner_curated': {'by': 'Andy', 'n': 6}}
+    _fr = {'top_8': ['engine pick'],
+           'football_picks': [{'label': 'Gonzaga +1.5', 'sport': 'NCAAB'}]}
+    _out, _ = preserve(_ex, _fr, SWEAT_OWNED)
+    chk(_out['football_picks'] == [],
+        'an owner card that declared NO football play keeps football_picks '
+        'empty over a rebuild -- the 12-19 Gonzaga bug')
+    chk(all('Gonzaga' not in str(p) for p in _out['football_picks']),
+        'the engine cannot fade the owner through the legacy appendix')
+    chk('football_picks' in SWEAT_OWNED,
+        'football_picks is owner-owned, since index.tsx renders it')
+
+    # a card the owner never curated must still get the engine's appendix
+    _out_n, _ = preserve({'top_8': ['X']}, _fr, SWEAT_OWNED)
+    chk(_out_n['football_picks'] == _fr['football_picks'],
+        'a non-curated card still takes the engine appendix, so the normal '
+        'path is unchanged')
 
     out2, note2 = preserve({'top_8': ['X']}, fresh, SWEAT_OWNED)
     # 2026-12-10: this asserted `out2 is fresh` -- preserve now also stamps
