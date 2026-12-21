@@ -206,17 +206,23 @@ twice called out the rediscovery itself as the defect: *"we do this every
 day and your turning this into a 30 minute exercise"*, *"you forget to do
 basic shit we do every day"*.
 
-**One declared pick must land in FOUR stores. Writing one and verifying it
-proves nothing about the other three.** On 2026-12-09 the receipts were
-right, the Sweat Card blob was right, and the app still showed the engine's
-NHL pick as POTD because `best_bet_<date>` was never touched.
+**One declared pick must land in FOUR stores — FIVE when Andy names it the
+ladder play. Writing one and verifying it proves nothing about the others.**
+On 2026-12-09 the receipts were right, the Sweat Card blob was right, and the
+app still showed the engine's NHL pick as POTD because `best_bet_<date>` was
+never touched.
 
 | store | holds | shape |
 |-------|-------|-------|
 | `public_receipts` | the RECORD | written by `log_owner_card.py` |
 | `jerry_cache.sweat_card_<date>` | the card | `top_8`, `unified_top_picks`, `potd`, `potd_narrative` |
 | `jerry_cache.best_bet_<date>` | **the POTD the app SHOWS** | `anchor:'manual_owner_pick'`, `leanDisplay` |
-| `jerry_cache.sharp_card_<date>` | The Sharp | **`items` + `count`**, NOT `top_8`; row may not exist; NOT NULL game_id/sport/narrative |
+| `jerry_cache.sharp_card_<date>` | The Sharp | **`items` + `count`**, NOT `top_8`; row may not exist (the blob writer CREATES it); NOT NULL game_id/sport/narrative |
+| `ladder_rung` + `ladder_state` | the ladder — **only when Andy says "POTD as the ladder"** | `tier='OWNER'`, `gates_passed=0`, qualifier columns NULL; patch `ladder_state.active_rung_id` |
+
+Also note `daily_best_bet_history`, which the blob writer updates on its own
+— it needs no separate step, but it is a sixth place the POTD lands, so
+read it back rather than assuming.
 
 Order:
 
@@ -229,16 +235,49 @@ Order:
    record ended up with 4 plays he cut and missing 2 he added.
 4. `log_owner_card.py --card card.json --dry-run` then `--apply`. It refuses
    unmatched fixtures rather than guessing — expect to fix opponent names.
-5. `apply_owner_card_to_blob.py --date <d> --potd "<exact pick_label>"
-   --narrative <file> --sharp --apply` — covers the three cache stores.
-6. **Verify every write by READ-BACK.** A PostgREST 200 does not prove a
+5. **`generate_sweat_card.py` FIRST, then the blob writer.** Step 6 REFUSES
+   with `no jerry_cache row for sweat_card_<date>` when that row does not
+   exist, and on a hand-curated morning it never does — the engine generator
+   has not run yet, so there is nothing to overlay. Measured 2026-12-21: the
+   blob writer refused after the receipts were already written, which leaves
+   the record correct and the app showing nothing. Running the generator is
+   not "letting the engine pick": `owner_curation_lock.HAND_CURATED_FROM`
+   makes it log `hand-curation mode: NOT publishing sweat_card receipts`, so
+   `log_owner_card.py` stays the only receipt writer, and `preserve` then
+   carries the owner's fields over the engine's. Expect the generator to
+   build a thin card (1 pick on 12-21) and to decline to pad it — that is
+   the spec, not a failure. **`sharp_card_<date>` is different: the blob
+   writer CREATES that row when absent.** Only the Sweat Card needs seeding.
+6. `apply_owner_card_to_blob.py --date <d> --potd "<exact pick_label>"
+   --narrative <file> --sharp --sharp-max <n plays> --apply [--force]`
+   — covers the three cache stores. `--force` on any re-run, because the
+   first run sets `_owner_curated` and it then refuses to overwrite itself.
+7. **Verify every write by READ-BACK.** A PostgREST 200 does not prove a
    jsonb column moved, and `audit` / `pick_line` on a published receipt are
    immutable: they return 200 and silently keep the old value.
+8. **If Andy says "POTD as the ladder", that is a FIFTH store.** Insert a
+   `ladder_rung` row (`tier='OWNER'`, `gates_passed=0`, engine qualifier
+   columns left NULL — never fabricated to fill the row) and patch
+   `ladder_state.active_rung_id`. Read `ladder_state` first: its
+   `current_streak` tells you which rung of the run this is, and the note
+   should say so. The four stores above do not cover it.
 
 Overwrite protection is `_owner_curated` on each payload; both card
 generators import `preserve` from `owner_curation_lock`, but only
-`apply_owner_card_to_blob.py` writes the key. Known gap: `SHARP_OWNED`
-excludes `potd`, so a Sharp rebuild carries the engine's POTD there.
+`apply_owner_card_to_blob.py` writes the key. **Both known gaps in that
+tuple are now CLOSED** — `potd` was added to `SHARP_OWNED` on 12-10 and
+`football_picks` to `SWEAT_OWNED` on 12-20, so neither needs chasing. This
+line used to read "Known gap: `SHARP_OWNED` excludes `potd`" and survived
+the fix by eleven days.
+
+The rule the two fixes share: **the tuple must name every key the APP
+RENDERS, not the keys the last incident touched.** `football_picks` fell
+through exactly that way — `app/index.tsx:2168` concatenates it into the
+displayed list, and on 12-19 a rebuild three hours after the owner card put
+`Gonzaga +1.5` there, the opposite side of Andy's own `Michigan St. -1.5`.
+Still unprotected and still rendered: `dawg`, `lock`, `secondary_lock`,
+`top_props`, `bucket_angle`, `stack_alerts` — but the engine's Dawg and Lock
+are intended Sweat Card features, so do not "fix" those without asking.
 
 **Not defects, don't chase them:** money flow and all four close-price
 columns read 0/N in the ET morning (cron lands midday+), and the NCAAB
