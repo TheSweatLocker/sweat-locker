@@ -624,6 +624,7 @@ def build(date: str, out_path: Path) -> int:
     for r in lh:
         by_lh[r.get('game_id')].append(r)
     board, miss = {}, collections.Counter()
+    moves: dict = {}
     for gid, rows in by_lh.items():
         aw_raw, hm_raw = _parse_matchup(rows[0].get('matchup'))
         if not (aw_raw and hm_raw):
@@ -639,6 +640,31 @@ def build(date: str, out_path: Path) -> int:
             continue
         ctx_gid, flipped = hit
         board[ctx_gid] = best_board(rows, flipped, now)
+        # ══ 2026-12-21 · THE REAL MOVE, FROM THE CAPTURES ════════════════
+        # `ncaab_game_context.close_spread` is written EQUAL to
+        # `open_spread` -- measured 46/46 on this slate -- so the card's
+        # `cs - os_` was always 0 and every game claimed "The line has not
+        # moved off X". Measured against line_history on the same slate, 36
+        # of 47 games HAD moved, median range 1.0pt and max 3.0. The board
+        # was telling the reader the market was static on 36 games where it
+        # was not.
+        #
+        # Same frame as best_board above: line_history carries each side's
+        # own betting line, and NCAAB close_spread is a home handicap (a
+        # home favourite is negative in both), so the ctx-home series is
+        # lh's `home` side, or `away` when the matchup parsed flipped.
+        _want = 'away' if flipped else 'home'
+        _ser = sorted(
+            ((str(r.get('captured_at') or ''), f(r.get('line')))
+             for r in rows
+             if str(r.get('market') or '').lower() == 'spread'
+             and str(r.get('side') or '').lower() == _want
+             and f(r.get('line')) is not None),
+            key=lambda t: t[0])
+        if _ser:
+            _ls = [v for _t, v in _ser]
+            moves[ctx_gid] = {'first': _ser[0][1], 'last': _ser[-1][1],
+                              'lo': min(_ls), 'hi': max(_ls), 'n': len(_ser)}
     print(f'  line_history: {len(lh)} row(s) since {date}T00:00Z -> '
           f'{len(board)} of {len(ctx)} game(s) joined; '
           f'unmatched {dict(miss)}')
@@ -692,7 +718,7 @@ def build(date: str, out_path: Path) -> int:
 
     html_out = render(date, ctx, forms, board, others, now,
                       (rw, rl, r_hit, r_roi, len(rets)), full_pt,
-                      n_exh)
+                      n_exh, moves)
     out_path.write_text(html_out, encoding='utf-8')
     print(f'  wrote {out_path} ({len(html_out):,} bytes)')
     return 0
@@ -700,7 +726,8 @@ def build(date: str, out_path: Path) -> int:
 
 # ══════════════════════════════════════════════════════════════════════
 def render(date, ctx, forms, board, others, now, rec, full_pt,
-           n_exh) -> str:
+           n_exh, moves=None) -> str:
+    moves = moves or {}
     rw, rl, r_hit, r_roi, r_n = rec
     d = dt.date.fromisoformat(date)
     pretty = f'{d.day} {d.strftime("%B %Y")}'
@@ -861,7 +888,7 @@ def render(date, ctx, forms, board, others, now, rec, full_pt,
     A(f'<h2>NCAAB &mdash; all {len(ctx)} games</h2>\n')
     for c in ctx:
         A(game_card(c, forms, board.get(c['game_id']) or {},
-                    r_hit, rw, rl, r_n, r_roi))
+                    r_hit, rw, rl, r_n, r_roi, moves.get(c['game_id'])))
 
     if others:
         A(f'<h2>The rest of the board &mdash; {len(others)} games</h2>\n')
@@ -884,11 +911,31 @@ def render(date, ctx, forms, board, others, now, rec, full_pt,
     return ''.join(P)
 
 
-def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
+def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi, mv_obs=None) -> str:
     ht, at = c.get('home_team'), c.get('away_team')
     fh, fa = forms.get(ht, Form()), forms.get(at, Form())
-    cs, ct = f(c.get('close_spread')), f(c.get('close_total'))
+    # ══ 2026-12-21 · FALL BACK TO THE OPEN, AND SAY THAT IS WHAT IT IS ════
+    # `close_spread` fills DURING the day: measured today it was 0/46 at
+    # 07:17 ET and 35/46 twenty minutes later. The 11 games still without
+    # one all had `open_spread` (46/46 all morning), and this block gated
+    # the whole market paragraph on the close alone -- so those games
+    # rendered NO line and NO total at all, on a board whose entire job is
+    # to show the number.
+    #
+    # Worse than the blank: `fav_home` below is derived from `cs`, so a
+    # NULL close silently made EVERY such game read as away-favoured, and
+    # `fav_name`/`dog_name` feed the "underdog"/"favourite" role labels
+    # further down. A missing number was becoming a wrong claim.
+    #
+    # So prefer the close, fall back to the open, and label which one is
+    # on screen -- the same rule as the engine-read block on 12-19: say it,
+    # do not just omit it.
+    _cs_close, _ct_close = f(c.get('close_spread')), f(c.get('close_total'))
     os_, ot = f(c.get('open_spread')), f(c.get('open_total'))
+    cs = _cs_close if _cs_close is not None else os_
+    ct = _ct_close if _ct_close is not None else ot
+    _spread_is_open = _cs_close is None and os_ is not None
+    _total_is_open = _ct_close is None and ot is not None
     fav_home = cs is not None and cs < 0
     fav_name, dog_name = (ht, at) if fav_home else (at, ht)
     L = []
@@ -1006,7 +1053,41 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
         mk.append(f'<b>{esc(fav_name)} is favoured by {abs(cs):.1f}</b>'
                   + ('' if c.get('is_neutral_site') else
                      (' at home' if fav_home else ' on the road')))
-        if os_ is not None:
+        if mv_obs and mv_obs.get('n', 0) > 1:
+            # The stored columns cannot answer this -- close_spread is a
+            # copy of open_spread -- so the move comes from the per-book
+            # captures, which is the only place it is actually recorded.
+            _d = mv_obs['last'] - mv_obs['first']
+            _rng = mv_obs['hi'] - mv_obs['lo']
+            if abs(_d) < 1e-9 and _rng < 1e-9:
+                mk.append(f'The number has held at {abs(mv_obs["last"]):.1f} '
+                          f'across all {mv_obs["n"]} captures today')
+            else:
+                # A home handicap falling means the home side is laying
+                # more, i.e. the money came in on the home team.
+                _toward = ht if _d < 0 else at
+                if abs(_d) < 1e-9:
+                    mk.append(f'It has traded between '
+                              f'{abs(mv_obs["lo"]):.1f} and '
+                              f'{abs(mv_obs["hi"]):.1f} today and sits back '
+                              f'at {abs(mv_obs["last"]):.1f}')
+                else:
+                    mk.append(f'It has moved {abs(_d):.1f} toward '
+                              f'<b>{esc(_toward)}</b> today, from '
+                              f'{abs(mv_obs["first"]):.1f} to '
+                              f'{abs(mv_obs["last"]):.1f}'
+                              + (f' (range {abs(mv_obs["lo"]):.1f}'
+                                 f'&ndash;{abs(mv_obs["hi"]):.1f})'
+                                 if _rng - abs(_d) > 0.4 else ''))
+        elif _spread_is_open:
+            # Do NOT say "the line has not moved" here. cs IS os_ only
+            # because the close has not been captured for this game yet --
+            # the line may well have moved and we cannot see it. Claiming
+            # it is static would be inventing a fact out of a missing one.
+            mk.append('<span class="gm">That is the OPENING number &mdash; '
+                      'no closing price has been captured for this game '
+                      'yet, so the move is unknown</span>')
+        elif os_ is not None:
             mv = cs - os_
             if abs(mv) < 1e-9:
                 mk.append(f'The line has not moved off {abs(cs):.1f}')
@@ -1015,7 +1096,10 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi) -> str:
                 mk.append(f'It opened at {abs(os_):.1f} and has moved '
                           f'{abs(mv):.1f} toward <b>{esc(toward)}</b>')
     if ct is not None:
-        if ot is not None and abs(ct - ot) > 1e-9:
+        if _total_is_open:
+            mk.append(f'Total opened {ct:.1f} <span class="gm">(open; no '
+                      f'close captured yet)</span>')
+        elif ot is not None and abs(ct - ot) > 1e-9:
             mk.append(f'Total is {ct:.1f}, '
                       f'{"up" if ct > ot else "down"} from {ot:.1f}')
         else:
