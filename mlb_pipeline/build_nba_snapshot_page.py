@@ -547,10 +547,17 @@ def build(date: str, out_path: Path) -> int:
     forms = nba_forms(res, date)
     print(f'  {RES_TABLE}: {len(res)} row(s) in {season} -> '
           f'{len(played)} played before {date} -> form for {len(forms)} team(s)')
-    lh = plain('line_history',
-               {'select': 'game_id,market,side,line,price,book,captured_at',
-                'sport': 'eq.NBA',
-                'captured_at': f'gte.{date}T00:00:00Z', 'limit': '20000'})
+    # 2026-12-23: was plain(..., 'limit': '20000'). PostgREST CLAMPS every
+    # request to 1,000 rows and silently ignores a larger limit, so this read
+    # took 1,000 of today's 2,254 NBA rows -- 56% dropped -- and 2 of 15 games
+    # lost their best-number block entirely while the log read a confident
+    # "1000 row(s)". The NCAAB builder already keyset-pages this exact table;
+    # this one imported `page` and called `plain`. `page` keys on id, so id
+    # has to be in the select.
+    lh = page('line_history',
+              [('select', 'id,game_id,market,side,line,price,book,captured_at'),
+               ('sport', 'eq.NBA'),
+               ('captured_at', f'gte.{date}T00:00:00Z')])
     by_gid = collections.defaultdict(list)
     for r in lh:
         by_gid[str(r.get('game_id'))].append(r)
