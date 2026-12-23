@@ -44,6 +44,23 @@ on:
           - card_only
           - resolver_only
 
+env:
+  # == 2026-12-23 . sb_observer coverage parity (see nfl_pipeline.yml) ==
+  # These workflows ran python steps with NO PYTHONPATH, so sitecustomize
+  # never loaded and sb_observer never saw their requests at all. The
+  # 12-22 and 12-23 42703 bursts could not be attributed partly because a
+  # cross-sport step running here would have been invisible -- these
+  # workflows also write no workflow_heartbeat row, so nothing placed them
+  # in the burst window either way.
+  #
+  # Checked before shipping, same as the original: ZERO .py files in
+  # mlb_pipeline shadow a stdlib or third-party module name, so adding the
+  # directory to the import path cannot hijack json/requests/statistics.
+  #
+  # Observation only. SB_OBSERVER_STRICT stays unset, so a step that
+  # swallowed a 400 still swallows it -- it just cannot do so silently.
+  PYTHONPATH: ${{ github.workspace }}/mlb_pipeline
+
 jobs:
   ufc-pipeline:
     runs-on: ubuntu-24.04
