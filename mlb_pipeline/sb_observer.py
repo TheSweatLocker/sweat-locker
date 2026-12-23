@@ -52,6 +52,7 @@ never echoed.
 """
 from __future__ import annotations
 import atexit
+import io
 import os
 import re
 import sys
@@ -63,6 +64,8 @@ _LOCK = threading.Lock()
 _STATS: Counter = Counter()
 _SEEN: dict = {}
 _FIRST: list = []
+_SINK_ROWS: list = []
+_PUBLISHING = False
 
 _MAX_REPORTS = int(os.environ.get('SB_OBSERVER_MAX_REPORTS', '40'))
 _STRICT = os.environ.get('SB_OBSERVER_STRICT', '') == '1'
@@ -107,6 +110,68 @@ def _classify(code):
     return 'HTTP'
 
 
+# ══ 2026-12-23 · THE OBSERVER NAMED THE ERROR BUT NOT THE CALLER ════════
+# Two bursts of 42703 (12-22 19:51Z ~700, 12-23 14:21Z ~400) could not be
+# attributed. The observer already printed the offending URL to stderr --
+# but a step that 400s on an explicit select still EXITS 0 (the green step
+# that writes nothing), so the driver never captured its stderr and the
+# line was gone. Three sessions of grepping failed to find the caller,
+# because the select is composed at runtime: audit_phantom_columns covers
+# 644 literal sites and honestly reports 3,350 it cannot read statically.
+#
+# So persist it instead of hunting it. One line per unique shape, with the
+# SCRIPT that issued it and the repo frames that built it. The next run of
+# any of the 175 steps names its own offenders.
+_SINK = os.environ.get(
+    'SB_OBSERVER_SINK',
+    os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                 '_sb_schema_errors.txt'))
+
+
+def _who():
+    """(script, repo frames) of the call site, newest last."""
+    import traceback
+    script = os.path.basename(sys.argv[0] or '?') or '?'
+    here = os.path.dirname(os.path.abspath(__file__))
+    frames = []
+    for fr in traceback.extract_stack():
+        raw = fr.filename or ''
+        base = os.path.basename(raw)
+        if base in ('sb_observer.py', 'sitecustomize.py'):
+            continue
+        # `python step.py` records a RELATIVE filename, so abspath() resolves
+        # it against the CWD -- and a step that chdir'd then matched nothing,
+        # which is why this returned no frames on some runs and not others.
+        # Fall back to "a file of this name lives in the repo dir".
+        if not (os.path.abspath(raw).startswith(here)
+                or os.path.exists(os.path.join(here, base))):
+            continue
+        frames.append('%s:%d' % (base, fr.lineno))
+    return script, frames[-4:]
+
+
+def _persist(kind, code, method, path, msg):
+    """Append one line. Never raises -- an observer cannot be the breakage."""
+    try:
+        import datetime
+        script, frames = _who()
+        line = '%s\t%s\t%s\t%s %s\t%s\t%s\t%s\n' % (
+            datetime.datetime.now(datetime.timezone.utc)
+                    .strftime('%Y-%m-%dT%H:%M:%SZ'),
+            kind, code or '-', method, path,
+            script, ' < '.join(reversed(frames)) or '-',
+            str(msg or '')[:160])
+        with io.open(_SINK, 'a', encoding='utf-8') as fh:
+            fh.write(line)
+        if len(_SINK_ROWS) < 20:
+            _SINK_ROWS.append({'kind': kind, 'code': code, 'req': '%s %s'
+                               % (method, path), 'script': script,
+                               'frames': ' < '.join(reversed(frames)) or None,
+                               'msg': str(msg or '')[:160]})
+    except Exception:
+        pass
+
+
 def _report(method, status, url, body):
     code, msg = _parse_pg(body)
     kind = _classify(code)
@@ -119,6 +184,8 @@ def _report(method, status, url, body):
         _SEEN[key] = _SEEN.get(key, 0) + 1
         n = _SEEN[key]
         total = sum(_SEEN.values())
+        if n == 1 and kind in ('SCHEMA', 'CONSTRAINT'):
+            _persist(kind, code, method, _safe_url(url).split('?')[0], msg)
         if kind in ('SCHEMA', 'CONSTRAINT') and len(_FIRST) < 12:
             entry = '%s %s %s %s' % (kind, code, method,
                                      _safe_url(url).split('?')[0])
@@ -168,6 +235,50 @@ def _summary():
         os._exit(3)
 
 
+
+def _publish():
+    """One heartbeat row per step-run that hit a schema/constraint error.
+
+    The file sink is enough locally, but a CI workspace is deleted when the
+    run ends -- which is why the 12-22 and 12-23 bursts left no trace to
+    attribute. Batched into ONE row per process so a bad step costs one
+    insert, not one per request. Opt-in off-CI so a dev run writes nothing.
+    """
+    if not _SINK_ROWS:
+        return
+    if not (os.environ.get('GITHUB_ACTIONS')
+            or os.environ.get('SB_OBSERVER_SINK_DB') == '1'):
+        return
+    global _PUBLISHING
+    if _PUBLISHING:
+        return                  # never observe our own insert
+    _PUBLISHING = True
+    try:
+        base = os.environ.get('SUPABASE_URL')
+        key = (os.environ.get('SUPABASE_SERVICE_KEY')
+               or os.environ.get('SUPABASE_SERVICE_ROLE_KEY')
+               or os.environ.get('SUPABASE_KEY'))
+        if not base or not key:
+            return
+        import requests
+        requests.post(
+            base.rstrip('/') + '/rest/v1/workflow_heartbeat',
+            headers={'apikey': key, 'Authorization': 'Bearer ' + key,
+                     'Content-Type': 'application/json',
+                     'Prefer': 'return=minimal'},
+            json={'workflow': os.path.basename(sys.argv[0] or '?') or '?',
+                  'event': 'sb_schema_error',
+                  'sport': os.environ.get('SB_SPORT') or 'MULTI',
+                  'run_id': os.environ.get('GITHUB_RUN_ID'),
+                  'meta': {'shapes': _SINK_ROWS,
+                           'argv': ' '.join(sys.argv[1:])[:200],
+                           'gh_workflow': os.environ.get('GITHUB_WORKFLOW')}},
+            timeout=10)
+    except Exception:
+        pass
+    finally:
+        _PUBLISHING = False
+
 def stats():
     """Current counters, for a caller that wants to assert on them."""
     with _LOCK:
@@ -206,6 +317,7 @@ def install():
     _rs.Session.request = _wrapped
     _wrapped._sb_observer = True
     _INSTALLED = True
+    atexit.register(_publish)
     atexit.register(_summary)
     return True
 
