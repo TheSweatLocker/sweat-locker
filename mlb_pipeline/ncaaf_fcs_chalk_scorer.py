@@ -12,7 +12,7 @@ crude but honest — better than blank projections.
 Detection: game has one team with home_sp_overall/away_sp_overall
 populated + the other NULL. Populated side is FBS, NULL side is FCS.
 
-Output: writes projected_spread + model_pred_spread + Marks
+Output: writes projected_spread + Marks
 _engine='fcs_chalk' on primary_play audit_note.
 
 Sign convention: projected_spread > 0 means home favored (nflverse
@@ -68,7 +68,12 @@ def fetch_upcoming_games():
         params={
             'select': 'game_id,home_team,away_team,game_date,'
                       'home_sp_overall,away_sp_overall,'
-                      'projected_spread,model_pred_spread,'
+                      # 2026-12-22: dropped model_pred_spread -- that column
+                      # exists on NEITHER ncaaf_game_context NOR
+                      # nfl_game_context. Asking for it 400'd (42703) and
+                      # PostgREST fails the WHOLE select, so this returned []
+                      # and the entire scorer was a silent no-op.
+                      'projected_spread,'
                       'neutral_site',
             'game_date': f'gte.{today_iso}',
             'order': 'game_date.asc',
@@ -80,12 +85,12 @@ def fetch_upcoming_games():
 
 
 def compute_chalk(game: dict) -> Optional[dict]:
-    """Return {projected_spread, model_pred_spread, engine_tag} or None
+    """Return {projected_spread, engine_tag} or None
     if this game doesn't need chalk fill."""
     home_sp = _f(game.get('home_sp_overall'))
     away_sp = _f(game.get('away_sp_overall'))
     # Already has real projections? Skip
-    if _f(game.get('projected_spread')) is not None or _f(game.get('model_pred_spread')) is not None:
+    if _f(game.get('projected_spread')) is not None:
         return None
     # Both populated? Regular FBS-vs-FBS — real scorers should handle
     if home_sp is not None and away_sp is not None:
@@ -109,7 +114,6 @@ def compute_chalk(game: dict) -> Optional[dict]:
         projected_spread = expected_margin
     return {
         'projected_spread': round(projected_spread, 1),
-        'model_pred_spread': round(projected_spread, 1),
         'engine_tag': 'fcs_chalk',
     }
 
@@ -138,10 +142,9 @@ def run(dry_run: bool = False) -> None:
         home = g.get('home_team'); away = g.get('away_team')
         fbs_side = 'HOME' if _f(g.get('home_sp_overall')) is not None else 'AWAY'
         print(f'  {away} @ {home}  (FBS={fbs_side})  → chalk spread {chalk["projected_spread"]:+.1f}')
-        patch = {
-            'projected_spread': chalk['projected_spread'],
-            'model_pred_spread': chalk['model_pred_spread'],
-        }
+        # model_pred_spread removed 2026-12-22: no such column, the PATCH
+        # would have 400'd too had the read ever returned a row.
+        patch = {'projected_spread': chalk['projected_spread']}
         if patch_game(g['game_id'], patch, dry_run):
             filled += 1
 

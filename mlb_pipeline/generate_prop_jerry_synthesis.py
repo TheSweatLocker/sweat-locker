@@ -976,10 +976,22 @@ def run_for_sport(sport: str, game_date: str, template: str, force: bool = False
                             'player_name': f'eq.{prop["player_name"]}',
                             'prop_type': f'eq.{prop["prop_type"]}',
                             'direction': f'eq.{prop["direction"]}',
-                            'game_date': f'eq.{game_date}', 'select': 'id,source'}, timeout=10)
+                            'game_date': f'eq.{game_date}',
+                            # 2026-12-22: was 'id,source' -- prop_jerry_reads has NO
+                            # `source` column (it lives inside input_snapshot
+                            # JSONB). PostgREST 400'd the whole select, so
+                            # `existing` was always [] and this guard never
+                            # fired: templates silently clobbered LLM reads.
+                            # The real column marker is prompt_version, set at
+                            # line ~528 to 'template_v1' or PROMPT_VERSION.
+                            'select': 'id,prompt_version'}, timeout=10)
                     existing = check.json() if check.status_code == 200 else []
                     # Only re-render templates over templates; don't clobber an LLM read.
-                    if existing and existing[0].get('source') not in (None, 'template'):
+                    _pv = existing[0].get('prompt_version') if existing else None
+                    # Re-render templates over templates; never over an LLM read.
+                    # A NULL prompt_version stays re-renderable, as the old
+                    # `not in (None, 'template')` test intended.
+                    if _pv is not None and not str(_pv).startswith('template'):
                         continue
                 pb_key = (prop.get('player_name'), prop.get('prop_type'),
                           prop.get('direction'), prop.get('prop_line'))

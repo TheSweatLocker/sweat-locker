@@ -128,14 +128,45 @@ def promote_events(events: list, snapshot_date: date, dry_run: bool = False):
         }, dry_run=dry_run)
 
 
+def _resolve_pitcher_id(name: str):
+    """MLBAM person id for a pitcher name, or None.
+
+    mlb_game_context stores only the name, so the IP cross-check has to look
+    the id up. Mirrors game_context.py:1958.
+    """
+    if not name:
+        return None
+    try:
+        r = requests.get('https://statsapi.mlb.com/api/v1/people/search',
+                         params={'names': name, 'sportId': 1}, timeout=8)
+        people = r.json().get('people', []) if r.status_code == 200 else []
+        return people[0].get('id') if people else None
+    except (requests.RequestException, ValueError, AttributeError, IndexError):
+        return None
+
+
 def sanity_check_pitcher_ip(snapshot_date: date, dry_run: bool = False) -> None:
     """Sample 3 of today's starters; cross-check ctx.home/away_last_ip vs
     MLB Stats API. If any diverge by >= 2 IP, log + alert."""
-    ctx_rows = requests.get(f'{SB}/rest/v1/mlb_game_context', headers=H_READ,
+    # 2026-12-22: the select asked for home_pitcher_id / away_pitcher_id.
+    # mlb_game_context has NEITHER -- it stores the pitcher NAME
+    # (home_pitcher / away_pitcher) and carries no MLBAM id on any of its 43
+    # pitcher_* columns. PostgREST answers an absent column with 42703 and
+    # fails the WHOLE select, so ctx_rows was the error dict, the isinstance
+    # guard below returned early, and this check never ran a single
+    # comparison. It now selects the columns that exist and resolves the id
+    # from the name, the same way game_context.py:1958 does.
+    resp = requests.get(f'{SB}/rest/v1/mlb_game_context', headers=H_READ,
         params={'game_date': f'eq.{snapshot_date.isoformat()}',
-                'select': 'home_pitcher_id,away_pitcher_id,home_pitcher,away_pitcher,'
+                'select': 'home_pitcher,away_pitcher,'
                           'home_last_ip,away_last_ip',
-                'limit': '10'}, timeout=15).json()
+                'limit': '10'}, timeout=15)
+    if resp.status_code >= 400:
+        # Say what broke rather than looking like an empty slate.
+        print(f'  [pitcher_ip] mlb_game_context read failed: '
+              f'{resp.status_code} {resp.text[:160]}')
+        return
+    ctx_rows = resp.json()
     if not isinstance(ctx_rows, list) or not ctx_rows: return
 
     from data_quality import DQ
@@ -145,9 +176,10 @@ def sanity_check_pitcher_ip(snapshot_date: date, dry_run: bool = False) -> None:
     for row in ctx_rows:
         if sampled >= 3: break
         for side in ('home', 'away'):
-            pid = row.get(f'{side}_pitcher_id')
             ctx_ip = row.get(f'{side}_last_ip')
-            if pid is None or ctx_ip is None: continue
+            if ctx_ip is None: continue
+            pid = _resolve_pitcher_id(row.get(f'{side}_pitcher'))
+            if pid is None: continue
             sampled += 1
             # Pull actual latest from MLB API
             try:
