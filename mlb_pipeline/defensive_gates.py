@@ -31,6 +31,19 @@ from __future__ import annotations
 
 import os
 import re as _re_mod
+# 2026-12-23: `requests` was USED at _fade_published_sides (requests.get,
+# and the `except requests.exceptions.RequestException` that was supposed
+# to catch its failures) but never imported. So that function raised
+# NameError on EVERY call, the outer handler in
+# apply_fade_collision_gate stamped `_fade_collision_error` and returned
+# the pick untouched, and the Fade-collision gate NEVER FIRED -- for any
+# sport, since f1ced097 introduced it. Found on today's NBA slate, where
+# 12 of 15 game_context rows carry
+# `_fade_collision_error: "NameError: name 'requests' is not defined"`.
+# The gate exists to stop the card publishing the opposite side of a
+# spread the Fade already holds, which makes one of the two a guaranteed
+# loss.
+import requests
 
 
 # 2026-10-27 · sports where the LR override must NOT flip HOME<->AWAY.
