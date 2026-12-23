@@ -75,8 +75,14 @@ HW = {**H, 'Content-Type': 'application/json',
 CTX = {'NCAAB': 'ncaab_game_context', 'NBA': 'nba_game_context',
        'NHL': 'nhl_game_context', 'NFL': 'nfl_game_context',
        'NCAAF': 'ncaaf_game_context'}
+# 2026-12-23: NCAAF pointed at 'game_time_et', which does NOT exist on
+# ncaaf_game_context (selecting it 400s with 42703). Every NCAAF play was
+# refused "no start time on the context row -- cannot prove pre-tip", so the
+# gate was not protecting anything, it was just blocking the sport -- the same
+# shape as the NFL entry below it. ncaaf_game_context carries kickoff_utc
+# directly, and fetch_day already selects '*', so naming it is the whole fix.
 START_COL = {'NCAAB': 'game_time_et', 'NFL': 'game_time_et',
-             'NCAAF': 'game_time_et', 'NBA': 'commence_time_utc',
+             'NCAAF': 'kickoff_utc', 'NBA': 'commence_time_utc',
              'NHL': 'commence_time'}
 PRICE_MIN, PRICE_MAX = -300.0, 150.0
 LINE_TOL = 0.5
@@ -242,24 +248,65 @@ def fetch_day(sport, date):
 
 
 def fetch_books(sport, date, ctx_rows):
-    """{context game_id: [(market, side, line, price, book)]} via the resolver."""
+    """{context game_id: [(market, side, line, price, book)]}.
+
+    == 2026-12-23 . THIS RETURNED {} FOR EVERY SPORT BUT NCAAB ============
+    The body opened with `if sport != 'NCAAB': return out`, because the only
+    way it knew to match a line_history row to a game was to parse the
+    `matchup` string and run it through ncaab_team_resolver. So on NBA,
+    NCAAF, NFL and NHL it reported "per-book lines on 0 game(s)" and the
+    line check could only ever pass against the stored close -- any play
+    taken at a real book number that differed from the close by more than
+    LINE_TOL was REFUSED as if the price did not exist.
+
+    Measured today: Sacramento +8 (live at williamhill_us, 24 spread
+    captures on the game) and New Mexico +4 (live at lowvig) were both
+    refused against closes of +6.5 and +3.5, while `line_history.game_id`
+    held '401910185' and 'ncaaf_20261223_Liberty_New Mexico' -- byte-equal
+    to the context game_id. The bridge was already on the row.
+
+    Why the text parse fails where the id does not: `matchup` carries
+    mascots and long city names -- 'Golden State Warriors @ Los Angeles
+    Clippers' against a context 'LA Clippers' (the documented LA-vs-Los
+    Angeles collision), and 'Liberty Flames @ New Mexico Lobos' against
+    'Liberty' / 'New Mexico'.
+
+    So the join is on game_id for every sport, with the NCAAB resolver kept
+    only as a fallback for rows whose game_id does not match a context row.
+    Orientation still has to be decided per row, because line_history's
+    `side` is relative to ITS OWN matchup: it is read by testing which half
+    of the matchup string contains the context's away team.
+    """
     out: dict = {}
-    if sport != 'NCAAB':
-        return out
+    ctx_by_gid = {str(c.get('game_id')): (str(c.get('away_team') or ''),
+                                          str(c.get('home_team') or ''))
+                  for c in ctx_rows if c.get('game_id')}
+
+    _parse_matchup = None
+    resolve = None
     try:
-        from ncaab_team_resolver import resolve
-        from write_context_spread_juice import _parse_matchup
+        from write_context_spread_juice import _parse_matchup as _pm
+        _parse_matchup = _pm
     except Exception:                                      # noqa: BLE001
-        return out
+        pass
+    try:
+        from ncaab_team_resolver import resolve as _r
+        resolve = _r
+    except Exception:                                      # noqa: BLE001
+        pass
+
+    # name index: NCAAB only, and only as a fallback for unmatched ids
     idx = {}
-    for c in ctx_rows:
-        a, h = resolve(c.get('away_team')), resolve(c.get('home_team'))
-        if a and h:
-            idx.setdefault((a, h), (c['game_id'], False))
-    for c in ctx_rows:
-        a, h = resolve(c.get('away_team')), resolve(c.get('home_team'))
-        if a and h:
-            idx.setdefault((h, a), (c['game_id'], True))
+    if resolve is not None and sport == 'NCAAB':
+        for c in ctx_rows:
+            a, h = resolve(c.get('away_team')), resolve(c.get('home_team'))
+            if a and h:
+                idx.setdefault((a, h), (c['game_id'], False))
+        for c in ctx_rows:
+            a, h = resolve(c.get('away_team')), resolve(c.get('home_team'))
+            if a and h:
+                idx.setdefault((h, a), (c['game_id'], True))
+
     rows, last = [], 0
     while True:
         r = requests.get(f'{SB}/rest/v1/line_history', headers=H, timeout=180,
@@ -275,15 +322,44 @@ def fetch_books(sport, date, ctx_rows):
         last = r[-1]['id']
         if len(r) < 1000:
             break
+
     for r in rows:
-        a, h = _parse_matchup(r.get('matchup'))
-        if not (a and h):
+        raw_a = raw_h = None
+        if _parse_matchup is not None:
+            try:
+                raw_a, raw_h = _parse_matchup(r.get('matchup'))
+            except Exception:                              # noqa: BLE001
+                raw_a = raw_h = None
+
+        gid, flipped = None, False
+        rid = str(r.get('game_id') or '')
+        if rid and rid in ctx_by_gid:
+            gid = rid
+            ctx_away, _ctx_home = ctx_by_gid[rid]
+            ca = ctx_away.lower().strip()
+            la = (raw_a or '').lower()
+            lh = (raw_h or '').lower()
+            # `side` is in the matchup's frame; flip only when the context's
+            # away team is on the matchup's HOME half.
+            if ca and la and ca in la:
+                flipped = False
+            elif ca and lh and ca in lh:
+                flipped = True
+            else:
+                # Unparseable matchup. Both feeds write "away @ home", and
+                # the id proves it is the same event, so keep the frame
+                # rather than guessing a flip.
+                flipped = False
+        elif idx:
+            if not (raw_a and raw_h and resolve is not None):
+                continue
+            hit = idx.get((resolve(raw_a), resolve(raw_h)))
+            if not hit:
+                continue
+            gid, flipped = hit
+        else:
             continue
-        a, h = resolve(a), resolve(h)
-        hit = idx.get((a, h))
-        if not hit:
-            continue
-        gid, flipped = hit
+
         mkt = str(r.get('market') or '').lower()
         sd = str(r.get('side') or '').lower()
         if mkt == 'spread' and flipped:

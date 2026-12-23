@@ -249,7 +249,15 @@ def build(date: str, potd_label: str | None):
     # nfl_game_results.gametime (the table that actually has it).
     # [[feedback_a_present_but_empty_column_fails_silently]]
     BASE_SEL = 'game_id,home_team,away_team'
-    EXTRA = {'NCAAB': ',game_time_et,venue', 'NCAAF': ',game_time_et',
+    #
+    # 2026-12-23: the NCAAF entry here ALSO named game_time_et, which
+    # ncaaf_game_context does not have either -- so this read 400'd, the
+    # except swallowed it as a one-line warning, and the fallback dropped
+    # the start time for every NCAAF play. Exactly the failure the note
+    # above describes, in the same dict, surviving the fix by ten days.
+    # ncaaf_game_context carries kickoff_utc; it is aliased onto
+    # game_time_et below, because that is the name the card builder reads.
+    EXTRA = {'NCAAB': ',game_time_et,venue', 'NCAAF': ',kickoff_utc',
              'NBA': ',commence_time_utc', 'NHL': ',commence_time'}
     ctx = {}
     for sp in {str(x['sport']) for x in own}:
@@ -267,6 +275,14 @@ def build(date: str, potd_label: str | None):
             print(f'  ! {tbl}: NO context rows -- {sp_u} plays will carry '
                   f'no matchup/start time')
             continue
+        if sp_u == 'NCAAF':
+            n = 0
+            for g in rows:
+                if g.get('kickoff_utc') and not g.get('game_time_et'):
+                    g['game_time_et'] = g['kickoff_utc']
+                    n += 1
+            print(f'  NCAAF kickoffs aliased from kickoff_utc: '
+                  f'{n}/{len(rows)}')
         if sp_u == 'NFL':
             try:
                 kick = {(str(r.get('away_team')), str(r.get('home_team'))):
