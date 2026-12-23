@@ -773,7 +773,8 @@ NCAAB_ML_TIER_CAP = "COVERAGE"
 #: and feedback_the_engine_scores_winners_not_prices in one row.
 #:
 #: WHY HERE AND NOT ONLY AT THE CHOKEPOINT. `defensive_gates` already owns
-#: `_ml_odds_too_juiced` (-300, and it correctly treats unknown odds on a
+#: `_ml_odds_too_juiced` (-200 since bf9c6a8d; -300 when this was written,
+#: and it correctly treats unknown odds on a
 #: >20pt favourite as juiced) and `reroute_ml_if_trapped`, which is the
 #: reroute-to-the-spread Andy asked for on 2026-09-03: "make sure no heavy
 #: juice chalk being promoted". Both are reachable ONLY from the LR-override
@@ -1920,9 +1921,29 @@ def _juice_gate_self_test() -> int:
     cases = [
         # Andy's row: KU -2100 ML on a 16.5 spread, model by 22.3.
         ("juiced home fav -2100 is NOT ml", ctx(ml_home=-2100), False),
-        ("in-band home fav -250 IS ml", ctx(ml_home=-250), True),
-        ("boundary: exactly -300 IS ml", ctx(ml_home=-300), True),
-        ("just past: -301 is NOT ml", ctx(ml_home=-301), False),
+        # == 2026-12-23 . THE SAME STALE-CASE FAILURE, ONE CONSTANT LATER ====
+        # These three read -250 / -300 / -301, true only while the cap was
+        # -300. bf9c6a8d (2026-12-17 22:04 ET) moved NCAAB_ML_JUICE_MAX to
+        # -200 "everywhere" -- defensive_gates, SOLE_PICK_ML_JUICE_MAX,
+        # CARD_ML_JUICE_MAX and jerry_reads_dual_write all carry -200 -- and
+        # did not move these cases. -250 and -300 became correctly-blocked
+        # prices, both cases failed, and because this self-test is the first
+        # command of the "Build NCAAB game context" step it skipped the
+        # BUILDER on every scheduled run from 2026-12-18T11:30Z: 17
+        # consecutive failures over six days. It was invisible because step 1
+        # of the daily owner-card runbook runs this builder by hand each
+        # morning, so the slate was there and the automation was dead.
+        # The gate was right; the tests were stale. Again.
+        #
+        # So they are stated AGAINST the constant now, straddling it, exactly
+        # as the 12-11 note below prescribes. Re-measuring the cap now moves
+        # these cases with it instead of taking the slate down.
+        (f"in-band home fav {NCAAB_ML_JUICE_MAX + 50:g} IS ml",
+         ctx(ml_home=NCAAB_ML_JUICE_MAX + 50), True),
+        (f"boundary: exactly {NCAAB_ML_JUICE_MAX:g} IS ml",
+         ctx(ml_home=NCAAB_ML_JUICE_MAX), True),
+        (f"just past: {NCAAB_ML_JUICE_MAX - 1:g} is NOT ml",
+         ctx(ml_home=NCAAB_ML_JUICE_MAX - 1), False),
         # Unknown price. A favourite past _UNKNOWN_PRICE_FAV_SPREAD has no
         # posted ML because no book writes it; a shorter favourite may simply
         # not have been fetched yet.
