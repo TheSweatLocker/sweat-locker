@@ -53,6 +53,7 @@ SPORT_TABLE = {
     'NCAAF': 'ncaaf_game_context',
     'NCAAB': 'ncaab_game_context',
     'NHL':   'nhl_game_context',
+    'NBA':   'nba_game_context',
     # UFC — separate schema (per-fight); freeze handled by ufc_odds_pull directly
 }
 
@@ -64,17 +65,55 @@ SPORT_TABLE = {
 # 7.8 DAYS past kickoff — hence the bound.
 LATE_CATCHUP_HRS = 12
 
+# ══ 2026-12-24 · DECLARED GAP, PENDING A MIGRATION ══
+# nhl_game_context and nba_game_context have no `close_locked_at` column, so
+# the freeze cannot stamp them even with the right start-time column. The
+# migration is migrations/20261224a_close_locked_at_nba_nhl.sql; until Andy
+# applies it these two are skipped with a loud line and the run still exits 0.
+#
+# Why not exit 1: this step runs every 10 minutes, so a known gap would paint
+# it red ~144x/day, and a permanently-red step gets muted -- which is how a
+# dead step hides, the exact failure this file was just fixed for. An
+# UNDECLARED schema break still exits non-zero. `--verify-schema` always exits
+# 1 while anything here is outstanding, so the gap stays visible and the daily
+# self-test can assert on it.
+#
+# WHEN THE MIGRATION LANDS: empty this set. Leaving a sport in it after its
+# column exists silently disables its freeze again.
+PENDING_COLUMN = {'NHL', 'NBA'}
+
+# ══ 2026-12-24 · THREE OF THESE COLUMN NAMES NEVER EXISTED ══
+# sb_observer's schema sink caught this one: `game_time_utc`, `tipoff_utc` and
+# `puck_drop_utc` are not columns on any of these tables and never were. The
+# select 400'd with 42703, fetch_upcoming_games caught it and returned [] as
+# "non-fatal", and the step exited 0 having frozen nothing. Measured over
+# 2026-12-01..12-23: NCAAB had 927 games and close_locked_at set on ZERO.
+# NFL and NCAAF were fine the whole time — `kickoff_utc` is real — which is why
+# they read 45/45 and 30/31 and the breakage stayed invisible in the totals.
+#
+# Every name below was read off the live schema on 2026-12-24. If you change
+# one, change it to something a SELECT returned, and re-run --verify-schema.
+#
+# NCAAB's column is `game_time_et` and it STORES UTC (see CLAUDE.md). Compare
+# it to a UTC `now` RAW. Converting it to ET first moves every freeze window
+# five hours late — which is the bug this file already exists to prevent.
 SPORT_FIELDS = {
-    'MLB':   {'commence_col': 'game_time_utc',
+    # MLB game_context carries NO start-time column at all -- not under any
+    # spelling. The freeze cannot run for MLB from this table, and MLB is
+    # off-season (sport_registry: 2026-03-27, off_season) with 0 December
+    # games, so nothing is waiting on it. Declared rather than silently broken.
+    'MLB':   {'commence_col': None,
               'close_cols': ['close_total', 'close_spread', 'home_ml_close', 'away_ml_close']},
     'NFL':   {'commence_col': 'kickoff_utc',
               'close_cols': ['close_total', 'close_spread', 'close_home_ml', 'close_away_ml']},
     'NCAAF': {'commence_col': 'kickoff_utc',
               'close_cols': ['close_total', 'close_spread', 'close_home_ml', 'close_away_ml']},
-    'NCAAB': {'commence_col': 'tipoff_utc',
+    'NCAAB': {'commence_col': 'game_time_et',
               'close_cols': ['close_total', 'close_spread', 'close_home_ml', 'close_away_ml']},
-    'NHL':   {'commence_col': 'puck_drop_utc',
+    'NHL':   {'commence_col': 'commence_time',
               'close_cols': ['close_total', 'close_spread', 'close_home_ml', 'close_away_ml']},
+    'NBA':   {'commence_col': 'commence_time_utc',
+              'close_cols': ['close_total', 'close_spread', 'home_ml_close', 'away_ml_close']},
 }
 
 
@@ -85,6 +124,11 @@ def fetch_upcoming_games(sport: str, window_hrs: int = 2) -> list:
     fields = SPORT_FIELDS[sport]
     commence_col = fields['commence_col']
     close_cols   = fields['close_cols']
+    if not commence_col:
+        # Declared-unsupported (see SPORT_FIELDS). Not a schema error: there is
+        # no start time on this table to freeze against, under any spelling.
+        print(f'  {sport}: no start-time column on {tbl} -- freeze unsupported')
+        return []
 
     now = datetime.now(timezone.utc)
     window_end = (now + timedelta(hours=window_hrs)).isoformat().replace('+', '%2B')
@@ -124,7 +168,20 @@ def fetch_upcoming_games(sport: str, window_hrs: int = 2) -> list:
         f'&{commence_col}=lte.{window_end}',
         headers=H_READ, timeout=20)
     if r.status_code != 200:
-        # Column might not exist on this sport yet — non-fatal
+        # ══ 2026-12-24 · THIS `return []` HID A DEAD STEP FOR A MONTH ══
+        # It read "Column might not exist on this sport yet — non-fatal", and a
+        # missing column IS fatal here: there is nothing left to freeze, so the
+        # step exits 0 having done nothing and every dashboard shows green.
+        # A schema error is now loud and non-zero. "Non-fatal" is only true of
+        # a transient HTTP failure, which is reported but not raised.
+        body = (r.text or '')[:200]
+        if r.status_code == 400 and 'does not exist' in body:
+            raise RuntimeError(
+                f'{sport}: freeze query names a column {tbl} does not have '
+                f'-- nothing can be frozen. Fix SPORT_FIELDS[{sport!r}] '
+                f'against the live schema. PostgREST said: {body}')
+        print(f'  ⚠ {sport}: freeze query failed HTTP {r.status_code} '
+              f'(transient?) -- 0 games considered: {body}')
         return []
     return r.json() or []
 
@@ -143,6 +200,29 @@ def freeze_game(sport: str, game: dict, dry_run: bool = False) -> bool:
     return r.status_code in (200, 204)
 
 
+def verify_schema(sport: str) -> list:
+    """Return the configured columns this sport's table does NOT have.
+
+    The freeze is only as good as SPORT_FIELDS, and a wrong name there is
+    invisible at runtime -- it 400s once and the step goes green. Ask the
+    schema directly, one column at a time, so the answer names the column
+    rather than just failing the whole select.
+    """
+    tbl = SPORT_TABLE.get(sport)
+    if not tbl:
+        return []
+    fields = SPORT_FIELDS[sport]
+    cols = [c for c in ([fields['commence_col'], 'close_locked_at']
+                        + list(fields['close_cols'])) if c]
+    missing = []
+    for c in cols:
+        r = requests.get(f'{SB}/rest/v1/{tbl}', headers=H_READ, timeout=15,
+                         params={'select': c, 'limit': '1'})
+        if r.status_code == 400 and 'does not exist' in (r.text or ''):
+            missing.append(c)
+    return missing
+
+
 def run_sport(sport: str, dry_run: bool = False) -> tuple:
     if sport not in SPORT_TABLE:
         print(f'  {sport}: skipped (no game_context table)')
@@ -154,7 +234,20 @@ def run_sport(sport: str, dry_run: bool = False) -> tuple:
     now = datetime.now(timezone.utc)
 
     # Look 2h ahead — a game due to start in <= close_offset_min is ready to freeze
-    games = fetch_upcoming_games(sport, window_hrs=2)
+    try:
+        games = fetch_upcoming_games(sport, window_hrs=2)
+    except RuntimeError as exc:
+        # Loud, but one broken sport must not stop the others from freezing.
+        # main() still exits non-zero so a cron cannot call this a success --
+        # unless the gap is declared in PENDING_COLUMN, which is reported every
+        # run but does not fail the cron. See the note beside that set.
+        if sport in PENDING_COLUMN:
+            print(f'  ⓘ {sport}: freeze skipped - close_locked_at not yet on '
+                  f'{SPORT_TABLE[sport]} (declared gap, pending migration '
+                  f'20261224a). Nothing frozen for {sport}.')
+            return (0, 0)
+        print(f'  ✗ {exc}')
+        return (0, -1)
     frozen = 0
     considered = 0
     stale: list = []      # games frozen AFTER kickoff — reported below
@@ -228,15 +321,45 @@ def main():
     p.add_argument('--sport',
                    choices=list(SPORT_TABLE.keys()) + ['ALL'], default='ALL')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--verify-schema', action='store_true',
+                   help='check SPORT_FIELDS against the live schema and exit')
     args = p.parse_args()
+
+    if args.verify_schema:
+        sports = list(SPORT_TABLE.keys()) if args.sport == 'ALL' else [args.sport]
+        print('=== freeze_closing_lines · schema verify ===')
+        bad = 0
+        for sp in sports:
+            miss = verify_schema(sp)
+            cc = SPORT_FIELDS[sp]['commence_col'] or '(none - unsupported)'
+            if miss:
+                bad += 1
+                tag = ' [declared, pending migration 20261224a]' \
+                      if sp in PENDING_COLUMN else ''
+                print(f'  ✗ {sp:6s} start={cc:20s} '
+                      f'MISSING: {", ".join(miss)}{tag}')
+            else:
+                print(f'  ✓ {sp:6s} start={cc:20s} all configured columns exist')
+        print(f'\n  {bad} sport(s) with a missing column')
+        sys.exit(1 if bad else 0)
 
     sports = list(SPORT_TABLE.keys()) if args.sport == 'ALL' else [args.sport]
     print(f'=== freeze_closing_lines · {"/".join(sports)} '
           f'{"[DRY]" if args.dry_run else ""} ===')
     tf = tc = 0
+    failed = []
     for s in sports:
-        f, c = run_sport(s, dry_run=args.dry_run); tf += f; tc += c
+        f, c = run_sport(s, dry_run=args.dry_run)
+        if c == -1:
+            failed.append(s); continue
+        tf += f; tc += c
     print(f'\n  ✓ {tf}/{tc} closes frozen')
+    if failed:
+        # A schema break means those sports froze NOTHING. Exiting 0 here is
+        # what let 927 NCAAB games go unfrozen without a single red run.
+        print(f'  ✗ schema failure on: {", ".join(failed)} -- nothing frozen '
+              f'for these. Run --verify-schema.')
+        sys.exit(1)
 
 
 if __name__ == '__main__':
