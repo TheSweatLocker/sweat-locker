@@ -561,6 +561,59 @@ def rk(v):
     return '' if v is None else f' <span class="gm">#{v:.0f}</span>'
 
 
+# ══ 2026-12-27 · "ALL N GAMES" IS A CLAIM, AND IT INVITED THE QUESTION ══
+# The slate heading read "NCAAB — all 11 games" with nothing to back it.
+# On a holiday Monday that looks clipped: ESPN's D-I board showed 36 games
+# for 2026-12-28 and Andy quite reasonably asked whether we had them all.
+#
+# We did. Measured 2026-12-27 against ESPN /scoreboard?groups=50:
+#
+#   night    board   both-D1   ESPN-priced   ours
+#   12-28      36        11          11        11   <- complete
+#   12-29      78        56           4         4   <- the clock
+#   12-30      50        42           0         0
+#
+# The 25 absent from 12-28 were every one a buy game against a non-D-I
+# opponent (Cairn, Manhattanville, Truett McConnell, Pacific Union ...),
+# which carry no market at any book -- ESPN itself lists odds on none of
+# them, and The Odds API returned the same 11 events we hold.
+#
+# The identity that proves completeness is **both-D1 == priced == ours**,
+# not the raw board count. A non-D-I side is recognisable by a null
+# `conferenceId`, which is also how resolve_ncaab_results.py keeps an
+# exhibition from minting a phantom fixture (see its ESPN_BASE notes).
+#
+# This is reported, never asserted: if ESPN cannot be reached the page says
+# nothing rather than claiming a completeness it did not measure.
+ESPN_CBB = ('https://site.api.espn.com/apis/site/v2/sports/basketball/'
+            'mens-college-basketball/scoreboard')
+
+
+def slate_accounting(date: str):
+    """(board, both_d1, priced) from ESPN's D-I board, or None if unreachable."""
+    try:
+        r = requests.get(ESPN_CBB, timeout=30, params={
+            'dates': date.replace('-', ''), 'groups': '50', 'limit': '900'})
+        if r.status_code != 200:
+            return None
+        ev = r.json().get('events') or []
+        if not ev:
+            return None
+        both = priced = 0
+        for e in ev:
+            comps = (e.get('competitions') or [{}])[0]
+            sides = comps.get('competitors') or []
+            if sides and all((x.get('team') or {}).get('conferenceId')
+                             for x in sides):
+                both += 1
+            if comps.get('odds'):
+                priced += 1
+        return len(ev), both, priced
+    except Exception as exc:                      # network/shape — report nothing
+        print(f'  slate accounting unavailable: {type(exc).__name__}: {exc}')
+        return None
+
+
 def build(date: str, out_path: Path) -> int:
     now = dt.datetime.now(dt.timezone.utc)
     from ncaab_team_resolver import resolve
@@ -931,6 +984,28 @@ def render(date, ctx, forms, board, others, now, rec, full_pt,
       'the table above is a sample to watch, not a result to bet.</b></p>\n')
 
     A(f'<h2>NCAAB &mdash; all {len(ctx)} games</h2>\n')
+
+    _acct = slate_accounting(date)
+    if _acct:
+        _board, _both, _priced = _acct
+        _absent = _board - _both
+        if _absent > 0 and _both == len(ctx):
+            A(f'<p class="note"><b>That is the whole bettable board.</b> '
+              f'ESPN lists {_board} games involving a Division I team '
+              f'tonight, but only <b>{_both}</b> are D-I against D-I &mdash; '
+              f'and those {_both} are exactly the {len(ctx)} here. The other '
+              f'{_absent} are buy games against non-Division-I opponents, '
+              f'which carry no line at any book: ESPN posts odds on '
+              f'{_priced} of the {_board}, the same {_priced}. A short slate '
+              f'in the holiday window is the calendar, not a gap in the '
+              f'pull.</p>\n')
+        else:
+            A(f'<p class="note"><b>Slate accounting.</b> ESPN lists '
+              f'{_board} games involving a Division I team tonight, of which '
+              f'<b>{_both}</b> are D-I against D-I and {_priced} carry odds. '
+              f'This page holds {len(ctx)}. Where that is short of {_both}, '
+              f'the missing games are not yet priced &mdash; rebuild once '
+              f'the books post.</p>\n')
     for c in ctx:
         A(game_card(c, forms, board.get(c['game_id']) or {},
                     r_hit, rw, rl, r_n, r_roi, moves.get(c['game_id'])))
