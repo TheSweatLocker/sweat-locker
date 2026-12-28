@@ -49,16 +49,32 @@ Three questions, and coverage alone answers only the first:
      PRICE". That was a claim about a SPORT drawn from the wrong TABLE. The
      prices are real and live on <sport>_game_context. Measured 2026-12-28:
 
-       sport   spread price on settled games   median
-       NCAAB       923 / 1938   (47.6%)         -105
-       NBA         474 /  543   (87.3%)         -110
-       NHL         581 /  669   (86.8%)     puck line, no -110 baseline
-       NFL          31 /  239   (13.0%)         -110
-       NCAAF        22 /  910   ( 2.4%)         -105
+       sport   spread price / settled   trailing 30d   median
+       NCAAB       923 / 1938  (47.6%)     88.8%        -105
+       NBA         474 /  543  (87.3%)     99.5%        -110
+       NHL         581 /  669  (86.8%)    100.0%    puck line, no baseline
+       NFL          31 /  239  (13.0%)     43.7%        -110
+       NCAAF        22 /  910  ( 2.4%)     24.7%        -105
 
      NCAAB's median is -105, CHEAPER than the -110 every NCAAB spread claim
      has been stated against -- so the assumption was understating the
-     sport, not flattering it. NFL and NCAAF remain genuine coverage gaps.
+     sport, not flattering it.
+
+     BOTH numbers are reported because a late START looks exactly like a
+     broken PULLER. Price capture began in December: NCAAB went Nov 4.2% ->
+     Dec 93.7%, NCAAF and NFL were flat 0% Aug-Nov. So the lifetime figure
+     answers "can I backtest the season priced?" and the trailing one answers
+     "is it capturing now?", and one number cannot do both. They are
+     independent conditions, not alternatives -- NFL at 13.0% lifetime and
+     43.7% trailing is a late start AND an incomplete capture today.
+
+     The historical half is NOT recoverable. Measured 2026-12-28 against
+     every store we keep: line_snapshot.odds_pick is populated on market='ml'
+     only (rl 16,807 rows / 0 priced, total 17,800 / 0);
+     public_splits_archive.current_odds is 0% across all 272k rows; and
+     line_history -- which IS fully priced and is what
+     fill_ctx_close_from_line_history.py reads -- only reaches back 15 days,
+     covering 5 of the 1,316 unpriced NCAAB games.
 
      The two families do not share a game_id in every sport, so the join is
      declared per sport: NBA/NHL/NCAAF direct, NFL via its results_game_id
@@ -87,6 +103,7 @@ import argparse
 import collections
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -520,6 +537,46 @@ def main() -> int:
         print(f'    i  duplicate column {sibling} also exists on this table: '
               f'{n_sib} of {n_join}\n       ({pct_of(n_sib, n_join)}). The '
               f'canonical one for this sport is {sp_h}.')
+    # ══ A START DATE LOOKS EXACTLY LIKE A BROKEN PIPELINE ══
+    # Season-wide, NCAAF spread price reads 2.4% and NFL 13.0%, which invites
+    # "the puller is broken". It is not: price capture began in DECEMBER.
+    # Measured 2026-12-28, spread price by month --
+    #   NCAAB  Nov 4.2%  -> Dec 93.7%  -> last 14d 97.0%
+    #   NCAAF  Aug-Nov 0% -> Dec 70.6% -> last 14d 80.7%
+    #   NFL    Aug-Nov 0% -> Dec 53.2% -> last 14d 72.3%
+    #   NBA    Oct 54.8%  -> Nov 99.5% -> last 14d 88.2%
+    # So the lifetime number answers "can I backtest the whole season priced?"
+    # (no) and the trailing number answers "is the pipeline capturing now?"
+    # (yes). One number cannot do both, and reporting only the lifetime one is
+    # what made me call a history gap a contamination bug at the top of this
+    # session ([[feedback_a_capped_unordered_scan_drops_the_newest_rows]] is
+    # the same shape: a lifetime figure hiding the state of the recent window).
+    if sp_h and n_join:
+        recent_cut = (datetime.now(timezone.utc) - timedelta(days=30)).date()
+        rec = [cr for cr in jrows
+               if str(cr.get('game_date') or '') >= str(recent_cut)
+               and to_results_key(cr) in graded]
+        rec_p = sum(1 for cr in rec if cr.get(sp_h) is not None)
+        print(f'    trailing 30d: {rec_p} of {len(rec)} settled '
+              f'({pct_of(rec_p, len(rec))})  <- is the pipeline capturing NOW')
+        if len(rec) >= 20:
+            life = 100.0 * n_sp / n_join
+            now = 100.0 * rec_p / len(rec)
+            # These two are INDEPENDENT, not alternatives. NFL reads lifetime
+            # 13.0% / trailing 43.7% and NCAAF 2.4% / 24.7%: both are a late
+            # start AND an incomplete capture today. An elif here printed
+            # "not a broken puller" over a 24.7% live rate and suppressed the
+            # warning that mattered.
+            if now - life > 20:
+                print(f'    i  lifetime {life:.1f}% vs trailing {now:.1f}% -- '
+                      f'a HISTORY gap too (capture started\n       late). '
+                      f'Season-wide priced backtests are not available here '
+                      f'and no store\n       we keep can fill the back half.')
+            if now < 70:
+                print(f'    !! trailing 30d is only {now:.1f}% -- price is '
+                      f'NOT being captured on most\n       games right now. '
+                      f'Worth chasing regardless of the lifetime figure.')
+
     if n_join and n_sp == 0:
         print('    !! column exists and is empty on every settled game. That '
               'is a coverage\n       gap to fill, not a reason to assume '
