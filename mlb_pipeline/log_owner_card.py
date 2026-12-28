@@ -124,8 +124,29 @@ def side_of(ctx, team):
 # So the logger could never verify an NFL or NCAAF spread: the sign test
 # rejected the correct line 100% of the time and would have ACCEPTED the
 # wrong side at the same number. [[feedback_football_and_the_rest_name_columns_differently]]
-HOME_HANDICAP_SPORTS = frozenset({'NCAAB', 'NBA', 'NHL'})
-FAV_POSITIVE_SPORTS = frozenset({'NFL', 'NCAAF'})
+#
+# ══ 2026-12-28 · NCAAF WAS IN THE WRONG SET ═══════════════════════════
+# The block above is right about NFL and was WRONG about NCAAF. Its
+# evidence was four NFL plays; NCAAF was added alongside because it "names
+# every column the NFL way". Measured on the agreement between
+# close_spread's sign and which side the moneyline makes favourite:
+#
+#     NFL     n=  311    0.6% home-handicap  -> POSITIVE = home favoured
+#     NCAAF   n=  926   99.5% home-handicap  -> NEGATIVE = home favoured
+#     NCAAB   n= 1949   99.2% home-handicap
+#     NBA     n=  480   99.4% home-handicap
+#     NHL     n=  619   98.1% home-handicap
+#
+# NFL is the lone exception ([[feedback_ncaaf_signs_the_spread_like_ncaab]]).
+# With NCAAF in FAV_POSITIVE_SPORTS, expected_line returned the NEGATION of
+# the real line for every NCAAF spread, which is worse than it sounds in
+# both directions: a correct play could only ever pass on `near_book`, and
+# a play on the WRONG SIDE at the same number would pass `near_close` --
+# precisely the failure the NFL fix above was written to stop. On 12-28
+# Andy's Army -6.5 verified only because a book was posting -6.5; the
+# stored close said +5.5 for that side.
+HOME_HANDICAP_SPORTS = frozenset({'NCAAB', 'NBA', 'NHL', 'NCAAF'})
+FAV_POSITIVE_SPORTS = frozenset({'NFL'})
 
 
 def expected_line(ctx, side, market, sport='NCAAB'):
@@ -803,6 +824,23 @@ def self_test() -> int:
               and expected_line(ctx[0], 'AWAY', 'spread') == 1.5,
               'close_spread is a HOME handicap and the away line is its '
               'negation'))
+    # ══ 2026-12-28 · PIN THE PER-SPORT SIGN, BOTH WAYS ══════════════
+    # NCAAF sat in FAV_POSITIVE_SPORTS for 15 days and returned the
+    # NEGATION of every NCAAF spread, so a wrong-side play at the same
+    # number would have passed the close check. Measured 99.5% home
+    # handicap on n=926 for NCAAF against 0.6% for NFL, so both halves are
+    # asserted -- a one-sided check would pass with the sets swapped.
+    _ncaaf = {'close_spread': 5.5}          # home VT +5.5, so Army -5.5
+    c.append((expected_line(_ncaaf, 'AWAY', 'spread', 'NCAAF') == -5.5
+              and expected_line(_ncaaf, 'HOME', 'spread', 'NCAAF') == 5.5,
+              'NCAAF close_spread is a HOME handicap (99.5%, n=926)'))
+    _nfl = {'close_spread': 6.0}            # positive = home favoured
+    c.append((expected_line(_nfl, 'HOME', 'spread', 'NFL') == -6.0
+              and expected_line(_nfl, 'AWAY', 'spread', 'NFL') == 6.0,
+              'NFL is the lone FAV-POSITIVE sport (0.6%, n=311)'))
+    c.append((expected_line({'close_spread': 3.0}, 'HOME', 'spread',
+                            'CRICKET') is None,
+              'an unknown sport refuses rather than guessing a convention'))
     c.append((side_of(ctx[0], 'Iowa') == 'HOME'
               and side_of(ctx[0], 'Indiana') == 'AWAY'
               and side_of(ctx[0], 'Ohio St.') is None,

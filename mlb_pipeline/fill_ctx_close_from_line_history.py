@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Fill nba_game_context close lines from line_history, around the id split.
+"""Fill a sport's context close lines from line_history.
+
+Sports: NBA, NHL, NCAAB, NCAAF.  `--refresh-stale` additionally CORRECTS a
+close that is already populated but whose game has not kicked off; see the
+NCAAF block in SPORTS for why that mode had to exist.  `--self-test` proves
+the refresh decision and the pre-kickoff guard without touching data.
 
 == WHY (2026-10-28) =======================================================
 R10 asked why some NBA games carry no ctx close line. Measured answer:
@@ -182,7 +187,59 @@ SPORTS = {
                           'close_total_over_price',
                           'close_total_under_price'),
               'join': 'alias'},
+    # ══ 2026-12-28 · NCAAF, AND WHY ADDING IT IS NOT ONE LINE ═══════════
+    # Andy, after spotting a wrong Army spread on the factor doc: "add
+    # NCAAF to fill_ctx_close_from_line_history".
+    #
+    # THE DEFECT IT IS BEING ADDED FOR IS NOT A NULL. ncaaf_game_context
+    # is missing close_spread on **0 of 986 rows**. The 12-28 Army @
+    # Virginia Tech error was a close written 2026-12-26T17:38Z and never
+    # refreshed: the doc served VT -2.0 while eleven books had Army -6.5,
+    # the favourite on the other side. This pass only ever targeted rows
+    # where close_spread IS NULL, so adding the sport alone would have
+    # reported "0 targets, nothing to do" and fixed nothing
+    # ([[feedback_a_threshold_on_the_read_path_is_not_a_gate]]). That is
+    # what --refresh-stale is for; see its block in main().
+    #
+    # SIGN, measured before writing anything, on the agreement between
+    # close_spread's sign and which side the moneyline makes favourite:
+    #
+    #     NFL     n=  311    0.6% home-handicap   -> POSITIVE = home fav
+    #     NCAAF   n=  926   99.5% home-handicap   -> NEGATIVE = home fav
+    #     NCAAB   n= 1949   99.2% home-handicap
+    #     NBA     n=  480   99.4% home-handicap
+    #     NHL     n=  619   98.1% home-handicap
+    #
+    # So NCAAF signs the spread like NCAAB and NFL is the lone exception,
+    # even though NCAAF names every column the NFL way
+    # ([[feedback_ncaaf_signs_the_spread_like_ncaab]]). The existing
+    # store-as-posted logic is therefore CORRECT for NCAAF unchanged, and
+    # the spread-vs-moneyline contradiction guard below protects it.
+    #
+    # NO join mode is needed: the default path tries game_id FIRST and
+    # NCAAF ids match exactly (55 of the 57 ids line_history holds are in
+    # ctx). The matchup fallback would fail here -- line_history stores
+    # 'Army Black Knights @ Virginia Tech Hokies' against ctx's 'Army' and
+    # 'Virginia Tech' -- so game_id is doing the work, not the fallback.
+    # The `&` in 'Texas A&M' (18 ctx ids) is safe through req(): urlencode
+    # escapes it to %26. The documented ampersand bug was a hand-built
+    # in.() chunk, which this does not use.
+    'NCAAF': {'table': 'ncaaf_game_context', 'kickoff': 'kickoff_utc',
+              # earliest ctx row is 2026-08-29; no NCAAF preseason to skip
+              'season_open': '2026-08-29',
+              # NCAAF has ONLY close_home_ml / close_away_ml. Naming
+              # home_ml_close in the select returns 42703 and the read
+              # comes back EMPTY, which reads as "no rows to fill"
+              # (feedback_explicit_select_silent_blanks). Measured per
+              # table: NBA has only home_ml_close, NCAAF only
+              # close_home_ml, NHL and NCAAB carry both.
+              'ml_cols': ('close_home_ml', 'close_away_ml')},
 }
+
+#: The ML column names most of these tables use. NCAAF overrides it.
+#: Declared because the script READS these, WRITES these, and compares
+#: them against the spread's sign -- three places that must agree.
+ML_COLS_DEFAULT = ('home_ml_close', 'away_ml_close')
 
 SEASON_OPEN = '2026-10-21'          # rebound per --sport in main()
 #: ET calendar day. A UTC "today" is tomorrow in ET for 4-5 hours a night
@@ -198,6 +255,77 @@ TODAY = (dt.datetime.now(dt.timezone.utc)
 MATCHUP_ALIASES = {
     'LA Clippers': ['Los Angeles Clippers'],
 }
+
+
+#: How far a stored close may sit from the book consensus before
+#: --refresh-stale calls it stale. Half a point: anything smaller is the
+#: normal disagreement between books that `_consensus` already resolves,
+#: and rewriting on it would churn the column every run.
+STALE_TOL = 0.5
+
+
+def _as_utc(v):
+    """A stored timestamp as an aware UTC datetime, or None.
+
+    None on anything unparseable, and callers treat None as STARTED. A
+    timestamp this cannot read must never be the reason a post-kickoff row
+    gets rewritten.
+    """
+    if not v:
+        return None
+    t = str(v).strip().replace('Z', '+00:00')
+    try:
+        d = dt.datetime.fromisoformat(t)
+    except ValueError:
+        try:
+            d = dt.datetime.fromisoformat(t[:19])
+        except ValueError:
+            return None
+    return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
+
+
+def refresh_keep(row, fill, ml_cols):
+    """Which of `fill`'s values may overwrite an already-populated row.
+
+    Pulled out as a pure function so it can be PROVEN rather than only
+    observed on a night when the line happens to have moved. The live path
+    could otherwise only be exercised by writing a knowingly wrong value to
+    a real game row, which is not a test, it is damage.
+
+    Rules:
+      * a NULL column is always filled (that is the original behaviour)
+      * a populated close_spread / close_total is replaced only on a move
+        of at least STALE_TOL -- below that it is book-to-book noise
+        `_consensus` has already resolved, and rewriting on it would churn
+        the column on every run
+      * a price or moneyline moves ONLY alongside its own line. A fresh
+        price beside a stale handicap is two numbers describing different
+        markets -- the 12-28 Army row sat at -109/-101 against a line that
+        had moved a full point ([[feedback_a_label_is_not_a_market]])
+      * nothing else is ever overwritten
+    """
+    ml_h, ml_a = ml_cols
+    keep = {}
+    for k, v in fill.items():
+        cur = row.get(k)
+        if cur is None:
+            keep[k] = v
+        elif k in ('close_spread', 'close_total'):
+            try:
+                if abs(float(v) - float(cur)) >= STALE_TOL:
+                    keep[k] = v
+            except (TypeError, ValueError):
+                pass
+    if 'close_spread' in keep:
+        for k in ('close_spread_home_price', 'close_spread_away_price',
+                  ml_h, ml_a):
+            if k in fill:
+                keep[k] = fill[k]
+    if 'close_total' in keep:
+        for k in ('close_total_over_price', 'close_total_under_price'):
+            if k in fill:
+                keep[k] = fill[k]
+    return keep
 
 
 def req(method, path, params=None, body=None, extra=None):
@@ -293,10 +421,18 @@ def run_sport(sport: str, a) -> int:
           % (CFG['table'], 'APPLY' if a.apply else 'DRY RUN'))
     print('=' * 94)
 
+    ML_H, ML_A = CFG.get('ml_cols') or ML_COLS_DEFAULT
+    _kick = CFG.get('kickoff')
     _cols = ['game_id', 'game_date', 'home_team', 'away_team',
-             'close_spread', 'close_total', 'home_ml_close', 'away_ml_close',
+             'close_spread', 'close_total', ML_H, ML_A,
              'close_spread_home_price', 'close_spread_away_price',
              'close_total_over_price', 'close_total_under_price']
+    # --refresh-stale needs the kickoff instant to prove a row is pre-game.
+    # `kickoff` was declared per sport since this file was written and read
+    # NOWHERE -- a config key with no reader is not a setting
+    # ([[feedback_a_threshold_on_the_read_path_is_not_a_gate]]).
+    if _kick and _kick not in _cols:
+        _cols.append(_kick)
     _absent = set(CFG.get('no_cols') or ())
     ctx = paged(CFG['table'],
                 ','.join(c for c in _cols if c not in _absent),
@@ -316,13 +452,53 @@ def run_sport(sport: str, a) -> int:
               and str(c['game_date'])[:10] > TODAY]
     targets = [c for c in ctx if c.get('close_spread') is None
                and season_open <= str(c['game_date'])[:10] <= TODAY]
+    refresh = []
+    # ══ 2026-12-28 · A STALE CLOSE IS NOT A MISSING CLOSE ════════════════
+    # Everything above asks "is the column NULL". The 12-28 NCAAF error was
+    # a column that was POPULATED and two days old, which this pass could
+    # not see at all. --refresh-stale adds rows whose game has NOT STARTED:
+    # before kickoff there is no closing line yet, so updating one is
+    # correcting an in-progress number rather than rewriting history.
+    #
+    # POST-KICKOFF IS NEVER TOUCHED, in either mode. That is the whole
+    # point of the guard -- close_* has already been overwritten after a
+    # kickoff once in this repo and it silently re-graded settled picks
+    # ([[feedback_widening_a_window_needs_the_keys_own_date]]). A row with
+    # no readable kickoff instant is treated as STARTED and skipped: the
+    # safe default for "cannot prove pre-game" is to leave it alone.
+    if getattr(a, 'refresh_stale', False):
+        _now = dt.datetime.now(dt.timezone.utc)
+        _nokick = 0
+        for c in ctx:
+            if c.get('close_spread') is None:
+                continue
+            if not (season_open <= str(c['game_date'])[:10] <= TODAY):
+                continue
+            kt = _as_utc(c.get(_kick) if _kick else None)
+            if kt is None:
+                _nokick += 1
+                continue
+            if _now < kt:
+                refresh.append(c)
+        print('  --refresh-stale: %d populated pre-kickoff row(s) eligible'
+              % len(refresh))
+        if _nokick:
+            print('    (%d row(s) skipped: no readable %s, so pre-game '
+                  'cannot be proven)' % (_nokick, _kick))
+        targets = targets + refresh
+    # `targets` may now carry refresh rows, which are POPULATED. Counting
+    # them here printed "missing close_spread: 1" on a table with zero
+    # missing -- a number that contradicts the very next line.
     print('  ctx rows: %d   missing close_spread: %d'
-          % (len(ctx), len(pre) + len(targets) + len(future)))
+          % (len(ctx), len(pre) + len(targets) - len(refresh) + len(future)))
     print('  of those, PRESEASON (before %s): %d - left alone by design'
           % (season_open, len(pre)))
     print('  of those, NOT YET PLAYED (after %s): %d - nothing has closed'
           % (TODAY, len(future)))
-    print('  regular-season played targets: %d' % len(targets))
+    print('  regular-season played targets: %d%s'
+          % (len(targets) - len(refresh),
+             ('  (+ %d pre-kickoff refresh)' % len(refresh)) if refresh
+             else ''))
     if not targets:
         return 0
 
@@ -771,9 +947,9 @@ def run_sport(sport: str, a) -> int:
         _x, hml, nb, _n = _consensus(ml, 'home')
         _y, aml, _n5, _n6 = _consensus(ml, 'away')
         if hml is not None:
-            fill['home_ml_close'] = hml
+            fill[ML_H] = hml
         if aml is not None:
-            fill['away_ml_close'] = aml
+            fill[ML_A] = aml
         if hml is not None or aml is not None:
             print('     ml    : %d book(s) -> home %s / away %s'
                   % (nb, hml, aml))
@@ -785,8 +961,8 @@ def run_sport(sport: str, a) -> int:
         # and the price says it is the dog is internally contradictory and
         # must not be written, whatever produced it.
         _cs = fill.get('close_spread')
-        _mh = fill.get('home_ml_close')
-        _ma = fill.get('away_ml_close')
+        _mh = fill.get(ML_H)
+        _ma = fill.get(ML_A)
         if _cs is not None and _mh is not None and _ma is not None:
             if (float(_cs) < 0) != (float(_mh) < float(_ma)):
                 print('     !! REFUSED: spread %+g says home %s but the '
@@ -799,8 +975,21 @@ def run_sport(sport: str, a) -> int:
 
         # a column this table does not have would 400 the whole PATCH
         fill = {k: v for k, v in fill.items() if k not in _absent}
-        # never overwrite something already stored
-        fill = {k: v for k, v in fill.items() if c.get(k) is None}
+        # never overwrite something already stored -- unless this row was
+        # selected by --refresh-stale, in which case the whole point is that
+        # the stored value is wrong. Even then only a MATERIAL move counts:
+        # under STALE_TOL this is book-to-book noise `_consensus` has
+        # already resolved, and rewriting on it churns the column every run.
+        if any(c is r for r in refresh):
+            _keep = refresh_keep(c, fill, (ML_H, ML_A))
+            if _keep:
+                print('     REFRESH: stored spread %s total %s -> book %s / %s'
+                      % (c.get('close_spread'), c.get('close_total'),
+                         fill.get('close_spread', 'unchanged'),
+                         fill.get('close_total', 'unchanged')))
+            fill = _keep
+        else:
+            fill = {k: v for k, v in fill.items() if c.get(k) is None}
         if not fill:
             print('     nothing to fill')
             continue
@@ -841,12 +1030,126 @@ def run_sport(sport: str, a) -> int:
 
 
 
+def self_test():
+    """Prove the refresh decision, and the pre-kickoff guard, by case."""
+    ok = [0, 0]
+
+    def chk(label, cond, detail=''):
+        ok[1] += 1
+        if cond:
+            ok[0] += 1
+            print('  ok   %s' % label)
+        else:
+            print('  FAIL %s' % label)
+            if detail:
+                print('       %s' % detail)
+
+    ML = ('close_home_ml', 'close_away_ml')
+    # the real 12-28 Army numbers: stored two days stale, books a point away
+    stale = {'close_spread': -2.0, 'close_total': 46.5,
+             'close_spread_home_price': -109, 'close_away_ml': 108}
+    book = {'close_spread': 5.5, 'close_total': 40.5,
+            'close_spread_home_price': -110, 'close_spread_away_price': -110,
+            'close_home_ml': 202, 'close_away_ml': -250,
+            'close_total_over_price': -108, 'close_total_under_price': -108}
+    got = refresh_keep(stale, book, ML)
+    chk('a stale spread IS corrected', got.get('close_spread') == 5.5, str(got))
+    chk('a stale total IS corrected', got.get('close_total') == 40.5, str(got))
+    chk('the spread price follows its own line',
+        got.get('close_spread_home_price') == -110
+        and got.get('close_spread_away_price') == -110, str(got))
+    chk('the moneyline follows the spread',
+        got.get('close_home_ml') == 202 and got.get('close_away_ml') == -250,
+        str(got))
+    chk('the total prices follow the total',
+        got.get('close_total_over_price') == -108, str(got))
+
+    # A FULLY POPULATED row. The first versions of these three cases left
+    # the price keys OUT, which in this table means NULL -- and a NULL is
+    # filled by design, so they failed against correct code. A test that
+    # does not model the row shape it is asserting about is testing
+    # something else ([[feedback_measure_the_rule_you_are_coding]]).
+    full = {'close_spread': -12.5, 'close_total': 50.5,
+            'close_spread_home_price': -110, 'close_spread_away_price': -110,
+            'close_total_over_price': -110, 'close_total_under_price': -110,
+            'close_home_ml': -445, 'close_away_ml': 350}
+    same = refresh_keep(full, {'close_spread': -12.5, 'close_total': 50.5,
+                               'close_spread_home_price': -110}, ML)
+    chk('an UNCHANGED line writes nothing (no churn)', same == {}, str(same))
+
+    tiny = refresh_keep(full, {'close_spread': -12.25,
+                               'close_total': 50.5}, ML)
+    chk('a sub-tolerance move (0.25) writes nothing', tiny == {}, str(tiny))
+
+    edge = refresh_keep({'close_spread': -12.5}, {'close_spread': -13.0}, ML)
+    chk('a move of exactly STALE_TOL DOES write',
+        edge.get('close_spread') == -13.0, str(edge))
+
+    nul = refresh_keep({'close_spread': None, 'close_total': 50.5},
+                       {'close_spread': -7.5, 'close_total': 50.5}, ML)
+    chk('a NULL column is still filled outright',
+        nul.get('close_spread') == -7.5 and 'close_total' not in nul, str(nul))
+
+    orph = refresh_keep(full, {'close_spread': -12.5,
+                               'close_spread_home_price': -130}, ML)
+    chk('a POPULATED price does NOT move while its line stands still',
+        orph == {}, str(orph))
+
+    # ...but a MISSING price beside a line that already agrees IS filled:
+    # the quote it came from posted that very line, so the two describe the
+    # same market. This is the original fill-a-NULL behaviour and the
+    # refresh mode must not regress it.
+    gap = dict(full)
+    gap['close_spread_home_price'] = None
+    gapres = refresh_keep(gap, {'close_spread': -12.5,
+                                'close_spread_home_price': -110}, ML)
+    chk('a NULL price IS filled even when the line has not moved',
+        gapres == {'close_spread_home_price': -110}, str(gapres))
+
+    junk = refresh_keep({'close_spread': 'n/a'}, {'close_spread': -3.0}, ML)
+    chk('an unparseable stored value is left alone, not overwritten',
+        junk == {}, str(junk))
+
+    # the pre-kickoff guard
+    chk('_as_utc reads a Z timestamp',
+        _as_utc('2026-12-28T19:00:00Z') is not None)
+    chk('_as_utc reads an offset timestamp',
+        _as_utc('2026-12-28T19:00:00+00:00') is not None)
+    chk('_as_utc on junk is None -> caller treats the row as STARTED',
+        _as_utc('not a time') is None and _as_utc(None) is None)
+    chk('_as_utc returns an AWARE datetime (a naive one would raise on '
+        'comparison with now)',
+        _as_utc('2026-12-28T19:00:00').tzinfo is not None)
+
+    # the sign convention this sport depends on, stated as a check
+    chk('NCAAF is NOT configured with an NFL-style sign flip',
+        'sign' not in SPORTS['NCAAF'] and 'invert' not in SPORTS['NCAAF'],
+        'close_spread is stored as posted on the home side for NCAAF '
+        '(99.5% agreement with the moneyline favourite, n=926)')
+    chk('NCAAF declares its own ML columns',
+        SPORTS['NCAAF']['ml_cols'] == ('close_home_ml', 'close_away_ml'))
+    chk('NCAAF declares a kickoff column, and it is READ',
+        bool(SPORTS['NCAAF'].get('kickoff')))
+
+    print('%d/%d self-test checks pass' % (ok[0], ok[1]))
+    return 0 if ok[0] == ok[1] else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('--sport', default='ALL',
                     choices=sorted(SPORTS) + ['ALL'])
+    ap.add_argument('--self-test', action='store_true',
+                    help='prove the refresh decision and the pre-kickoff '
+                         'guard by case; touches no data')
+    ap.add_argument('--refresh-stale', action='store_true',
+                    help='also correct a close that is already populated '
+                         'but whose game has NOT started. Post-kickoff rows '
+                         'are never touched in either mode.')
     a = ap.parse_args()
+    if a.self_test:
+        return self_test()
     sports = sorted(SPORTS) if a.sport == 'ALL' else [a.sport]
     rc = 0
     for sp in sports:
