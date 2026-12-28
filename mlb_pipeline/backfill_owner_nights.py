@@ -205,6 +205,7 @@ def run(apply: bool) -> int:
         total_ok += len(ok_rows); total_ref += len(refused)
 
         if apply:
+            pending = []
             for tier, team, line, price, side, c, res, exp, offered in ok_rows:
                 row = {
                     'sport': 'NCAAB', 'surface': SURFACE, 'market': 'spread',
@@ -232,6 +233,38 @@ def run(apply: bool) -> int:
                                 'date; never written to receipts at the time',
                     },
                 }
+                pending.append((row, res))
+
+            # ══ 2026-12-27 · SCREEN BEFORE WRITING ══════════════════════
+            # This was the SIXTH unscreened inserter into public_receipts
+            # and it duplicated a wager the same way log_owner_card.py did:
+            # on 2026-12-07 the engine's `Indiana +1.5 -105` (id 5547935)
+            # was already live and this file minted it again (id 5549820)
+            # under source_id 'ownerbf:spread:193bbfbe...'. The prefix is
+            # what hid it -- uniqueness keys on source_id, so a reconstruct
+            # of a bet that WAS recorded looks like a new source.
+            #
+            # This file's whole purpose is nights that were "never written
+            # to receipts at the time", so a night that WAS written is
+            # exactly the case it must skip. Screening is not a limitation
+            # here, it is the premise.
+            if pending:
+                from public_receipt import screen_for_write
+                fresh, _st = screen_for_write([r for r, _ in pending],
+                                              label='owner_backfill')
+                if fresh is None:
+                    print('  !! could not read existing receipts — REFUSING '
+                          'to write (an empty read would duplicate every '
+                          'night). Re-run when the DB answers.')
+                    return 1
+                keep = {id(r) for r in fresh}
+                for r, _res in pending:
+                    if id(r) not in keep:
+                        print(f'    skip  {r["pick_label"]:28} '
+                              f'already in the record')
+                pending = [(r, x) for r, x in pending if id(r) in keep]
+
+            for row, res in pending:
                 r = requests.post(f'{SB}/rest/v1/public_receipts', headers=HW,
                                   timeout=180, data=json.dumps(row))
                 if r.status_code in (200, 201):

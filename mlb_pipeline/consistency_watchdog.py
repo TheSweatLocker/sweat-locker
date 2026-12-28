@@ -62,6 +62,49 @@ def _days_ago(n: int) -> str:
 # CHECKS — each returns dict when tripped, None when clean.
 # ═══════════════════════════════════════════════════════════════════════
 
+# ══ 2026-12-27 · THE REST-DAY SENTINEL HAS TWO SPELLINGS ════════════════
+# check_potd_grade_mirror warned every rest day that Home / Receipts /
+# calendar "will display conflicting values". They never did: a diff of
+# jerry_cache.result against daily_best_bet_history.result across all 27
+# December dates matched on every one, 12-27's own 'no-pick' included.
+#
+# The trip was this check's vocabulary. TWO writers set the sentinel:
+#   grade_potd.py:814              result='no-pick'
+#   reconcile_potd_surfaces.py:71  result='No Play', lean='No Play (...)'
+# and the check accepted only 'No Play' or 'MISSING'. So whichever writer
+# graded the rest day first decided whether the alarm fired.
+#
+# grade_public_receipts._RESULT_MAP already folds 'no play', 'no-play',
+# 'no-pick' and 'no_pick' all to NO_ACTION -- the codebase has treated them
+# as synonyms since 2026-11-03. This check was the only reader that did not,
+# which is why it cried wolf on 12-03, 12-04 and 12-27 while real drift
+# would have looked identical.
+#
+# Keep this list a superset of that map's no-action keys. A new spelling
+# added to one and not the other re-opens the same false positive.
+_REST_DAY_RESULTS = {
+    'no play', 'no-play', 'no_play',
+    'no pick', 'no-pick', 'no_pick',
+    'none', 'pass', 'rest day', 'rest-day',
+    'missing',          # history row absent entirely -- nothing to contradict
+}
+
+
+def _is_rest_day(hist_res: str, hist_lean: str) -> bool:
+    """True when daily_best_bet_history agrees there was no play.
+
+    Checks `result` against every known spelling AND keeps the original
+    substring test on `lean`, because reconcile_potd_surfaces writes the
+    reason into the lean ('No Play (discipline pass)', 'No Games') where
+    some older rows left `result` empty.
+    """
+    r = (hist_res or '').strip().lower()
+    if r in _REST_DAY_RESULTS:
+        return True
+    lean = (hist_lean or '').lower()
+    return 'no play' in lean or 'no pick' in lean or 'no games' in lean
+
+
 def check_potd_grade_mirror(date: str) -> Optional[dict]:
     """jerry_cache POTD state must match daily_best_bet_history for
     both graded and noPlay days.
@@ -127,11 +170,14 @@ def check_potd_grade_mirror(date: str) -> Optional[dict]:
         hist_lean = hist['lean']
         # NoPlay in cache but real pick in history = drift
         if jc_state == 'NoPlay':
-            if 'no play' not in hist_lean.lower() and hist_res not in ('No Play', 'MISSING'):
+            if not _is_rest_day(hist_res, hist_lean):
                 mismatches.append({'date': d, 'jerry_cache': 'NoPlay',
                                    'daily_best_bet_history': f'{hist_res} · {hist_lean[:40]}'})
         elif jc_state in ('Win', 'Loss', 'Push', 'Void'):
-            if hist_res != jc_state:
+            # Case-folded: public_receipts and daily_best_bet_history both
+            # carry mixed-case grades ('Win' beside 'WIN'), so an exact
+            # compare reports a mismatch between two rows that agree.
+            if hist_res.strip().lower() != jc_state.lower():
                 mismatches.append({'date': d, 'jerry_cache': jc_state,
                                    'daily_best_bet_history': hist_res})
 

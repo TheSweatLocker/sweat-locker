@@ -666,14 +666,29 @@ def screen_for_write(rows: list, label: str = '', quiet: bool = False):
     """The rows of `rows` that are not already recorded. (fresh, stats).
 
     ══ 2026-11-25 · THE GUARD HAS TO LIVE WHERE EVERY WRITER PASSES ════
-    `public_receipts` has four inserters. Two run on a schedule --
+    `public_receipts` has FIVE inserters. Two run on a schedule --
     capture() for all eight surfaces and backfill_public_receipts.py
     nightly over a FOURTEEN DAY window -- and they screened their rows
     with two copies of the same logic, which is how one of them kept a
     two-value unpack of a helper that returns four and silently stopped
-    deduping for six days. The other two (receipt_divergence,
+    deduping for six days. Two more (receipt_divergence,
     replace_bare_spread_receipts) are manual repair tools that void a row
     and replace it with a DIFFERENT side, which this screen permits.
+
+    The fifth is log_owner_card.py, and this paragraph said "four" for a
+    month while that writer POSTed straight to the table. It minted
+    `source_id='owner:<market>:<gid>:<surface>'`, and because both the DB
+    uniqueness and the `already` test below key on source_id, the prefix
+    made an identical wager look like a new source: on 2026-12-14 the
+    engine's `McNeese +4.5 -110` (id 5552700) and the owner card's
+    (id 5552718) both landed on sweat_card. Only _bet_key sees through a
+    provenance prefix, and _bet_key only runs for callers who call this.
+    It was wired in on 2026-12-27.
+
+    **Counting the inserters is part of maintaining this function.** A new
+    writer that does not appear in this list is not screened, and nothing
+    here will tell you -- the duplicate surfaces days later in
+    dedupe_duplicate_receipts, by which point the record is already wrong.
 
     Returns None when the live read fails; the caller must then refuse to
     write, because an empty "already recorded" set reads as "nothing

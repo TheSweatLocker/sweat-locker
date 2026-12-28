@@ -595,6 +595,7 @@ def run(card_path, apply, allow_price):
         print('  [DRY RUN] nothing written')
         return 1 if refused else 0
     wrote = 0
+    pending = []
     for p, sport, side, c in ok_rows:
         tier = str(p.get('tier') or 'OWNER')
         for surface in (p.get('surfaces') or ['sweat_card', 'sharp_card']):
@@ -646,15 +647,62 @@ def run(card_path, apply, allow_price):
                           'books': p.get('books'),
                           'verified_pre_tip': True},
             }
-            r = requests.post(f'{SB}/rest/v1/public_receipts', headers=HW,
-                              timeout=180, data=json.dumps(row))
-            if r.status_code in (200, 201):
-                wrote += 1
-                print(f'    wrote {surface:11} {row["pick_label"]:28} '
-                      f'id {r.json()[0]["id"]}')
-            else:
-                print(f'    !! {surface} {row["pick_label"]}: '
-                      f'HTTP {r.status_code} {r.text[:120]}')
+            pending.append((surface, row))
+
+    # ══ 2026-12-27 · THE FIFTH INSERTER NOBODY SCREENED ═════════════════
+    # screen_for_write's own docstring says `public_receipts` has FOUR
+    # inserters and names them: capture(), backfill_public_receipts.py,
+    # receipt_divergence and replace_bare_spread_receipts. This file is
+    # the fifth. It was written for the owner-card routine after that
+    # comment and POSTed straight to the table, so the one screen every
+    # writer is supposed to pass was simply not in its path.
+    #
+    # What that cost, measured on 2026-12-14: the engine published
+    # `McNeese +4.5 -110` to sweat_card at 06:52 (id 5552700,
+    # source_id 'spread:8967de45...') and this writer published the SAME
+    # wager at 14:28 (id 5552718, source_id 'owner:spread:8967de45...').
+    # Same game_id, market, side, line, price, surface and result -- one
+    # bet recorded twice, counted twice in the record.
+    #
+    # The `owner:` prefix is exactly why no uniqueness caught it: both the
+    # DB index and the screen's `already` test key on source_id, and the
+    # prefix makes an identical wager look like a new source. The screen's
+    # _bet_key test is the one that DOES see through it -- it keys on the
+    # wager itself, not its provenance -- and that test only runs for
+    # callers who actually call the screen.
+    #
+    # Screening here does NOT weaken the owner's authority: a refusal means
+    # the bet is already in the record, so the record already says what
+    # Andy wants it to say. Dropping the duplicate changes the count, never
+    # the call.
+    if pending:
+        from public_receipt import screen_for_write
+        fresh, st = screen_for_write([r for _s, r in pending],
+                                     label='owner_card')
+        if fresh is None:
+            # Contract: a failed live read returns None, and an empty
+            # "already recorded" set would read as "nothing exists yet"
+            # and duplicate the whole card. Refuse rather than guess.
+            print('  !! could not read existing receipts — REFUSING to '
+                  'write. Nothing recorded; re-run when the DB answers.')
+            return 1
+        keep = {id(r) for r in fresh}
+        skipped = [(s_, r) for s_, r in pending if id(r) not in keep]
+        for s_, r in skipped:
+            print(f'    skip  {s_:11} {r["pick_label"]:28} '
+                  f'already in the record')
+        pending = [(s_, r) for s_, r in pending if id(r) in keep]
+
+    for surface, row in pending:
+        r = requests.post(f'{SB}/rest/v1/public_receipts', headers=HW,
+                          timeout=180, data=json.dumps(row))
+        if r.status_code in (200, 201):
+            wrote += 1
+            print(f'    wrote {surface:11} {row["pick_label"]:28} '
+                  f'id {r.json()[0]["id"]}')
+        else:
+            print(f'    !! {surface} {row["pick_label"]}: '
+                  f'HTTP {r.status_code} {r.text[:120]}')
     print(f'{chr(10)}  receipts written: {wrote}')
     return 1 if refused else 0
 
