@@ -189,12 +189,27 @@ def verify(play, ctx_rows, book_lines, now):
         bad.append(f'price {price:+.0f} is outside the {PRICE_MIN:+.0f}..'
                    f'{PRICE_MAX:+.0f} band')
 
+    if market == 'total' and str(play.get('direction') or '').upper() \
+            not in ('OVER', 'UNDER'):
+        bad.append("a total play must declare direction OVER or UNDER -- "
+                   "the market is not the side")
     if line is None and market in ('spread', 'total'):
         bad.append('no line given')
     elif market in ('spread', 'total'):
         exp = expected_line(c, side, market, play.get('sport') or 'NCAAB')
+        # ══ 2026-12-28 · A TOTAL'S BOOK LINES ARE KEYED over/under ═══════
+        # `side` here is HOME/AWAY, which is the right frame for a spread
+        # and the WRONG one for a total: line_history stores a total's
+        # sides as 'over'/'under', so this lookup returned [] on every
+        # total and the play could only pass on `near_close`. With the
+        # stored close a point stale that is an automatic refusal of a
+        # real, takeable number -- and the same bug would ACCEPT a total
+        # whose price moved as long as the close had not
+        # ([[feedback_a_label_is_not_a_market]]).
+        want = (str(play.get('direction') or '').lower()
+                if market == 'total' else side.lower())
         offered = [bl for bl in book_lines.get(str(c.get('game_id')), [])
-                   if bl[0] == market and bl[1] == side.lower()]
+                   if bl[0] == market and bl[1] == want]
         near_close = exp is not None and abs(line - exp) <= LINE_TOL
         near_book = any(abs(line - bl[2]) <= 1e-9 for bl in offered)
         if not (near_close or near_book):
@@ -603,7 +618,14 @@ def run(card_path, apply, allow_price):
                 'sport': sport, 'surface': surface,
                 'market': str(p.get('market') or 'spread').lower(),
                 'game_date': str(c.get('game_date')),
-                'pick_side': side, 'pick_line': f(p.get('line')),
+                # A total's SIDE is OVER/UNDER, which is the convention
+                # every other writer on this surface already uses (40 of 40
+                # newest total receipts). Writing HOME here would file an
+                # over/under under a team's name and grade it as a side.
+                'pick_side': (str(p.get('direction')).upper()
+                              if str(p.get('market') or '').lower() == 'total'
+                              else side),
+                'pick_line': f(p.get('line')),
                 # 2026-12-08: public_receipts.pick_odds is an INTEGER column.
                 # f() returns a float, so every POST came back 400
                 # (22P02: invalid input syntax for type integer "-102.0")
@@ -617,9 +639,12 @@ def run(card_path, apply, allow_price):
                 # raised TypeError on a MONEYLINE play, where verify()
                 # deliberately requires no line. An ml pick's label is the
                 # team and the market, not a phantom handicap.
-                'pick_label': (f"{p.get('team')} ML"
-                               if f(p.get('line')) is None
-                               else f"{p.get('team')} {f(p.get('line')):+g}"),
+                'pick_label': (
+                    f"{str(p.get('direction')).title()} "
+                    f"{f(p.get('line')):g}"
+                    if str(p.get('market') or '').lower() == 'total'
+                    else (f"{p.get('team')} ML" if f(p.get('line')) is None
+                          else f"{p.get('team')} {f(p.get('line')):+g}")),
                 'tier': 'COVERAGE', 'conviction': c.get('sweat_score'),
                 'source_table': CTX[sport],
                 'source_id': f"owner:{p.get('market','spread')}:"
