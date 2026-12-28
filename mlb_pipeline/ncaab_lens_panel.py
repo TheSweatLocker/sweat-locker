@@ -22,19 +22,27 @@ exactly one copy of each formula
 ([[feedback_the_client_reimplements_the_pipeline_math]]).
 
 == THE ROSTER (holdout 2026-11-21 onward) ===========================
-SPREAD, residual-vs-market correlations 0.02 to 0.21 between the four:
-  ratings   MAE  9.72  n=421   net efficiency gap at this game's pace
-  style     MAE 10.77  n=421   four factors -- how they win
-  market    MAE  9.57  n=418   line movement + money-vs-tickets
-  physical  MAE 11.88  n=408   height, frontcourt size, experience
-  (form REJECTED: residual r=+0.864 with style -- the same lens twice)
+TWO lenses per market, not four. `ncaab_lens_fit.MARKET_MAE_TOLERANCE`
+cuts any lens more than 10% worse than the closing line's own MAE, which
+is the bar this file has always PRINTED and never enforced:
 
-TOTAL:
-  market    MAE 13.47  n=419   total movement + over/under money
-  effsum    MAE 13.71  n=422   sum of all four ratings at pace
-  form      MAE 14.84  n=269   how this pairing's games have scored
-  (style REJECTED: residual r=+0.806 with effsum. physical REJECTED:
-   r=+0.905 with form.)
+SPREAD, market bar 9.22:
+  market    MAE  9.26  n=1354  line movement + money-vs-tickets  (+0.4%)
+  ratings   MAE  9.42  n=1357  net efficiency gap at this game's pace
+                               (+2.1%)
+  CUT style 11.61 (+25.9%), physical 12.67 (+37.4%), form 12.70 (+37.7%)
+
+TOTAL, market bar 13.22:
+  market    MAE 13.35  n=1355  total movement + over/under money  (+1.0%)
+  effsum    MAE 13.71  n=1358  sum of all four ratings at pace    (+3.7%)
+  REJECT style (residual r=+0.772 with effsum -- the same lens twice)
+  CUT form 15.19 (+14.9%), physical 15.67 (+18.5%)
+
+Only `ratings` and `market` were ever separate (+0.271); style, form and
+physical correlate +0.77 to +0.92 with each other. Five names, two
+opinions -- and one of the two is the closing line, which now carries
+weight 0.508 on spread and 0.513 on total. What this panel ships is the
+market plus one KenPom read, and it says so rather than implying four.
 
   NOTE on the totals roster: style-total was accepted on the first pass
   and rejected on the second. The first effsum carried a standalone `pace`
@@ -98,7 +106,11 @@ H_WRITE = {**H_READ, 'Content-Type': 'application/json',
            'Prefer': 'return=minimal'}
 
 COEFFS_PATH = Path(__file__).parent / 'ncaab_lens_coeffs.json'
-PANEL_VERSION = 'lens_panel_v1_2026-11-30'
+#: v2 = the two-lens roster + the walk-forward tempo divisor. The string
+#: moves with the ROSTER, not with edits to this file: a stored blob has
+#: to say which panel produced it, or a backtest spanning today silently
+#: mixes two models ([[feedback_a_stored_projection_records_a_past_model]]).
+PANEL_VERSION = 'lens_panel_v2_2026-12-28'
 
 # Reader-facing names. The engine keys stay short; these are what a casual
 # bettor sees on the card, and they say what the lens LOOKS AT, not how it
@@ -114,18 +126,51 @@ LABELS = {
 
 # Measured agreement behaviour, carried with every row so no downstream
 # surface has to guess. See the module docstring for the holdout.
+# ══ 2026-12-28 · RE-MEASURED ON THE ROSTER THAT ACTUALLY SHIPS ════════
+# The figures below used to be the 4-lens era's (4/4 45.9% n=157, 3/4
+# 49.8% n=249, holdout 558). The roster has been two lenses per market
+# since the market-skill gate landed, so "4/4" described a panel that no
+# longer exists -- a stale number carried on every single row, which is
+# how a reader ends up trusting a measurement of something else
+# ([[feedback_measure_the_feature_at_its_writer_not_the_nearest_table]]).
+#
+# Re-measured on the current roster, holdout n=1238 spread / 1239 total:
+#
+#     SPREAD  2/2 agreement   51.5%   n=656   z=-0.44
+#     TOTAL   2/2 agreement   48.8%   n=791   z=-2.01
+#
+# and on the 3-lens roster this replaced, for the record:
+#
+#     SPREAD  2/3 52.6% n=952 | 3/3 49.6% n=284
+#     TOTAL   2/3 52.0% n=515 | 3/3 50.2% n=556
+#
+# Every bucket is under the 52.38% break-even, and agreement is still
+# flat-to-negative in the count. VERIFIED 2026-12-28 that no reader pays
+# for it: `ncaab_resolve_primary_play.AGREEMENT_PROMOTES` is False and its
+# boost block is inside `if AGREEMENT_PROMOTES`, `ncaab_decision.INPUTS`
+# carries lens_panel at role='display' weight=0.0, and
+# `ncaab_engine_v1` / `ncaab_selection_engine` read per-lens
+# `edge_vs_market` and `read_range` only -- never `agree_count`. The
+# count is a display field with no gate behind it, which is what it
+# should be ([[feedback_a_threshold_on_the_read_path_is_not_a_gate]]).
 ENGINE_GUIDANCE = {
     'agreement_promotes': False,
-    'measured_4of4_cover_pct': 45.9,
-    'measured_4of4_n': 157,
-    'measured_3of4_cover_pct': 49.8,
-    'measured_3of4_n': 249,
-    'holdout_n': 558,
-    'note': 'Lens agreement is NOT confirmation: 4/4 agreement covered '
-            '45.9% (n=157) against 49.8% at 3/4 (n=249) on a 558-game '
-            'holdout. Agreement may cap confidence; it must not promote a '
-            'tier. The consensus also does not beat the close (+0.002 MAE, '
-            'n=302), so this panel is a perspective surface, not an edge.',
+    'roster_size': 2,
+    'measured_2of2_spread_cover_pct': 51.5,
+    'measured_2of2_spread_n': 656,
+    'measured_2of2_total_cover_pct': 48.8,
+    'measured_2of2_total_n': 791,
+    'holdout_n': 1238,
+    'measured_on': '2026-12-28',
+    'note': 'Lens agreement is NOT confirmation. On the shipped two-lens '
+            'roster both lenses agreeing covered 51.5% on the spread '
+            '(n=656) and 48.8% on the total (n=791), against a 52.38% '
+            'break-even; on the three-lens roster it ran 3/3 49.6% '
+            '(n=284) against 2/3 52.6% (n=952). Agreement may cap '
+            'confidence; it must not promote a tier. The consensus also '
+            'does not beat the close (spread 9.16 raw vs the line 9.13, '
+            'n=1238), so this panel is a perspective surface, not an '
+            'edge.',
 }
 
 

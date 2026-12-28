@@ -163,8 +163,28 @@ else:
     for target, book in (('spread', LF.SPREAD_LENSES),
                          ('total', LF.TOTAL_LENSES)):
         blk = co[target]
-        check(f'{target}: at least 3 lenses accepted',
-              len(blk['accepted']) >= 3, f'{blk["accepted"]}')
+        # 2026-12-28: was 'at least 3 lenses accepted'. That pinned the
+        # roster SIZE, which is an outcome of the rule, not the rule --
+        # and it failed the moment the market-skill gate cut the two
+        # lenses that were worse than reading the line. What has to hold
+        # is the RULE: two or more lenses, and not one of them further
+        # than MARKET_MAE_TOLERANCE from the market's own MAE.
+        check(f'{target}: at least 2 lenses accepted',
+              len(blk['accepted']) >= 2, f'{blk["accepted"]}')
+        bar = blk.get('market_bar_mae')
+        check(f'{target}: the coefficient file records the market bar',
+              bar is not None,
+              'without the bar nothing downstream can check the rule '
+              'that chose the roster')
+        if bar:
+            ceil = bar * (1.0 + LF.MARKET_MAE_TOLERANCE)
+            for nm in blk['accepted']:
+                mae = (blk['holdout'].get(nm) or {}).get('holdout_mae')
+                check(f'{target}/{nm}: clears the market bar '
+                      f'({mae:.2f} vs ceiling {ceil:.2f})',
+                      mae is not None and mae <= ceil,
+                      f'a lens {100 * (mae / bar - 1):+.1f}% worse than '
+                      f'the closing line is not a second opinion')
         for nm in blk['accepted']:
             sj = blk['lenses'][nm]
             nfeat = len(book[nm]['feats'](ctx_row()))
@@ -213,15 +233,23 @@ if co:
 print('\n=== 6. the blob tells the engine NOT to promote on agreement ===')
 check('agreement_promotes is False',
       LP.ENGINE_GUIDANCE['agreement_promotes'] is False)
-check('the refusal carries its measurement (4/4 cover % and n)',
-      LP.ENGINE_GUIDANCE['measured_4of4_cover_pct'] < 52.38
-      and LP.ENGINE_GUIDANCE['measured_4of4_n'] >= 100,
-      'a gate asserted without a sample size is not a gate '
-      '[[feedback_verdicts_issued_without_a_sample_size]]')
-check('4/4 is measured WORSE than 3/4 (the monotonicity that killed the '
-      'promotion)',
-      LP.ENGINE_GUIDANCE['measured_4of4_cover_pct']
-      < LP.ENGINE_GUIDANCE['measured_3of4_cover_pct'])
+# 2026-12-28: these read `measured_4of4_*`, keys that described the
+# 4-lens era. The roster is two lenses per market now, so the assertion
+# has to be about the guidance MATCHING THE SHIPPED ROSTER rather than
+# about a bucket that can no longer occur
+# ([[feedback_measure_the_feature_at_its_writer_not_the_nearest_table]]).
+check('the refusal carries its measurement, for the roster that ships',
+      LP.ENGINE_GUIDANCE.get('roster_size') == len(co['spread']['accepted'])
+      if co else True,
+      'guidance measured on a different roster is a number about '
+      'something else')
+for _m, _n in (('measured_2of2_spread_cover_pct', 'measured_2of2_spread_n'),
+               ('measured_2of2_total_cover_pct', 'measured_2of2_total_n')):
+    check(f'{_m} is under break-even and carries its n',
+          LP.ENGINE_GUIDANCE[_m] < 52.38
+          and LP.ENGINE_GUIDANCE[_n] >= 100,
+          'a gate asserted without a sample size is not a gate '
+          '[[feedback_verdicts_issued_without_a_sample_size]]')
 
 if co:
     print('\n=== 7. a built panel reports a real range, and names its '

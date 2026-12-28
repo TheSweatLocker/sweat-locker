@@ -81,6 +81,8 @@ from pathlib import Path
 import numpy as np
 import requests
 
+import ncaab_league_tempo as LT
+
 try:
     sys.stdout.reconfigure(encoding='utf-8')
 except Exception:                                              # noqa: BLE001
@@ -102,10 +104,48 @@ RIDGE = 1.0                     # mild; features are standardized first
 REJECT_AT = 0.70                # |residual corr| above this = duplicate lens
 MIN_HOLDOUT = 40                # below this a lens reports, but cannot ship
 
+# ══ 2026-12-28 · THE BAR WAS PRINTED AND NEVER ENFORCED ═══════════════
+# This file has always printed the market's own MAE as "<- the bar every
+# lens has to clear", and then shipped every lens that was not a duplicate
+# of a better one. So the roster carried `style` at MAE 11.64 against a
+# market bar of 9.22 -- 26% worse than reading the closing line -- with a
+# 0.243 weight in the panel consensus.
+#
+# A lens that is far worse than the line is not a second opinion. It is
+# noise with a name, and naming it "Style & Four Factors" on the card
+# tells a reader there are four independent reads when there are two
+# ([[feedback_a_threshold_on_the_read_path_is_not_a_gate]]).
+#
+# Measured on the holdout this file already computes:
+#
+#     SPREAD  bar 9.22   market  9.26 (+0.4%)   ratings  9.41 (+2.1%)
+#                        style  11.64 (+26.2%)  physical 12.67 (+37.4%)
+#                        form   12.70 (+37.7%)
+#     TOTAL   bar 13.22  market 13.35 (+1.0%)   effsum  13.99 (+5.8%)
+#                        form   15.19 (+14.9%)  style   14.12 (+6.8%)
+#                        physical 15.67 (+18.5%)
+#
+# The tolerance is set IN THE GAP, not on an outcome: on spread the
+# surviving pair sits at +0.4%/+2.1% and the next lens is at +26.2%, and
+# on total the gap runs +5.8% to +14.9%. 10% sits inside both with room on
+# either side. It is declared, not fitted -- no win rate was consulted in
+# choosing it ([[feedback_measure_the_rule_you_are_coding]]).
+#
+# WHAT THIS CHANGES: spread goes market+ratings+style -> market+ratings,
+# total goes market+effsum+form -> market+effsum. Which is the roster the
+# independence matrix already described -- only `ratings` and `market` are
+# genuinely separate (+0.260), while style/form/physical correlate +0.78
+# to +0.92 with each other. Five names, two opinions, and one of those two
+# is the closing line.
+MARKET_MAE_TOLERANCE = 0.10     # a lens may be at most 10% worse than the line
+
 # -- scaffolding: pace scalar + venue flag, exempt from the disjointness
 # test because neither asserts anything about team strength.
 SCAFFOLD = {'home_tempo', 'away_tempo', 'is_neutral_site'}
-NCAAB_LEAGUE_AVG_TEMPO = 70.501
+#: The 2026-11-22 fit, kept ONLY as the fail-open fallback and as the
+#: number `app/index.tsx` still declares. The live divisor is the trailing
+#: league mean -- see `ncaab_league_tempo` and `_pace` below.
+NCAAB_LEAGUE_AVG_TEMPO = LT.FROZEN_LEAGUE_AVG_TEMPO
 
 
 def _page(table: str, cols: str, cap: int = 60000) -> list:
@@ -135,10 +175,19 @@ def _f(v):
 
 
 def _pace(c):
+    """KenPom possessions at the league's CURRENT tempo, walk-forward.
+
+    2026-12-28: the divisor used to be the frozen 70.501, fitted through
+    2026-11-22. The league slowed to 68.3 and the frozen denominator
+    turned that drift straight into a -2.89 point bias on every total
+    (OVER on 24.4% of games). See `ncaab_league_tempo` for the full
+    measurement; it falls back to 70.501 under 200 prior readings, so an
+    early-season slate behaves exactly as before.
+    """
     h, a = _f(c.get('home_tempo')), _f(c.get('away_tempo'))
     if h is None or a is None:
         return None
-    return h * a / NCAAB_LEAGUE_AVG_TEMPO
+    return h * a / LT.divisor_for(c.get('game_date'))
 
 
 def _neutral(c):
@@ -507,6 +556,11 @@ def run(book, target_name, cutoff, ctx, rmap, emit=None):
     print('\n  -- ROSTER SELECTION (best holdout MAE first, duplicates '
           'rejected) --')
     accepted = []
+    bar = (sum(mb_e) / mb_n) if mb_n else None
+    ceiling = (bar * (1.0 + MARKET_MAE_TOLERANCE)) if bar else None
+    if ceiling:
+        print(f'     (market bar {bar:.2f}; a lens must come in under '
+              f'{ceiling:.2f} = +{100 * MARKET_MAE_TOLERANCE:.0f}%)')
     for r in sorted(report, key=lambda x: x['mae']):
         dup = None
         for a in accepted:
@@ -514,7 +568,11 @@ def run(book, target_name, cutoff, ctx, rmap, emit=None):
             if rr is not None and not np.isnan(rr) and abs(rr) >= REJECT_AT:
                 dup = (a, rr)
                 break
-        if dup:
+        if ceiling and r['mae'] > ceiling:
+            print(f'  CUT    {r["name"]:10s} MAE {r["mae"]:5.2f} is '
+                  f'{100 * (r["mae"] / bar - 1):+.1f}% against the market '
+                  f'bar {bar:.2f} -- worse than reading the line')
+        elif dup:
             print(f'  REJECT {r["name"]:10s} duplicate of {dup[0]} '
                   f'(residual r={dup[1]:+.3f})')
         elif r['n'] < MIN_HOLDOUT:
@@ -539,7 +597,14 @@ def run(book, target_name, cutoff, ctx, rmap, emit=None):
                 fitted[nm]['weight'] = 0.0
                 fitted[nm]['rejected'] = True
     if emit is not None:
+        # The bar goes OUT with the roster. Without it the coefficient file
+        # records which lenses were kept but not the number they were kept
+        # against, so nothing downstream -- including the test -- can check
+        # the rule that selected them
+        # ([[feedback_a_models_own_score_is_not_evidence]]).
         emit[target_name] = dict(cutoff=cutoff, accepted=accepted,
+                                 market_bar_mae=(round(bar, 4) if bar
+                                                 else None),
                                  lenses=fitted)
     return accepted
 
@@ -840,9 +905,14 @@ def main():
             'generated_for': 'ncaab_lens_panel.py',
             'holdout_cutoff': a.cutoff,
             'reject_at': REJECT_AT,
+            'market_mae_tolerance': MARKET_MAE_TOLERANCE,
+            'league_avg_tempo_is': 'trailing '
+                                  f'{LT.TEMPO_WINDOW_DAYS}d league mean, '
+                                  f'fallback {LT.FROZEN_LEAGUE_AVG_TEMPO}',
             'league_avg_tempo': NCAAB_LEAGUE_AVG_TEMPO,
             'spread': dict(
                 accepted=acc_s,
+                market_bar_mae=emit['spread'].get('market_bar_mae'),
                 lenses=fit_production(SPREAD_LENSES, 'spread', acc_s,
                                       ctx, rmap),
                 holdout={k: {m: v[m] for m in
@@ -852,6 +922,7 @@ def main():
                          if k in acc_s}),
             'total': dict(
                 accepted=acc_t,
+                market_bar_mae=emit['total'].get('market_bar_mae'),
                 lenses=fit_production(TOTAL_LENSES, 'total', acc_t,
                                       ctx, rmap),
                 holdout={k: {m: v[m] for m in
