@@ -614,15 +614,59 @@ def build(date: str, out_path: Path) -> int:
     # read of this returned exactly 1000 of today's captures, newest first,
     # and the best-number box was computed on a truncated slice without
     # saying so. Keyset to exhaustion instead.
+    # ══ 2026-12-27 · THE BEST-NUMBER BOX WAS STARVED BY ITS OWN WINDOW ══
+    # This asked for captures `gte.{date}T00:00:00` -- midnight UTC on the
+    # game date, which is 7pm ET the EVENING BEFORE. Every capture made
+    # during the previous ET day fell outside it.
+    #
+    # Measured on the 2026-12-28 slate, NCAAB line_history rows in
+    # (spread, total, ml):
+    #     captured_at >= 2026-12-28T00:00Z        5 rows
+    #     captured_at >= 2026-12-27T12:00Z      457 rows
+    #     captured_at >= 2026-12-27T00:00Z      587 rows
+    # So the box was computed on 5 of 587 available rows and joined 2 of 11
+    # games, while draftkings, betmgm, hardrockbet and espnbet had all
+    # posted. On Campbell @ Mississippi St. alone the stored captures span
+    # -16.5 to -18.5 -- a full TWO points, which is exactly the thing this
+    # page calls the one factor on it measured to make money.
+    #
+    # WHY WIDENING IS SAFE HERE, given that widening a window has burned
+    # this repo before by re-enabling a name collision: the risk is a
+    # PREVIOUS meeting of the same two teams resolving onto tonight's
+    # fixture, because the join below is by parsed matchup, not game_id,
+    # and `board[ctx_gid] = ...` lets a later group overwrite an earlier
+    # one. line_history's own game_id EMBEDS the date
+    # ('ncaab_20261228_Campbell_Mississippi_St.'), so that collision is
+    # detectable -- and it is now refused outright below rather than
+    # silently overwritten.
+    _prev = (dt.date.fromisoformat(date) - dt.timedelta(days=1)).isoformat()
     lh = page('line_history',
               [('select', 'id,game_id,matchup,market,side,line,price,book,'
                           'captured_at'),
                ('sport', 'eq.NCAAB'),
-               ('captured_at', f'gte.{date}T00:00:00'),
+               ('captured_at', f'gte.{_prev}T00:00:00'),
                ('market', 'in.(spread,total,ml)')])
+    #: 'ncaab_20261228_Away_Home' -> '2026-12-28'. None when unparseable,
+    #: which is treated as "cannot rule it out" and allowed through.
+    def _gid_date(g):
+        parts = str(g or '').split('_')
+        for tok in parts[1:3]:
+            if len(tok) == 8 and tok.isdigit():
+                return f'{tok[:4]}-{tok[4:6]}-{tok[6:]}'
+        return None
+
     by_lh = collections.defaultdict(list)
+    _wrong_date = 0
     for r in lh:
-        by_lh[r.get('game_id')].append(r)
+        g = r.get('game_id')
+        gd = _gid_date(g)
+        if gd is not None and gd != date:
+            # A capture for ANOTHER date's fixture. Its matchup would
+            # resolve onto tonight's slate if the same two teams meet
+            # twice, so drop it on the date rather than let it overwrite.
+            _wrong_date += 1
+            continue
+        by_lh[g].append(r)
     board, miss = {}, collections.Counter()
     moves: dict = {}
     for gid, rows in by_lh.items():
@@ -665,7 +709,8 @@ def build(date: str, out_path: Path) -> int:
             _ls = [v for _t, v in _ser]
             moves[ctx_gid] = {'first': _ser[0][1], 'last': _ser[-1][1],
                               'lo': min(_ls), 'hi': max(_ls), 'n': len(_ser)}
-    print(f'  line_history: {len(lh)} row(s) since {date}T00:00Z -> '
+    print(f'  line_history: {len(lh)} row(s) since {_prev}T00:00Z '
+          f'({_wrong_date} dropped as another date\'s fixture) -> '
           f'{len(board)} of {len(ctx)} game(s) joined; '
           f'unmatched {dict(miss)}')
 

@@ -190,10 +190,25 @@ def load_public_splits_snapshot(sb_url: str, sb_key: str, sport_code: str,
     Returns dict game_id → {ml, rl, total} snapshot.
     """
     h = {'apikey': sb_key, 'Authorization': f'Bearer {sb_key}'}
-    # public_splits_v2 has no game_date column — pulls are stamped with
-    # snapshot_ts (when we scraped). Get the last N days of snapshots and
-    # filter by game_id downstream. Cast wide net so we catch a snapshot
-    # pulled several days before the game.
+    # ══ 2026-12-27 · THIS ASKED FOR ONE SOURCE AND CALLED THE OTHER NONE ══
+    # This filtered source='eq.so' and nothing else, so on any night the
+    # ScoresAndOdds scrape had not landed, every game came back no_data --
+    # even when FadeReport had already captured the whole board.
+    #
+    # Measured on the 2026-12-28 slate: public_splits_v2 held 135 rows
+    # across 8 of 11 games, ALL of them source='fr' and ZERO source='so'.
+    # splits_summary (built by splits_v2_pipeline, which reads every
+    # source) was populated on 8/8. This function returned {} and
+    # align_status wrote no_data to all 11, which is the exact state
+    # CLAUDE.md calls a REGRESSION: "no_data on a game whose snapshot
+    # holds money". The factor doc reads oddscrowd_snapshot, so the board
+    # rendered with no money flow on a night that had money on 8 games.
+    #
+    # The standing rule is "always fall back oc -> fr". It was implemented
+    # in the summary path and not here. Now both sources are fetched and
+    # the fallback is applied PER GAME: ScoresAndOdds wins where it exists,
+    # FadeReport fills the rest. Not merged -- they correlate only +0.527,
+    # so averaging them would invent a consensus that neither source has.
     from datetime import datetime, timedelta, timezone
     ts_cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
     # 2026-08-28: paginate — client `limit=10000` is capped server-side
@@ -204,9 +219,10 @@ def load_public_splits_snapshot(sb_url: str, sb_key: str, sport_code: str,
     for off in range(0, 50000, 1000):
         r = requests.get(
             f'{sb_url}/rest/v1/public_splits_v2',
-            params={'sport': f'eq.{sport_code}', 'source': 'eq.so',
+            params={'sport': f'eq.{sport_code}', 'source': 'in.(so,fr)',
                     'snapshot_ts': f'gte.{ts_cutoff}',
-                    'select': 'game_id,market,side,metric,value,snapshot_ts',
+                    'select': 'game_id,source,market,side,metric,value,'
+                              'snapshot_ts',
                     'order': 'snapshot_ts.asc',
                     'limit': 1000, 'offset': off},
             headers=h, timeout=30,
@@ -216,19 +232,33 @@ def load_public_splits_snapshot(sb_url: str, sb_key: str, sport_code: str,
         rows.extend(chunk)
         if len(chunk) < 1000: break
 
-    # game_id → market → side → {bets_pct, money_pct}
-    per_game = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
+    # (game_id, source) → market → side → {bets_pct, money_pct}. Keyed by
+    # source as well, because a newer `fr` row must NOT overwrite an `so`
+    # reading of the same side -- these are two independent feeds, and the
+    # snapshot_ts.asc ordering means last-write-wins within a key.
+    per_src = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     latest_ts = defaultdict(str)
     for row in rows:
         gid = row.get('game_id')
+        src = str(row.get('source') or '').lower()
         mkt = str(row.get('market') or '').lower()
         side = str(row.get('side') or '').upper()
         metric = row.get('metric')
         val = row.get('value')
         ts = row.get('snapshot_ts') or ''
-        if not (gid and mkt and side and metric and val is not None): continue
-        per_game[gid][mkt][side][metric] = float(val)
-        if ts > latest_ts[gid]: latest_ts[gid] = ts
+        if not (gid and src and mkt and side and metric and val is not None):
+            continue
+        per_src[(gid, src)][mkt][side][metric] = float(val)
+        if ts > latest_ts[(gid, src)]: latest_ts[(gid, src)] = ts
+
+    # Per-game fallback: ScoresAndOdds where it exists, FadeReport otherwise.
+    per_game, src_of = {}, {}
+    for gid in {g for g, _s in per_src}:
+        for cand in ('so', 'fr'):
+            mk = per_src.get((gid, cand))
+            if mk:
+                per_game[gid], src_of[gid] = mk, cand
+                break
 
     out = {}
     for gid, markets in per_game.items():
@@ -278,11 +308,14 @@ def load_public_splits_snapshot(sb_url: str, sb_key: str, sport_code: str,
                 'bets': int(round(top_bets or 0)),
                 'div': div_val if div_val is not None else 0,
                 'fade': fade_note,
-                'source': 'so',
+                # The feed this reading actually came from. Was hardcoded
+                # 'so', which is how one feed got measured twice as two
+                # agreeing sources (see the 33,469-row line_snapshot audit).
+                'source': src_of.get(gid, 'so'),
                 'extreme_public': extreme_public,
             }
         if snapshot:
-            snapshot['pulled_at'] = latest_ts.get(gid)
+            snapshot['pulled_at'] = latest_ts.get((gid, src_of.get(gid)))
             out[gid] = snapshot
     return out
 
