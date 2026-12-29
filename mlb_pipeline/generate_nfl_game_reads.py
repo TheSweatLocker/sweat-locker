@@ -961,6 +961,14 @@ def fetch_current_nfl_injuries():
     return by_team
 
 
+try:
+    import factor_view as _FV_MOD
+    _FV_COLS = _FV_MOD.ctx_columns("NFL")
+except Exception as _e:   # a broken view must not kill the read
+    print(f"factor_view columns unavailable: {_e}")
+    _FV_COLS = []
+
+
 def fetch_nfl_contexts():
     """2026-08-09 Phase 2: pull nfl_game_context rows with model/panel
     predictions + primary_play. Keyed by (home_team, away_team) for
@@ -988,7 +996,12 @@ def fetch_nfl_contexts():
            # the explicit-SELECT silent-blank trap, in the exact place where
            # it would cost the most.
            f"week,home_qb_name,away_qb_name,home_qb_madden_ovr,away_qb_madden_ovr,"
-           f"signal_confluence_net,cohort_tags,sweat_score,sweat_tier,primary_play")
+           f"signal_confluence_net,cohort_tags,sweat_score,sweat_tier,primary_play,"
+           # 2026-12-29 - factor_view's own columns, DERIVED from the spec
+           # rather than hand-copied. A hand copy drifts and the drift is
+           # silent: the key is simply absent, .get returns None, and every
+           # row of the section renders blank with no error raised anywhere.
+           + ",".join(_FV_COLS))
     r = requests.get(url, headers=SB_READ, timeout=20)
     if r.status_code != 200: return {}
     ctxs = r.json()
@@ -1087,6 +1100,31 @@ def _humanize_cohort_tag(key) -> str:
     s = s.replace('heavy_home_dog', 'heavy home underdog')
     s = s.replace('_', ' ').strip()
     return s[0].upper() + s[1:] if s and s[0].isalpha() else s
+
+
+_FORMS_CACHE: dict = {}
+
+
+def _forms_for(date: str) -> dict:
+    """Team form for `date`, rebuilt from FINAL SCORES, as the doc does it.
+
+    See factor_forms: several of the doc's rows are not columns at all --
+    the home/road scoring splits, the records, the ATS-in-tonight's-role
+    line and the over/under line are rebuilt from results already played,
+    which is also what keeps them walk-forward safe. Fails open.
+    """
+    if date in _FORMS_CACHE:
+        return _FORMS_CACHE[date]
+    try:
+        import factor_forms as _FF
+        forms = _FF.forms_for('NFL', date)
+        print(f'  team form rebuilt from results: {len(forms)} team(s)')
+    except Exception as e:
+        print(f'  team form unavailable ({type(e).__name__}: {e}); '
+              f'factor_view will omit the form-fed sections')
+        forms = {}
+    _FORMS_CACHE[date] = forms
+    return forms
 
 
 def build_struct(game, stats, contexts=None, injuries=None, key_players=None, team_pace=None, team_defense=None):
@@ -1655,28 +1693,53 @@ def build_struct(game, stats, contexts=None, injuries=None, key_players=None, te
             _w['material_reasons'] = _material_reasons
             struct['weather'] = _w
 
+    # 2026-12-29 - THE DOC'S PRESENTATION, AS DATA ---------------------
+    # One renderer in the app consumes this for every sport, so all five
+    # look alike by construction. Guarded on `ctx` because NFL resolves it
+    # by (home, away) name lookup, which can miss.
+    if ctx:
+        try:
+            import factor_view as _FV
+            import factor_forms as _FF
+            _forms = _forms_for(str(ctx.get('game_date') or ''))
+            _fa = _forms.get(ctx.get('away_team'), _FF.Form())
+            _fh = _forms.get(ctx.get('home_team'), _FF.Form())
+            struct['factor_view'] = _FV.build_view('NFL', ctx, _fa, _fh)
+        except Exception as e:
+            print(f'  factor_view not built for {ctx.get("game_id")}: '
+                  f'{type(e).__name__}: {e}')
+
     struct["casual_summary"] = _build_casual_summary(struct)
     return struct
 
 
 def _short_team(name):
-    """Bridge full team name → abbrev if needed. Odds API uses full names,
-    nfl_game_context typically stores abbrevs like BAL/PHI."""
-    if not name: return None
-    NAME_TO_ABBR = {
-        'Arizona Cardinals':'ARI','Atlanta Falcons':'ATL','Baltimore Ravens':'BAL',
-        'Buffalo Bills':'BUF','Carolina Panthers':'CAR','Chicago Bears':'CHI',
-        'Cincinnati Bengals':'CIN','Cleveland Browns':'CLE','Dallas Cowboys':'DAL',
-        'Denver Broncos':'DEN','Detroit Lions':'DET','Green Bay Packers':'GB',
-        'Houston Texans':'HOU','Indianapolis Colts':'IND','Jacksonville Jaguars':'JAX',
-        'Kansas City Chiefs':'KC','Las Vegas Raiders':'LV','Los Angeles Chargers':'LAC',
-        'Los Angeles Rams':'LAR','Miami Dolphins':'MIA','Minnesota Vikings':'MIN',
-        'New England Patriots':'NE','New Orleans Saints':'NO','New York Giants':'NYG',
-        'New York Jets':'NYJ','Philadelphia Eagles':'PHI','Pittsburgh Steelers':'PIT',
-        'San Francisco 49ers':'SF','Seattle Seahawks':'SEA','Tampa Bay Buccaneers':'TB',
-        'Tennessee Titans':'TEN','Washington Commanders':'WAS',
-    }
-    return NAME_TO_ABBR.get(name, name)
+    """Full team name -> the abbreviation every NFL table here stores.
+
+    2026-12-29 · Delegates to `nfl_teams.canon` instead of keeping a fourth
+    hand-copy of the map. The copy that used to live here spelled the Rams
+    'LAR', which **exists in no table in this pipeline** (nfl_game_context
+    19 'LA' vs 0 'LAR'; player_stats 28 vs 0; injuries 25 vs 0; team_stats
+    8 vs 0), so the context, models, key-player and injury lookups all
+    missed on all 19 Rams games this season -- silently, since a missed
+    `.get` just returns None and the keys are simply absent.
+
+    `nfl_teams.py` was written on 2026-10-04 and its docstring names THIS
+    function and THIS bug by name. The note sat there for nearly three
+    months because the copy here was never deleted. `nfl_weekly_starters`
+    had the identical bug and fixed it on 2026-10-01. A fifth copy would
+    rot the same way, so there is now one map and four readers of it.
+
+    Returns the name unchanged when unknown, as the old copy did -- the
+    call sites below rely on a truthy return.
+    """
+    if not name:
+        return None
+    try:
+        from nfl_teams import canon
+    except Exception:
+        return name
+    return canon(name) or name
 
 
 def _build_model_lean(m_total, p_total, struct):

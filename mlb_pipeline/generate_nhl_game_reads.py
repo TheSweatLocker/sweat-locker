@@ -247,6 +247,37 @@ def _rw(narrative: str) -> tuple:
     return (p.get('short_read') or '', p.get('long_read') or '')
 
 
+_FORMS_CACHE: dict = {}
+
+
+def _forms_for(date: str) -> dict:
+    """Team form for `date`, rebuilt from FINAL SCORES, as the doc does it.
+
+    2026-12-29: Andy asked for the app's game read to present data the way
+    the NCAAB factor doc does, then "port the other four sports". Several
+    of the doc's rows -- the home/road scoring splits, the records, the
+    ATS-in-tonight's-role line and the over/under line -- are not columns
+    at all. `nba_game_context` has no points-per-game pair whatsoever. So
+    the read generator rebuilds them from results already played, which is
+    also what keeps them walk-forward safe.
+
+    Fails open: a missing form set drops the two form-fed sections rather
+    than taking the whole read down.
+    """
+    if date in _FORMS_CACHE:
+        return _FORMS_CACHE[date]
+    try:
+        import factor_forms as _FF
+        forms = _FF.forms_for('NHL', date)
+        print(f'  team form rebuilt from results: {len(forms)} team(s)')
+    except Exception as e:
+        print(f'  team form unavailable ({type(e).__name__}: {e}); '
+              f'factor_view will omit the form-fed sections')
+        forms = {}
+    _FORMS_CACHE[date] = forms
+    return forms
+
+
 def build_struct(ctx):
     home, away = ctx.get('home_team'), ctx.get('away_team')
     # mc_probabilities is JSONB and arrives as a dict from PostgREST, but a
@@ -369,6 +400,23 @@ def build_struct(ctx):
         },
     }
     struct['casual_summary'] = _build_casual_summary(ctx)
+    # 2026-12-29 - THE DOC'S PRESENTATION, AS DATA ---------------------
+    # `factor_view` is the factor doc's section/row layout plus the engine
+    # and lens blocks. The app renders it with ONE renderer shared by every
+    # sport, so all five look alike by construction; NCAAB's spec is pinned
+    # to the real doc by test_ncaab_factor_view_matches_doc.py.
+    try:
+        import factor_view as _FV
+        import factor_forms as _FF
+        _forms = _forms_for(str(ctx.get('game_date') or ''))
+        _fa = _forms.get(ctx.get('away_team'), _FF.Form())
+        _fh = _forms.get(ctx.get('home_team'), _FF.Form())
+        struct['factor_view'] = _FV.build_view('NHL', ctx, _fa, _fh)
+    except Exception as e:
+        print(f'  factor_view not built for {ctx.get("game_id")}: '
+              f'{type(e).__name__}: {e}')
+
+
     return struct
 
 
