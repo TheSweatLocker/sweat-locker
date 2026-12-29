@@ -1,0 +1,1227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NBA Factor Snapshot</title>
+<!-- claude:search is REQUIRED by the artifact host and must sit right
+     after <title>. It is emitted here, not pasted into the output each
+     morning, because this page is published daily and a hand step in a
+     daily loop is a step that gets skipped. Names no team, player or
+     slate -- those change every day and the tag must stay true. -->
+<meta name="claude:search" content="A game-by-game betting snapshot for one night's NBA slate. Each game shows the market line and total, team form and record splits, offensive and defensive efficiency, pace, rest and schedule spots, money-flow splits where captured, and model projections against the closing number. Used to hand-curate the daily card before anything is published. Reads as a dense analyst work-up or a scouting sheet, one section per fixture.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zilla+Slab:wght@500;600;700&family=Source+Sans+3:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --ground:#EFF1F2; --surface:#FFFFFF; --sunk:#E8ECEE;
+    --ink:#131B1F; --ink-soft:#4E6068; --faint:#7B8A91;
+    --rule:#D4DCDF; --rule-soft:#E6EBED;
+    --accent:#1B5E7E;
+    --good:#0C6549; --good-bg:#DEEEE7;
+    --lose:#9C2A2A;
+    --warn:#8A5712; --warn-bg:#F7EFDC;
+    --mono:'IBM Plex Mono',ui-monospace,Consolas,monospace;
+    --body:'Source Sans 3',system-ui,'Segoe UI',sans-serif;
+    --disp:'Zilla Slab',Georgia,serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:#101718; --surface:#182125; --sunk:#141D20;
+      --ink:#E9EFF0; --ink-soft:#A1B2B9; --faint:#78888F;
+      --rule:#2B393E; --rule-soft:#222E32;
+      --accent:#6AB4CF;
+      --good:#4CC093; --good-bg:#143029;
+      --lose:#E08484;
+      --warn:#DBA850; --warn-bg:#2F2716;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:#101718; --surface:#182125; --sunk:#141D20;
+    --ink:#E9EFF0; --ink-soft:#A1B2B9; --faint:#78888F;
+    --rule:#2B393E; --rule-soft:#222E32;
+    --accent:#6AB4CF;
+    --good:#4CC093; --good-bg:#143029;
+    --lose:#E08484;
+    --warn:#DBA850; --warn-bg:#2F2716;
+  }
+  *,*::before,*::after { box-sizing:border-box; }
+  body { margin:0; background:var(--ground); color:var(--ink);
+    font-family:var(--body); font-size:17px; line-height:1.5;
+    padding-inline:20px; }
+  .wrap { max-width:1140px; margin-inline:auto; }
+  header.top { padding-block:40px 20px; border-bottom:2px solid var(--ink); }
+  .eyebrow { font-family:var(--mono); font-size:.72rem; letter-spacing:.14em;
+    text-transform:uppercase; color:var(--accent); margin:0 0 10px; }
+  h1 { font-family:var(--disp); font-weight:700;
+    font-size:clamp(2rem,5vw,2.9rem); line-height:1.07; margin:0 0 12px;
+    text-wrap:balance; }
+  .dek { margin:0; max-width:62ch; color:var(--ink-soft); font-size:1.05rem; }
+  .note { margin:20px 0 0; padding:15px 17px; background:var(--surface);
+    border-left:3px solid var(--accent); font-size:.95rem;
+    color:var(--ink-soft); max-width:none; }
+  .note b { color:var(--ink); }
+  .note code { font-family:var(--mono); font-size:.88em; }
+  .warn { margin:20px 0 0; padding:15px 17px; background:var(--warn-bg);
+    border-left:3px solid var(--warn); font-size:.95rem;
+    color:var(--ink); max-width:none; }
+  .warn b { color:var(--ink); font-weight:700; }
+  .sub { font-family:var(--mono); font-size:.72rem; letter-spacing:.08em;
+    text-transform:uppercase; color:var(--faint); margin:0 0 7px; }
+  h2 { font-family:var(--disp); font-weight:600; font-size:1.5rem;
+    margin:44px 0 10px; text-wrap:balance; }
+
+  .game { background:var(--surface); border:1px solid var(--rule);
+    padding:22px 22px 20px; margin:24px 0; }
+  .game header { display:flex; align-items:baseline; gap:10px 14px;
+    flex-wrap:wrap; margin-bottom:12px; }
+  .game .tip { font-family:var(--mono); font-size:.78rem; color:var(--accent);
+    letter-spacing:.05em; }
+  .game h3 { font-family:var(--disp); font-size:1.42rem; font-weight:600;
+    margin:0; }
+  .game .at { color:var(--faint); font-weight:400; font-size:.76em; }
+  .neu { font-family:var(--mono); font-size:.62rem; text-transform:uppercase;
+    letter-spacing:.08em; color:var(--warn); border:1px solid var(--warn);
+    padding:1px 5px; }
+  .snap { font-size:1.08rem; margin:0 0 9px; max-width:80ch;
+    line-height:1.52; }
+  .mkt, .venue { font-size:.96rem; color:var(--ink-soft); margin:0 0 9px;
+    max-width:80ch; }
+  .venue { padding-bottom:15px; border-bottom:1px solid var(--rule-soft);
+    margin-bottom:17px; }
+  .mkt b, .snap b, .venue b { color:var(--ink); font-weight:700; }
+
+  .cols { display:grid; gap:22px 28px; grid-template-columns:1.3fr 1fr;
+    align-items:start; }
+  @media (max-width:860px) { .cols { grid-template-columns:1fr; } }
+  .statwrap { min-width:0; overflow-x:auto; }
+  table.st { width:100%; border-collapse:collapse; font-size:.94rem; }
+  table.st thead th { text-align:left; font-size:.82rem; font-weight:700;
+    color:var(--ink); padding:0 9px 8px 0; border-bottom:2px solid var(--rule);
+    white-space:nowrap; }
+  table.st thead th:nth-child(2), table.st thead th:nth-child(3) {
+    text-align:right; }
+  table.st thead th:last-child { text-align:left; color:var(--faint);
+    font-weight:400; font-family:var(--mono); font-size:.66rem;
+    text-transform:uppercase; letter-spacing:.07em; }
+  .q2 { display:block; font-family:var(--mono); font-size:.62rem;
+    font-weight:400; color:var(--faint); text-transform:uppercase;
+    letter-spacing:.07em; }
+  table.st th { text-align:left; font-weight:400; color:var(--ink-soft);
+    padding:6px 9px 6px 0; }
+  table.st td { padding:6px 9px 6px 0;
+    border-bottom:1px solid var(--rule-soft);
+    font-family:var(--mono); font-variant-numeric:tabular-nums;
+    text-align:right; white-space:nowrap; }
+  table.st td.who { text-align:left; font-family:var(--body);
+    color:var(--accent); font-weight:600; white-space:normal;
+    font-size:.88rem; }
+  table.st td.win { background:var(--good-bg); color:var(--good);
+    font-weight:700; }
+  table.st tr.sec td { font-family:var(--mono); font-size:.68rem;
+    letter-spacing:.1em; text-transform:uppercase; color:var(--faint);
+    padding:18px 0 6px; border-bottom:1px solid var(--rule);
+    text-align:left; }
+  table.st tbody tr:first-child td { padding-top:8px; }
+  table.st tr.tonight th { color:var(--ink); }
+  .gm { color:var(--faint); font-size:.82em; font-family:var(--body); }
+
+  .side { min-width:0; }
+  .cap { font-family:var(--mono); font-size:.68rem; letter-spacing:.09em;
+    text-transform:uppercase; color:var(--faint); margin:0 0 7px;
+    font-weight:500; }
+  .side .cap:not(:first-child) { margin-top:20px; }
+  table.bn { width:100%; border-collapse:collapse; font-size:.88rem; }
+  table.bn th { text-align:left; font-weight:400; color:var(--ink-soft);
+    padding:5px 9px 5px 0; }
+  table.bn td { padding:5px 9px 5px 0;
+    border-bottom:1px solid var(--rule-soft); vertical-align:top; }
+  table.bn td.bl { font-family:var(--mono);
+    font-variant-numeric:tabular-nums; white-space:nowrap; }
+  table.bn td:nth-child(3) { color:var(--ink-soft); font-size:.9em; }
+  .gain { color:var(--good); } .lose { color:var(--lose); }
+  .sig { padding:11px 13px; margin:0 0 13px; font-size:.92rem;
+    border-left:3px solid var(--rule); background:var(--sunk); }
+  .sig.hot { border-left-color:var(--good); background:var(--good-bg); }
+  .sig.warm { border-left-color:var(--accent); }
+  .sig.cool { border-left-color:var(--rule); }
+  .sig b { color:var(--ink); }
+  table.lx { width:100%; border-collapse:collapse; font-size:.88rem;
+    margin:14px 0; }
+  table.lx th { text-align:left; font-family:var(--mono); font-size:.65rem;
+    letter-spacing:.07em; text-transform:uppercase; color:var(--faint);
+    font-weight:500; padding:0 10px 7px 0;
+    border-bottom:1px solid var(--rule); }
+  table.lx th.n, table.lx td.n { text-align:right; font-family:var(--mono);
+    font-variant-numeric:tabular-nums; white-space:nowrap; }
+  table.lx td { padding:7px 10px 7px 0;
+    border-bottom:1px solid var(--rule-soft); vertical-align:top; }
+  table.lx tr.keep td { background:var(--good-bg); }
+  table.lx tr.keep td:first-child { color:var(--good); }
+  table.lx tr.dead td:first-child { color:var(--faint); }
+  .scroll { overflow-x:auto; }
+  .flow { margin:.45rem 0 0; font-size:.86rem; line-height:1.5; }
+  .ok-pill, .warn-pill { font-family:var(--mono); font-size:.66rem;
+    padding:1px 5px; border-radius:2px; white-space:nowrap;
+    display:inline-block; margin-top:3px; }
+  .ok-pill { background:var(--good-bg); color:var(--good); }
+  .warn-pill { background:var(--warn-bg); color:var(--warn); }
+  .ml { font-family:var(--mono); font-size:.9rem; margin:0;
+    font-variant-numeric:tabular-nums; }
+  .ours, .eng { font-size:.9rem; margin:0 0 9px; color:var(--ink-soft);
+    max-width:none; }
+  .ours b, .eng b { color:var(--ink); }
+
+  .ogrid { display:grid; gap:14px;
+    grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
+  .ogame { background:var(--surface); border:1px solid var(--rule);
+    padding:16px 17px; }
+  .ogame.good { border-color:var(--good); border-width:2px; }
+  .ogame header { display:flex; align-items:baseline; gap:10px;
+    margin-bottom:7px; flex-wrap:wrap; }
+  .ogame .sp { font-family:var(--mono); font-size:.64rem;
+    letter-spacing:.1em; color:var(--accent); border:1px solid var(--accent);
+    padding:1px 5px; }
+  .ogame h4 { font-family:var(--disp); font-size:1.12rem; font-weight:600;
+    margin:0; }
+  .ogame .at { color:var(--faint); font-weight:400; font-size:.8em; }
+  .oline { font-size:.9rem; margin:0 0 7px; color:var(--ink-soft);
+    max-width:none; }
+  .oline b { color:var(--ink); }
+  .opick { font-size:.9rem; margin:0 0 7px; max-width:none; }
+  .onote { font-size:.88rem; color:var(--ink-soft); margin:0;
+    max-width:none; }
+
+  footer { border-top:2px solid var(--ink); margin-top:40px;
+    padding-block:18px 44px; font-size:.82rem; color:var(--faint);
+    font-family:var(--mono); }
+  footer p { max-width:84ch; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="top">
+  <p class="eyebrow">Sweat Stats &middot; factor doc</p>
+  <h1>NBA factors &mdash; 2026-12-23</h1>
+  <p class="dek">15 game(s). Built 13:15 UTC. Every number on this page comes from a query made in this build &mdash; none of it is stored prose.</p>
+</header>
+<h2>What is measured, and what is not</h2>
+<p>Form, against-the-spread and over/under records below are rebuilt from <b>final scores only</b>, counting games strictly before 2026-12-23, so they cannot contain the game they describe.</p>
+<p class="warn">The factor columns are a different matter. They are season-to-date aggregates that get rewritten, so a factor can only be graded against a snapshot frozen BEFORE tip. The record below states how much of it is clean.</p>
+<p><b>Clean graded games: 102</b> from pre-tip snapshots on 2026-12-07, 2026-12-08, 2026-12-10, 2026-12-11, 2026-12-12, 2026-12-13, 2026-12-14, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-19, 2026-12-20, 2026-12-21, 2026-12-22.</p>
+<div class="scroll">
+<table class="lx">
+  <thead><tr><th>factor</th><th class="n">market</th><th class="n">W-L</th><th class="n">hit</th><th class="n">z</th><th class="n">&plusmn;2SE</th><th class="n">n</th><th class="n">clean n</th><th class="n">nights</th></tr></thead>
+  <tbody>
+    <tr class=""><td>BASELINE home side</td><td class="n">side</td><td class="n">44-58</td><td class="n">43.1%</td><td class="n">-1.39</td><td class="n">&plusmn;9.8</td><td class="n">102</td><td class="n">102</td><td class="n">15</td></tr>
+    <tr class="dead"><td>NBA feed SOR gap</td><td class="n">side</td><td class="n">42-60</td><td class="n">41.2%</td><td class="n">-1.78</td><td class="n">&plusmn;9.7</td><td class="n">102</td><td class="n">102</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA feed SOS gap</td><td class="n">side</td><td class="n">49-53</td><td class="n">48.0%</td><td class="n">-0.40</td><td class="n">&plusmn;9.9</td><td class="n">102</td><td class="n">102</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA injury impact</td><td class="n">side</td><td class="n">52-50</td><td class="n">51.0%</td><td class="n">+0.20</td><td class="n">&plusmn;9.9</td><td class="n">102</td><td class="n">102</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA net rating gap</td><td class="n">side</td><td class="n">46-56</td><td class="n">45.1%</td><td class="n">-0.99</td><td class="n">&plusmn;9.9</td><td class="n">102</td><td class="n">102</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA turnovers forced</td><td class="n">side</td><td class="n">50-52</td><td class="n">49.0%</td><td class="n">-0.20</td><td class="n">&plusmn;9.9</td><td class="n">102</td><td class="n">102</td><td class="n">15</td></tr>
+    <tr class=""><td>BASELINE over</td><td class="n">total</td><td class="n">50-51</td><td class="n">49.5%</td><td class="n">-0.10</td><td class="n">&plusmn;9.9</td><td class="n">101</td><td class="n">101</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA defence rating gap</td><td class="n">side</td><td class="n">49-52</td><td class="n">48.5%</td><td class="n">-0.30</td><td class="n">&plusmn;9.9</td><td class="n">101</td><td class="n">101</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA eFG defence</td><td class="n">side</td><td class="n">47-54</td><td class="n">46.5%</td><td class="n">-0.70</td><td class="n">&plusmn;9.9</td><td class="n">101</td><td class="n">101</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA offence rating gap</td><td class="n">side</td><td class="n">44-57</td><td class="n">43.6%</td><td class="n">-1.29</td><td class="n">&plusmn;9.9</td><td class="n">101</td><td class="n">101</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA turnover edge</td><td class="n">side</td><td class="n">49-52</td><td class="n">48.5%</td><td class="n">-0.30</td><td class="n">&plusmn;9.9</td><td class="n">101</td><td class="n">101</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA FT-rate edge</td><td class="n">side</td><td class="n">52-48</td><td class="n">52.0%</td><td class="n">+0.40</td><td class="n">&plusmn;10.0</td><td class="n">100</td><td class="n">100</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA off-reb edge</td><td class="n">side</td><td class="n">47-52</td><td class="n">47.5%</td><td class="n">-0.50</td><td class="n">&plusmn;10.0</td><td class="n">99</td><td class="n">99</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA own eFG gap</td><td class="n">side</td><td class="n">42-55</td><td class="n">43.3%</td><td class="n">-1.32</td><td class="n">&plusmn;10.1</td><td class="n">97</td><td class="n">97</td><td class="n">14</td></tr>
+    <tr class=""><td>BASELINE dog side</td><td class="n">side</td><td class="n">47-46</td><td class="n">50.5%</td><td class="n">+0.10</td><td class="n">&plusmn;10.4</td><td class="n">93</td><td class="n">93</td><td class="n">15</td></tr>
+    <tr class=""><td>NBA defence both teams</td><td class="n">total</td><td class="n">35-44</td><td class="n">44.3%</td><td class="n">-1.01</td><td class="n">&plusmn;11.2</td><td class="n">79</td><td class="n">79</td><td class="n">8</td></tr>
+    <tr class=""><td>NBA pace both teams</td><td class="n">total</td><td class="n">36-43</td><td class="n">45.6%</td><td class="n">-0.79</td><td class="n">&plusmn;11.2</td><td class="n">79</td><td class="n">79</td><td class="n">8</td></tr>
+    <tr class=""><td>NBA offence both teams</td><td class="n">total</td><td class="n">37-40</td><td class="n">48.1%</td><td class="n">-0.34</td><td class="n">&plusmn;11.4</td><td class="n">77</td><td class="n">77</td><td class="n">8</td></tr>
+    <tr class=""><td>NBA rest edge</td><td class="n">side</td><td class="n">24-21</td><td class="n">53.3%</td><td class="n">+0.45</td><td class="n">&plusmn;14.9</td><td class="n">45</td><td class="n">45</td><td class="n">13</td></tr>
+    <tr class=""><td>NBA back-to-back edge</td><td class="n">side</td><td class="n">12-9</td><td class="n">57.1%</td><td class="n">+0.65</td><td class="n">&plusmn;21.6</td><td class="n">21</td><td class="n">21</td><td class="n">6</td></tr>
+  </tbody>
+</table>
+</div>
+<h2>Conventions this page depends on</h2>
+<p><code>close_spread</code> is a <b>home handicap</b>: home covers when (home &minus; away) + close_spread &gt; 0. Validated against the stored result on <b>2,736 of 2,736</b> NBA games. <code>projected_spread</code> is <b>also</b> a home handicap &mdash; NBA is the only sport storing it that way &mdash; so our number against the market is <code>cs &minus; ps</code>, computed by the one shared function rather than inline.</p>
+<h2>All 15 games</h2>
+  <article class="game">
+    <header>
+      <span class="tip">7:00pm ET</span>
+      <h3>Detroit Pistons <span class="at">at</span> Atlanta Hawks</h3>
+    </header>
+
+    <p class="mkt"><b>Atlanta Hawks -2.5</b> (Detroit Pistons +2.5). has not moved off 2.5. Total is 219.5.</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Detroit Pistons<span class="q2">away</span></th>
+            <th>Atlanta Hawks<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td class="win">0.542</td><td>0.522</td><td class="who">Detroit Pistons <span class="gm">gap 0.02</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td class="win">0.517</td><td>0.539</td><td class="who">Detroit Pistons <span class="gm">gap 0.022</span></td></tr>
+            <tr><th>Free-throw rate</th><td class="win">0.209</td><td>0.175</td><td class="who">Detroit Pistons <span class="gm">gap 0.034</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td>0.129</td><td class="win">0.126</td><td class="who">Atlanta Hawks <span class="gm">gap 0.003</span></td></tr>
+            <tr><th>Turnovers forced</th><td>0.152</td><td>0.152</td><td class="who"><span class="gm">gap 0</span></td></tr>
+            <tr><th>Offensive rebound%</th><td>0.252</td><td class="win">0.289</td><td class="who">Atlanta Hawks <span class="gm">gap 0.037</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td>112</td><td class="win">115.1</td><td class="who">Atlanta Hawks <span class="gm">gap 3.1</span></td></tr>
+            <tr><th>Defensive rating</th><td class="win">108</td><td>112.6</td><td class="who">Detroit Pistons <span class="gm">gap 4.6</span></td></tr>
+            <tr><th>Net rating</th><td class="win">4</td><td>2.5</td><td class="who">Detroit Pistons <span class="gm">gap 1.5</span></td></tr>
+            <tr><th>Pace</th><td>96.1</td><td>100.1</td><td class="who"><span class="gm">gap 4</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>1</td><td class="win">3</td><td class="who">Atlanta Hawks <span class="gm">gap 2</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td class="win">39.5</td><td>57.6</td><td class="who">Detroit Pistons <span class="gm">gap 18.1</span></td></tr>
+            <tr><th>Strength of schedule</th><td>0.152</td><td class="win">0.245</td><td class="who">Atlanta Hawks <span class="gm">gap 0.093</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>yes</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Detroit Pistons +110 &nbsp;&middot;&nbsp; Atlanta Hawks -130</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>1.1 points toward Atlanta Hawks</b> versus the market.</p>
+        <p class="ours">We project <b>229.8</b> total against a market 219.5 &mdash; 10.3 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Detroit Pistons</th><th>Atlanta Hawks</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">20-13</td><td>21-12</td></tr>
+          <tr><th>Against the spread</th><td class="bl">18-12</td><td>15-13</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">17-13</td><td>12-16</td></tr>
+          <tr><th>Points scored</th><td class="bl">112.4 <span class="gm">33 gm</span></td><td>115.1 <span class="gm">33 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">108.3 <span class="gm">33 gm</span></td><td>112.6 <span class="gm">33 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Atlanta Hawks -1.5 at ? (-109); Detroit Pistons +2.5 at ? (-117); Over +219 at ? (-110); Under +219.5 at ? (-107).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Atlanta Hawks &middot; 53% of handle &middot; 54% of tickets &middot; <b>divergence -1</b>. <b>total</b> &middot; money on Over &middot; 83% of handle &middot; 79% of tickets &middot; <b>divergence +4</b>. <b>ML</b> &middot; money on Atlanta Hawks &middot; 55% of handle &middot; 60% of tickets &middot; <b>divergence -5</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Atlanta Hawks ML</b> &mdash; COVERAGE, conviction 63. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">7:00pm ET</span>
+      <h3>Charlotte Hornets <span class="at">at</span> Orlando Magic</h3>
+    </header>
+
+    <p class="mkt"><b>Orlando Magic -3.5</b> (Charlotte Hornets +3.5). opened at 2.5, moved toward Orlando Magic. Total is 208.5 (opened 206.5).</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Charlotte Hornets<span class="q2">away</span></th>
+            <th>Orlando Magic<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td>0.507</td><td class="win">0.541</td><td class="who">Orlando Magic <span class="gm">gap 0.034</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td>0.551</td><td class="win">0.532</td><td class="who">Orlando Magic <span class="gm">gap 0.019</span></td></tr>
+            <tr><th>Free-throw rate</th><td>0.189</td><td class="win">0.205</td><td class="who">Orlando Magic <span class="gm">gap 0.016</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td>0.154</td><td class="win">0.142</td><td class="who">Orlando Magic <span class="gm">gap 0.012</span></td></tr>
+            <tr><th>Turnovers forced</th><td>0.128</td><td class="win">0.129</td><td class="who">Orlando Magic <span class="gm">gap 0.001</span></td></tr>
+            <tr><th>Offensive rebound%</th><td class="win">0.335</td><td>0.283</td><td class="who">Charlotte Hornets <span class="gm">gap 0.052</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td>103</td><td class="win">111.2</td><td class="who">Orlando Magic <span class="gm">gap 8.2</span></td></tr>
+            <tr><th>Defensive rating</th><td class="win">108.8</td><td>109.6</td><td class="who">Charlotte Hornets <span class="gm">gap 0.8</span></td></tr>
+            <tr><th>Net rating</th><td>-5.8</td><td class="win">1.6</td><td class="who">Orlando Magic <span class="gm">gap 7.4</span></td></tr>
+            <tr><th>Pace</th><td>93.3</td><td>95.8</td><td class="who"><span class="gm">gap 2.5</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>2</td><td>2</td><td class="who"><span class="gm">gap 0</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td class="win">27.2</td><td>55</td><td class="who">Charlotte Hornets <span class="gm">gap 27.8</span></td></tr>
+            <tr><th>Strength of schedule</th><td class="win">-0.186</td><td>-0.82</td><td class="who">Charlotte Hornets <span class="gm">gap 0.634</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>no</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Charlotte Hornets +129 &nbsp;&middot;&nbsp; Orlando Magic -154</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>5.1 points toward Orlando Magic</b> versus the market.</p>
+        <p class="ours">We project <b>220.9</b> total against a market 208.5 &mdash; 12.4 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Charlotte Hornets</th><th>Orlando Magic</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">11-21</td><td>18-14</td></tr>
+          <tr><th>Against the spread</th><td class="bl">15-13</td><td>12-16</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">12-16</td><td>13-15</td></tr>
+          <tr><th>Points scored</th><td class="bl">103.0 <span class="gm">32 gm</span></td><td>111.2 <span class="gm">32 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">108.8 <span class="gm">32 gm</span></td><td>109.6 <span class="gm">32 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Orlando Magic -2.5 at ? (-115); Charlotte Hornets +3.5 at ? (-114); Over +207.5 at ? (-110); Under +208.5 at ? (-108).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Orlando Magic &middot; 53% of handle &middot; 60% of tickets &middot; <b>divergence -7</b>. <b>total</b> &middot; money on Over &middot; 89% of handle &middot; 85% of tickets &middot; <b>divergence +4</b>. <b>ML</b> &middot; money on Orlando Magic &middot; 59% of handle &middot; 76% of tickets &middot; <b>divergence -17</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Over 206.5</b> &mdash; COVERAGE, conviction 86. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">7:00pm ET</span>
+      <h3>Cleveland Cavaliers <span class="at">at</span> Washington Wizards</h3>
+    </header>
+
+    <p class="mkt"><b>Cleveland Cavaliers -7.5</b> (Washington Wizards +7.5). has not moved off 7.5. Total is 227.5.</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Cleveland Cavaliers<span class="q2">away</span></th>
+            <th>Washington Wizards<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td class="win">0.549</td><td>0.521</td><td class="who">Cleveland Cavaliers <span class="gm">gap 0.028</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td>0.55</td><td class="win">0.538</td><td class="who">Washington Wizards <span class="gm">gap 0.012</span></td></tr>
+            <tr><th>Free-throw rate</th><td>0.212</td><td class="win">0.228</td><td class="who">Washington Wizards <span class="gm">gap 0.016</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td>0.128</td><td>0.128</td><td class="who"><span class="gm">gap 0</span></td></tr>
+            <tr><th>Turnovers forced</th><td class="win">0.121</td><td>0.118</td><td class="who">Cleveland Cavaliers <span class="gm">gap 0.003</span></td></tr>
+            <tr><th>Offensive rebound%</th><td class="win">0.259</td><td>0.237</td><td class="who">Cleveland Cavaliers <span class="gm">gap 0.022</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td class="win">115.1</td><td>109.3</td><td class="who">Cleveland Cavaliers <span class="gm">gap 5.8</span></td></tr>
+            <tr><th>Defensive rating</th><td>117.3</td><td class="win">115</td><td class="who">Washington Wizards <span class="gm">gap 2.3</span></td></tr>
+            <tr><th>Net rating</th><td class="win">-2.2</td><td>-5.7</td><td class="who">Cleveland Cavaliers <span class="gm">gap 3.5</span></td></tr>
+            <tr><th>Pace</th><td>98.6</td><td>97.4</td><td class="who"><span class="gm">gap 1.2</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td class="win">2</td><td>1</td><td class="who">Cleveland Cavaliers <span class="gm">gap 1</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td class="win">5.4</td><td>23.7</td><td class="who">Cleveland Cavaliers <span class="gm">gap 18.3</span></td></tr>
+            <tr><th>Strength of schedule</th><td>0.071</td><td class="win">0.311</td><td class="who">Washington Wizards <span class="gm">gap 0.24</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>no</td><td>yes</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Cleveland Cavaliers -308 &nbsp;&middot;&nbsp; Washington Wizards +250</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>4.3 points toward Washington Wizards</b> versus the market.</p>
+        <p class="ours">We project <b>232.0</b> total against a market 227.5 &mdash; 4.5 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Cleveland Cavaliers</th><th>Washington Wizards</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">14-19</td><td>13-21</td></tr>
+          <tr><th>Against the spread</th><td class="bl">11-19</td><td>17-13</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">14-16</td><td>11-19</td></tr>
+          <tr><th>Points scored</th><td class="bl">115.1 <span class="gm">33 gm</span></td><td>109.3 <span class="gm">34 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">117.3 <span class="gm">33 gm</span></td><td>114.6 <span class="gm">34 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Washington Wizards +7.5 at ? (-105); Cleveland Cavaliers -7.5 at ? (-106); Over +227.5 at ? (-106); Under +227.5 at ? (-107).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Washington Wizards &middot; 62% of handle &middot; 64% of tickets &middot; <b>divergence -2</b>. <b>total</b> &middot; money on Over &middot; 68% of handle &middot; 59% of tickets &middot; <b>divergence +9</b>. <b>ML</b> &middot; money on Cleveland Cavaliers &middot; 73% of handle &middot; 86% of tickets &middot; <b>divergence -13</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Washington Wizards +7.5</b> &mdash; COVERAGE, conviction 85. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">7:30pm ET</span>
+      <h3>Portland Trail Blazers <span class="at">at</span> Boston Celtics</h3>
+    </header>
+
+    <p class="mkt"><b>Boston Celtics -9.5</b> (Portland Trail Blazers +9.5). has not moved off 9.5. Total is 215.5 (opened 217.5).</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Portland Trail Blazers<span class="q2">away</span></th>
+            <th>Boston Celtics<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td>0.529</td><td class="win">0.552</td><td class="who">Boston Celtics <span class="gm">gap 0.023</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td>0.51</td><td>0.51</td><td class="who"><span class="gm">gap 0</span></td></tr>
+            <tr><th>Free-throw rate</th><td class="win">0.227</td><td>0.187</td><td class="who">Portland Trail Blazers <span class="gm">gap 0.04</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td>0.141</td><td class="win">0.132</td><td class="who">Boston Celtics <span class="gm">gap 0.009</span></td></tr>
+            <tr><th>Turnovers forced</th><td>0.125</td><td class="win">0.148</td><td class="who">Boston Celtics <span class="gm">gap 0.023</span></td></tr>
+            <tr><th>Offensive rebound%</th><td class="win">0.298</td><td>0.296</td><td class="who">Portland Trail Blazers <span class="gm">gap 0.002</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td>113.7</td><td class="win">114.8</td><td class="who">Boston Celtics <span class="gm">gap 1.1</span></td></tr>
+            <tr><th>Defensive rating</th><td>109.5</td><td class="win">104.3</td><td class="who">Boston Celtics <span class="gm">gap 5.2</span></td></tr>
+            <tr><th>Net rating</th><td>4.2</td><td class="win">10.5</td><td class="who">Boston Celtics <span class="gm">gap 6.3</span></td></tr>
+            <tr><th>Pace</th><td>98.7</td><td>96</td><td class="who"><span class="gm">gap 2.7</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>2</td><td class="win">3</td><td class="who">Boston Celtics <span class="gm">gap 1</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td>43.4</td><td class="win">0</td><td class="who">Boston Celtics <span class="gm">gap 43.4</span></td></tr>
+            <tr><th>Strength of schedule</th><td class="win">0.215</td><td>-0.549</td><td class="who">Portland Trail Blazers <span class="gm">gap 0.764</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>no</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Portland Trail Blazers +317 &nbsp;&middot;&nbsp; Boston Celtics -403</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>0.2 points toward Boston Celtics</b> versus the market.</p>
+        <p class="ours">We project <b>224.1</b> total against a market 215.5 &mdash; 8.6 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Portland Trail Blazers</th><th>Boston Celtics</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">20-13</td><td>26-8</td></tr>
+          <tr><th>Against the spread</th><td class="bl">15-14</td><td>14-16</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">12-17</td><td>14-16</td></tr>
+          <tr><th>Points scored</th><td class="bl">113.7 <span class="gm">33 gm</span></td><td>114.8 <span class="gm">34 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">109.5 <span class="gm">33 gm</span></td><td>104.3 <span class="gm">34 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Boston Celtics -9.5 at ? (-112); Portland Trail Blazers +10 at ? (-110); Over +215.5 at ? (-110); Under +218.5 at ? (-115).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Boston Celtics &middot; 66% of handle &middot; 54% of tickets &middot; <b>divergence +12</b>. <b>total</b> &middot; money on Over &middot; 87% of handle &middot; 85% of tickets &middot; <b>divergence +2</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Boston Celtics -9.5</b> &mdash; PASS, conviction 61. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">7:30pm ET</span>
+      <h3>San Antonio Spurs <span class="at">at</span> Brooklyn Nets</h3>
+    </header>
+
+    <p class="mkt"><b>San Antonio Spurs -11.5</b> (Brooklyn Nets +11.5). has not moved off 11.5. Total is 216.5.</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>San Antonio Spurs<span class="q2">away</span></th>
+            <th>Brooklyn Nets<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td>0.534</td><td class="win">0.542</td><td class="who">Brooklyn Nets <span class="gm">gap 0.008</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td class="win">0.511</td><td>0.55</td><td class="who">San Antonio Spurs <span class="gm">gap 0.039</span></td></tr>
+            <tr><th>Free-throw rate</th><td>0.224</td><td class="win">0.236</td><td class="who">Brooklyn Nets <span class="gm">gap 0.012</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td class="win">0.114</td><td>0.155</td><td class="who">San Antonio Spurs <span class="gm">gap 0.041</span></td></tr>
+            <tr><th>Turnovers forced</th><td>0.13</td><td class="win">0.133</td><td class="who">Brooklyn Nets <span class="gm">gap 0.003</span></td></tr>
+            <tr><th>Offensive rebound%</th><td class="win">0.276</td><td>0.275</td><td class="who">San Antonio Spurs <span class="gm">gap 0.001</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td class="win">115.1</td><td>112.2</td><td class="who">San Antonio Spurs <span class="gm">gap 2.9</span></td></tr>
+            <tr><th>Defensive rating</th><td class="win">106.2</td><td>115</td><td class="who">San Antonio Spurs <span class="gm">gap 8.8</span></td></tr>
+            <tr><th>Net rating</th><td class="win">8.9</td><td>-2.8</td><td class="who">San Antonio Spurs <span class="gm">gap 11.7</span></td></tr>
+            <tr><th>Pace</th><td>98</td><td>96.9</td><td class="who"><span class="gm">gap 1.1</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>2</td><td>2</td><td class="who"><span class="gm">gap 0</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td>20.8</td><td class="win">12.8</td><td class="who">Brooklyn Nets <span class="gm">gap 8</span></td></tr>
+            <tr><th>Strength of schedule</th><td>-0.917</td><td class="win">0.068</td><td class="who">Brooklyn Nets <span class="gm">gap 0.985</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>no</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">San Antonio Spurs -515 &nbsp;&middot;&nbsp; Brooklyn Nets +392</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>2.8 points toward Brooklyn Nets</b> versus the market.</p>
+        <p class="ours">We project <b>224.6</b> total against a market 216.5 &mdash; 8.1 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">San Antonio Spurs</th><th>Brooklyn Nets</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">27-10</td><td>14-19</td></tr>
+          <tr><th>Against the spread</th><td class="bl">14-18</td><td>18-11</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">11-21</td><td>18-11</td></tr>
+          <tr><th>Points scored</th><td class="bl">115.1 <span class="gm">37 gm</span></td><td>112.2 <span class="gm">33 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">106.2 <span class="gm">37 gm</span></td><td>115.0 <span class="gm">33 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Brooklyn Nets +11.5 at ? (-110); San Antonio Spurs -11 at ? (-106); Over +216.5 at ? (-107); Under +216.5 at ? (-107).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Brooklyn Nets &middot; 59% of handle &middot; 54% of tickets &middot; <b>divergence +5</b>. <b>total</b> &middot; money on Over &middot; 61% of handle &middot; 85% of tickets &middot; <b>divergence -24</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Over 216.5</b> &mdash; COVERAGE, conviction 73. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">7:30pm ET</span>
+      <h3>Chicago Bulls <span class="at">at</span> Miami Heat</h3>
+    </header>
+
+    <p class="mkt"><b>Miami Heat -8.5</b> (Chicago Bulls +8.5). opened at 7.5, moved toward Miami Heat. Total is 237.5 (opened 234.5).</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Chicago Bulls<span class="q2">away</span></th>
+            <th>Miami Heat<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td>0.541</td><td class="win">0.555</td><td class="who">Miami Heat <span class="gm">gap 0.014</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td class="win">0.543</td><td>0.546</td><td class="who">Chicago Bulls <span class="gm">gap 0.003</span></td></tr>
+            <tr><th>Free-throw rate</th><td>0.213</td><td class="win">0.24</td><td class="who">Miami Heat <span class="gm">gap 0.027</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td>0.14</td><td class="win">0.127</td><td class="who">Miami Heat <span class="gm">gap 0.013</span></td></tr>
+            <tr><th>Turnovers forced</th><td>0.128</td><td class="win">0.139</td><td class="who">Miami Heat <span class="gm">gap 0.011</span></td></tr>
+            <tr><th>Offensive rebound%</th><td class="win">0.266</td><td>0.255</td><td class="who">Chicago Bulls <span class="gm">gap 0.011</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td>116</td><td class="win">120.1</td><td class="who">Miami Heat <span class="gm">gap 4.1</span></td></tr>
+            <tr><th>Defensive rating</th><td>118.5</td><td class="win">116.8</td><td class="who">Miami Heat <span class="gm">gap 1.7</span></td></tr>
+            <tr><th>Net rating</th><td>-2.5</td><td class="win">3.3</td><td class="who">Miami Heat <span class="gm">gap 5.8</span></td></tr>
+            <tr><th>Pace</th><td>100.5</td><td>101.1</td><td class="who"><span class="gm">gap 0.6</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>2</td><td>2</td><td class="who"><span class="gm">gap 0</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td>30.4</td><td class="win">0</td><td class="who">Miami Heat <span class="gm">gap 30.4</span></td></tr>
+            <tr><th>Strength of schedule</th><td class="win">0.379</td><td>-0.693</td><td class="who">Chicago Bulls <span class="gm">gap 1.072</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>no</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Chicago Bulls +276 &nbsp;&middot;&nbsp; Miami Heat -345</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>1.6 points toward Miami Heat</b> versus the market.</p>
+        <p class="ours">We project <b>233.9</b> total against a market 237.5 &mdash; 3.6 toward the <b>under</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Chicago Bulls</th><th>Miami Heat</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">15-19</td><td>23-11</td></tr>
+          <tr><th>Against the spread</th><td class="bl">18-10</td><td>10-20</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">12-16</td><td>13-17</td></tr>
+          <tr><th>Points scored</th><td class="bl">116.0 <span class="gm">34 gm</span></td><td>120.1 <span class="gm">34 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">118.5 <span class="gm">34 gm</span></td><td>116.8 <span class="gm">34 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Miami Heat -8.5 at ? (-110); Chicago Bulls +9 at ? (-106); Over +236.5 at ? (-110); Under +237.5 at ? (-107).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Miami Heat &middot; 55% of handle &middot; 48% of tickets &middot; <b>divergence +7</b>. <b>total</b> &middot; money on Under &middot; 50% of handle &middot; 57% of tickets &middot; <b>divergence -7</b>. <b>ML</b> &middot; money on Miami Heat &middot; 86% of handle &middot; 88% of tickets &middot; <b>divergence -2</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Miami Heat -8.5</b> &mdash; COVERAGE, conviction 62. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">7:30pm ET</span>
+      <h3>Utah Jazz <span class="at">at</span> New York Knicks</h3>
+    </header>
+
+    <p class="mkt"><b>New York Knicks -6.5</b> (Utah Jazz +6.5). has not moved off 6.5. Total is 223.5.</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Utah Jazz<span class="q2">away</span></th>
+            <th>New York Knicks<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td class="win">0.538</td><td>0.531</td><td class="who">Utah Jazz <span class="gm">gap 0.007</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td>0.536</td><td class="win">0.52</td><td class="who">New York Knicks <span class="gm">gap 0.016</span></td></tr>
+            <tr><th>Free-throw rate</th><td class="win">0.216</td><td>0.183</td><td class="who">Utah Jazz <span class="gm">gap 0.033</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td>0.153</td><td class="win">0.126</td><td class="who">New York Knicks <span class="gm">gap 0.027</span></td></tr>
+            <tr><th>Turnovers forced</th><td>0.12</td><td class="win">0.121</td><td class="who">New York Knicks <span class="gm">gap 0.001</span></td></tr>
+            <tr><th>Offensive rebound%</th><td>0.253</td><td class="win">0.267</td><td class="who">New York Knicks <span class="gm">gap 0.014</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td class="win">111.2</td><td>108.6</td><td class="who">Utah Jazz <span class="gm">gap 2.6</span></td></tr>
+            <tr><th>Defensive rating</th><td>117.1</td><td class="win">109.2</td><td class="who">New York Knicks <span class="gm">gap 7.9</span></td></tr>
+            <tr><th>Net rating</th><td>-5.9</td><td class="win">-0.6</td><td class="who">New York Knicks <span class="gm">gap 5.3</span></td></tr>
+            <tr><th>Pace</th><td>99.7</td><td>95.3</td><td class="who"><span class="gm">gap 4.4</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td class="win">3</td><td>2</td><td class="who">Utah Jazz <span class="gm">gap 1</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td class="win">19.9</td><td>26.3</td><td class="who">Utah Jazz <span class="gm">gap 6.4</span></td></tr>
+            <tr><th>Strength of schedule</th><td class="win">1.598</td><td>-0.704</td><td class="who">Utah Jazz <span class="gm">gap 2.302</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>no</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Utah Jazz +217 &nbsp;&middot;&nbsp; New York Knicks -265</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>8.9 points toward New York Knicks</b> versus the market.</p>
+        <p class="ours">We project <b>230.5</b> total against a market 223.5 &mdash; 7.0 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Utah Jazz</th><th>New York Knicks</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">9-24</td><td>16-18</td></tr>
+          <tr><th>Against the spread</th><td class="bl">14-16</td><td>13-17</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">14-16</td><td>10-20</td></tr>
+          <tr><th>Points scored</th><td class="bl">111.2 <span class="gm">33 gm</span></td><td>108.6 <span class="gm">34 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">117.1 <span class="gm">33 gm</span></td><td>109.2 <span class="gm">34 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">New York Knicks -6.5 at ? (-118); Utah Jazz +7.5 at ? (-114); Over +222.5 at ? (-114); Under +224.5 at ? (-110).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Utah Jazz &middot; 63% of handle &middot; 58% of tickets &middot; <b>divergence +5</b>. <b>total</b> &middot; money on Over &middot; 80% of handle &middot; 60% of tickets &middot; <b>divergence +20</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>New York Knicks -8</b> &mdash; COVERAGE, conviction 83. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">7:30pm ET</span>
+      <h3>Houston Rockets <span class="at">at</span> Philadelphia 76ers</h3>
+    </header>
+
+    <p class="mkt"><b>Houston Rockets -6.5</b> (Philadelphia 76ers +6.5). opened at 5.5, moved toward Houston Rockets. Total is 224.5.</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Houston Rockets<span class="q2">away</span></th>
+            <th>Philadelphia 76ers<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td class="win">0.563</td><td>0.525</td><td class="who">Houston Rockets <span class="gm">gap 0.038</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td class="win">0.526</td><td>0.545</td><td class="who">Houston Rockets <span class="gm">gap 0.019</span></td></tr>
+            <tr><th>Free-throw rate</th><td>0.23</td><td class="win">0.233</td><td class="who">Philadelphia 76ers <span class="gm">gap 0.003</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td>0.129</td><td class="win">0.11</td><td class="who">Philadelphia 76ers <span class="gm">gap 0.019</span></td></tr>
+            <tr><th>Turnovers forced</th><td>0.128</td><td class="win">0.131</td><td class="who">Philadelphia 76ers <span class="gm">gap 0.003</span></td></tr>
+            <tr><th>Offensive rebound%</th><td class="win">0.317</td><td>0.223</td><td class="who">Houston Rockets <span class="gm">gap 0.094</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td class="win">118.4</td><td>111.1</td><td class="who">Houston Rockets <span class="gm">gap 7.3</span></td></tr>
+            <tr><th>Defensive rating</th><td class="win">109.8</td><td>112.9</td><td class="who">Houston Rockets <span class="gm">gap 3.1</span></td></tr>
+            <tr><th>Net rating</th><td class="win">8.6</td><td>-1.8</td><td class="who">Houston Rockets <span class="gm">gap 10.4</span></td></tr>
+            <tr><th>Pace</th><td>97.1</td><td>97.2</td><td class="who"><span class="gm">gap 0.1</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td class="win">3</td><td>2</td><td class="who">Houston Rockets <span class="gm">gap 1</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td class="win">14.6</td><td>39.1</td><td class="who">Houston Rockets <span class="gm">gap 24.5</span></td></tr>
+            <tr><th>Strength of schedule</th><td>-0.005</td><td class="win">0.113</td><td class="who">Philadelphia 76ers <span class="gm">gap 0.118</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>no</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Houston Rockets -250 &nbsp;&middot;&nbsp; Philadelphia 76ers +206</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>7.9 points toward Philadelphia 76ers</b> versus the market.</p>
+        <p class="ours">We project <b>225.7</b> total against a market 224.5 &mdash; 1.2 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Houston Rockets</th><th>Philadelphia 76ers</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">23-9</td><td>20-13</td></tr>
+          <tr><th>Against the spread</th><td class="bl">17-14</td><td>13-17</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">20-11</td><td>12-18</td></tr>
+          <tr><th>Points scored</th><td class="bl">118.4 <span class="gm">32 gm</span></td><td>111.1 <span class="gm">33 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">109.8 <span class="gm">32 gm</span></td><td>112.9 <span class="gm">33 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Philadelphia 76ers +6.5 at ? (-101); Houston Rockets -6.5 at ? (-105); Over +224.5 at ? (-105); Under +225.5 at ? (-114).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Houston Rockets &middot; 65% of handle &middot; 55% of tickets &middot; <b>divergence +10</b>. <b>total</b> &middot; money on Under &middot; 51% of handle &middot; 29% of tickets &middot; <b>divergence +22</b>. <b>ML</b> &middot; money on Houston Rockets &middot; 69% of handle &middot; 77% of tickets &middot; <b>divergence -8</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Philadelphia 76ers +6.5</b> &mdash; COVERAGE, conviction 82. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">8:00pm ET</span>
+      <h3>Toronto Raptors <span class="at">at</span> Memphis Grizzlies</h3>
+    </header>
+
+    <p class="mkt"><b>Memphis Grizzlies -6.5</b> (Toronto Raptors +6.5). has not moved off 6.5. Total is 216.5.</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Toronto Raptors<span class="q2">away</span></th>
+            <th>Memphis Grizzlies<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td>0.521</td><td class="win">0.547</td><td class="who">Memphis Grizzlies <span class="gm">gap 0.026</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td>0.553</td><td class="win">0.52</td><td class="who">Memphis Grizzlies <span class="gm">gap 0.033</span></td></tr>
+            <tr><th>Free-throw rate</th><td class="win">0.217</td><td>0.211</td><td class="who">Toronto Raptors <span class="gm">gap 0.006</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td class="win">0.118</td><td>0.143</td><td class="who">Toronto Raptors <span class="gm">gap 0.025</span></td></tr>
+            <tr><th>Turnovers forced</th><td class="win">0.156</td><td>0.129</td><td class="who">Toronto Raptors <span class="gm">gap 0.027</span></td></tr>
+            <tr><th>Offensive rebound%</th><td>0.297</td><td class="win">0.303</td><td class="who">Memphis Grizzlies <span class="gm">gap 0.006</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td>113.5</td><td class="win">115</td><td class="who">Memphis Grizzlies <span class="gm">gap 1.5</span></td></tr>
+            <tr><th>Defensive rating</th><td>112.3</td><td class="win">109.1</td><td class="who">Memphis Grizzlies <span class="gm">gap 3.2</span></td></tr>
+            <tr><th>Net rating</th><td>1.2</td><td class="win">5.9</td><td class="who">Memphis Grizzlies <span class="gm">gap 4.7</span></td></tr>
+            <tr><th>Pace</th><td>96.4</td><td>97.3</td><td class="who"><span class="gm">gap 0.9</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>1</td><td class="win">2</td><td class="who">Memphis Grizzlies <span class="gm">gap 1</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td>67.7</td><td class="win">34.7</td><td class="who">Memphis Grizzlies <span class="gm">gap 33</span></td></tr>
+            <tr><th>Strength of schedule</th><td class="win">0.077</td><td>-0.776</td><td class="who">Toronto Raptors <span class="gm">gap 0.853</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>yes</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Toronto Raptors +217 &nbsp;&middot;&nbsp; Memphis Grizzlies -264</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>2.8 points toward Toronto Raptors</b> versus the market.</p>
+        <p class="ours">We project <b>230.3</b> total against a market 216.5 &mdash; 13.8 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Toronto Raptors</th><th>Memphis Grizzlies</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">14-20</td><td>23-12</td></tr>
+          <tr><th>Against the spread</th><td class="bl">12-18</td><td>20-11</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">15-15</td><td>14-17</td></tr>
+          <tr><th>Points scored</th><td class="bl">113.1 <span class="gm">34 gm</span></td><td>115.0 <span class="gm">35 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">112.2 <span class="gm">34 gm</span></td><td>109.1 <span class="gm">35 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Memphis Grizzlies -6.5 at ? (-109); Toronto Raptors +7.5 at ? (-115); Over +216.5 at ? (-110); Under +217.5 at ? (-110).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Toronto Raptors &middot; 52% of handle &middot; 45% of tickets &middot; <b>divergence +7</b>. <b>total</b> &middot; money on Over &middot; 79% of handle &middot; 81% of tickets &middot; <b>divergence -2</b>. <b>ML</b> &middot; money on Memphis Grizzlies &middot; 78% of handle &middot; 88% of tickets &middot; <b>divergence -10</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Memphis Grizzlies -6.5</b> &mdash; COVERAGE, conviction 73. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">8:00pm ET</span>
+      <h3>Minnesota Timberwolves <span class="at">at</span> Milwaukee Bucks</h3>
+    </header>
+
+    <p class="mkt"><b>Minnesota Timberwolves -10.5</b> (Milwaukee Bucks +10.5). has not moved off 10.5. Total is 228.5.</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Minnesota Timberwolves<span class="q2">away</span></th>
+            <th>Milwaukee Bucks<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td class="win">0.559</td><td>0.526</td><td class="who">Minnesota Timberwolves <span class="gm">gap 0.033</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td class="win">0.512</td><td>0.555</td><td class="who">Minnesota Timberwolves <span class="gm">gap 0.043</span></td></tr>
+            <tr><th>Free-throw rate</th><td class="win">0.193</td><td>0.179</td><td class="who">Minnesota Timberwolves <span class="gm">gap 0.014</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td class="win">0.136</td><td>0.139</td><td class="who">Minnesota Timberwolves <span class="gm">gap 0.003</span></td></tr>
+            <tr><th>Turnovers forced</th><td class="win">0.14</td><td>0.117</td><td class="who">Minnesota Timberwolves <span class="gm">gap 0.023</span></td></tr>
+            <tr><th>Offensive rebound%</th><td class="win">0.294</td><td>0.271</td><td class="who">Minnesota Timberwolves <span class="gm">gap 0.023</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td class="win">116</td><td>109.6</td><td class="who">Minnesota Timberwolves <span class="gm">gap 6.4</span></td></tr>
+            <tr><th>Defensive rating</th><td class="win">110.4</td><td>120.3</td><td class="who">Minnesota Timberwolves <span class="gm">gap 9.9</span></td></tr>
+            <tr><th>Net rating</th><td class="win">5.6</td><td>-10.7</td><td class="who">Minnesota Timberwolves <span class="gm">gap 16.3</span></td></tr>
+            <tr><th>Pace</th><td>99.4</td><td>99.1</td><td class="who"><span class="gm">gap 0.3</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>2</td><td>2</td><td class="who"><span class="gm">gap 0</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td class="win">44.2</td><td>44.8</td><td class="who">Minnesota Timberwolves <span class="gm">gap 0.6</span></td></tr>
+            <tr><th>Strength of schedule</th><td>-0.499</td><td class="win">1.297</td><td class="who">Milwaukee Bucks <span class="gm">gap 1.796</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>no</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Minnesota Timberwolves -449 &nbsp;&middot;&nbsp; Milwaukee Bucks +348</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>3.8 points toward Milwaukee Bucks</b> versus the market.</p>
+        <p class="ours">We project <b>227.5</b> total against a market 228.5 &mdash; 1.0 toward the <b>under</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Minnesota Timberwolves</th><th>Milwaukee Bucks</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">23-13</td><td>7-29</td></tr>
+          <tr><th>Against the spread</th><td class="bl">17-14</td><td>17-13</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">17-14</td><td>17-13</td></tr>
+          <tr><th>Points scored</th><td class="bl">116.0 <span class="gm">36 gm</span></td><td>109.6 <span class="gm">36 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">110.4 <span class="gm">36 gm</span></td><td>120.3 <span class="gm">36 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Milwaukee Bucks +10.5 at ? (-106); Minnesota Timberwolves -9.5 at ? (-117); Over +227.5 at ? (-115); Under +229 at ? (-110).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Minnesota Timberwolves &middot; 63% of handle &middot; 65% of tickets &middot; <b>divergence -2</b>. <b>total</b> &middot; money on Under &middot; 54% of handle &middot; 54% of tickets &middot; <b>divergence +0</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Milwaukee Bucks +10.5</b> &mdash; COVERAGE, conviction 75. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">8:00pm ET</span>
+      <h3>Oklahoma City Thunder <span class="at">at</span> New Orleans Pelicans</h3>
+    </header>
+
+    <p class="mkt"><b>New Orleans Pelicans -1.5</b> (Oklahoma City Thunder +1.5). has not moved off 1.5. Total is 227.5.</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Oklahoma City Thunder<span class="q2">away</span></th>
+            <th>New Orleans Pelicans<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td class="win">0.528</td><td>0.505</td><td class="who">Oklahoma City Thunder <span class="gm">gap 0.023</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td class="win">0.525</td><td>0.55</td><td class="who">Oklahoma City Thunder <span class="gm">gap 0.025</span></td></tr>
+            <tr><th>Free-throw rate</th><td>0.189</td><td class="win">0.273</td><td class="who">New Orleans Pelicans <span class="gm">gap 0.084</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td class="win">0.109</td><td>0.131</td><td class="who">Oklahoma City Thunder <span class="gm">gap 0.022</span></td></tr>
+            <tr><th>Turnovers forced</th><td>0.128</td><td class="win">0.138</td><td class="who">New Orleans Pelicans <span class="gm">gap 0.01</span></td></tr>
+            <tr><th>Offensive rebound%</th><td class="win">0.275</td><td>0.261</td><td class="who">Oklahoma City Thunder <span class="gm">gap 0.014</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td class="win">112.8</td><td>112.5</td><td class="who">Oklahoma City Thunder <span class="gm">gap 0.3</span></td></tr>
+            <tr><th>Defensive rating</th><td class="win">111.7</td><td>118</td><td class="who">Oklahoma City Thunder <span class="gm">gap 6.3</span></td></tr>
+            <tr><th>Net rating</th><td class="win">1.1</td><td>-5.5</td><td class="who">Oklahoma City Thunder <span class="gm">gap 6.6</span></td></tr>
+            <tr><th>Pace</th><td>97.5</td><td>99.7</td><td class="who"><span class="gm">gap 2.2</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>1</td><td class="win">2</td><td class="who">New Orleans Pelicans <span class="gm">gap 1</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td>65.4</td><td class="win">11.9</td><td class="who">New Orleans Pelicans <span class="gm">gap 53.5</span></td></tr>
+            <tr><th>Strength of schedule</th><td>-0.451</td><td class="win">-0.328</td><td class="who">New Orleans Pelicans <span class="gm">gap 0.123</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>yes</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Oklahoma City Thunder -105 &nbsp;&middot;&nbsp; New Orleans Pelicans -113</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>8.2 points toward Oklahoma City Thunder</b> versus the market.</p>
+        <p class="ours">We project <b>228.9</b> total against a market 227.5 &mdash; 1.4 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Oklahoma City Thunder</th><th>New Orleans Pelicans</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">16-18</td><td>11-24</td></tr>
+          <tr><th>Against the spread</th><td class="bl">12-17</td><td>15-16</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">19-10</td><td>21-10</td></tr>
+          <tr><th>Points scored</th><td class="bl">112.9 <span class="gm">34 gm</span></td><td>112.5 <span class="gm">35 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">112.1 <span class="gm">34 gm</span></td><td>118.0 <span class="gm">35 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">New Orleans Pelicans -1 at ? (-105); Oklahoma City Thunder +1.5 at ? (-110); Over +226.5 at ? (-110); Under +228 at ? (-110).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Oklahoma City Thunder &middot; 65% of handle &middot; 66% of tickets &middot; <b>divergence -1</b>. <b>total</b> &middot; money on Over &middot; 80% of handle &middot; 66% of tickets &middot; <b>divergence +14</b>. <b>ML</b> &middot; money on Oklahoma City Thunder &middot; 74% of handle &middot; 62% of tickets &middot; <b>divergence +12</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>New Orleans Pelicans -1.5</b> &mdash; COVERAGE, conviction 74. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">9:00pm ET</span>
+      <h3>Indiana Pacers <span class="at">at</span> Phoenix Suns</h3>
+    </header>
+
+    <p class="mkt"><b>Phoenix Suns -2.5</b> (Indiana Pacers +2.5). has not moved off 2.5. Total is 224.5 (opened 225.5).</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Indiana Pacers<span class="q2">away</span></th>
+            <th>Phoenix Suns<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td class="win">0.545</td><td>0.544</td><td class="who">Indiana Pacers <span class="gm">gap 0.001</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td class="win">0.542</td><td>0.544</td><td class="who">Indiana Pacers <span class="gm">gap 0.002</span></td></tr>
+            <tr><th>Free-throw rate</th><td class="win">0.208</td><td>0.2</td><td class="who">Indiana Pacers <span class="gm">gap 0.008</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td class="win">0.122</td><td>0.127</td><td class="who">Indiana Pacers <span class="gm">gap 0.005</span></td></tr>
+            <tr><th>Turnovers forced</th><td>0.131</td><td class="win">0.138</td><td class="who">Phoenix Suns <span class="gm">gap 0.007</span></td></tr>
+            <tr><th>Offensive rebound%</th><td>0.236</td><td class="win">0.276</td><td class="who">Phoenix Suns <span class="gm">gap 0.04</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td class="win">114.6</td><td>112.5</td><td class="who">Indiana Pacers <span class="gm">gap 2.1</span></td></tr>
+            <tr><th>Defensive rating</th><td>114.3</td><td class="win">113.8</td><td class="who">Phoenix Suns <span class="gm">gap 0.5</span></td></tr>
+            <tr><th>Net rating</th><td class="win">0.3</td><td>-1.3</td><td class="who">Indiana Pacers <span class="gm">gap 1.6</span></td></tr>
+            <tr><th>Pace</th><td>99.3</td><td>97.1</td><td class="who"><span class="gm">gap 2.2</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>2</td><td>2</td><td class="who"><span class="gm">gap 0</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td>31.1</td><td class="win">24.5</td><td class="who">Phoenix Suns <span class="gm">gap 6.6</span></td></tr>
+            <tr><th>Strength of schedule</th><td>-0.123</td><td class="win">0.161</td><td class="who">Phoenix Suns <span class="gm">gap 0.284</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>no</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Indiana Pacers +120 &nbsp;&middot;&nbsp; Phoenix Suns -143</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>6.1 points toward Phoenix Suns</b> versus the market.</p>
+        <p class="ours">We project <b>229.1</b> total against a market 224.5 &mdash; 4.6 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Indiana Pacers</th><th>Phoenix Suns</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">13-20</td><td>16-18</td></tr>
+          <tr><th>Against the spread</th><td class="bl">16-13</td><td>13-16</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">13-16</td><td>15-14</td></tr>
+          <tr><th>Points scored</th><td class="bl">114.6 <span class="gm">33 gm</span></td><td>112.5 <span class="gm">34 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">114.3 <span class="gm">33 gm</span></td><td>113.8 <span class="gm">34 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Phoenix Suns -2.5 at ? (-115); Indiana Pacers +3 at ? (-105); Over +224.5 at ? (-110); Under +225 at ? (-110).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Phoenix Suns &middot; 61% of handle &middot; 54% of tickets &middot; <b>divergence +7</b>. <b>total</b> &middot; money on Over &middot; 82% of handle &middot; 75% of tickets &middot; <b>divergence +7</b>. <b>ML</b> &middot; money on Phoenix Suns &middot; 87% of handle &middot; 76% of tickets &middot; <b>divergence +11</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Phoenix Suns -2.5</b> &mdash; COVERAGE, conviction 73. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">10:00pm ET</span>
+      <h3>Denver Nuggets <span class="at">at</span> Los Angeles Lakers</h3>
+    </header>
+
+    <p class="mkt"><b>Los Angeles Lakers -4.5</b> (Denver Nuggets +4.5). has not moved off 4.5. Total is 232.5 (opened 235.5).</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Denver Nuggets<span class="q2">away</span></th>
+            <th>Los Angeles Lakers<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td>0.549</td><td class="win">0.563</td><td class="who">Los Angeles Lakers <span class="gm">gap 0.014</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td>0.545</td><td class="win">0.538</td><td class="who">Los Angeles Lakers <span class="gm">gap 0.007</span></td></tr>
+            <tr><th>Free-throw rate</th><td>0.244</td><td class="win">0.26</td><td class="who">Los Angeles Lakers <span class="gm">gap 0.016</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td class="win">0.124</td><td>0.143</td><td class="who">Denver Nuggets <span class="gm">gap 0.019</span></td></tr>
+            <tr><th>Turnovers forced</th><td>0.132</td><td class="win">0.152</td><td class="who">Los Angeles Lakers <span class="gm">gap 0.02</span></td></tr>
+            <tr><th>Offensive rebound%</th><td>0.23</td><td class="win">0.29</td><td class="who">Los Angeles Lakers <span class="gm">gap 0.06</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td class="win">116.1</td><td>115.8</td><td class="who">Denver Nuggets <span class="gm">gap 0.3</span></td></tr>
+            <tr><th>Defensive rating</th><td>115.1</td><td class="win">111.7</td><td class="who">Los Angeles Lakers <span class="gm">gap 3.4</span></td></tr>
+            <tr><th>Net rating</th><td>1</td><td class="win">4.1</td><td class="who">Los Angeles Lakers <span class="gm">gap 3.1</span></td></tr>
+            <tr><th>Pace</th><td>98.5</td><td>98.3</td><td class="who"><span class="gm">gap 0.2</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>2</td><td>2</td><td class="who"><span class="gm">gap 0</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td>0</td><td>0</td><td class="who"><span class="gm">gap 0</span></td></tr>
+            <tr><th>Strength of schedule</th><td class="win">-0.06</td><td>-0.824</td><td class="who">Denver Nuggets <span class="gm">gap 0.764</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>no</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Denver Nuggets +160 &nbsp;&middot;&nbsp; Los Angeles Lakers -191</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>2.5 points toward Los Angeles Lakers</b> versus the market.</p>
+        <p class="ours">We project <b>230.8</b> total against a market 232.5 &mdash; 1.7 toward the <b>under</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Denver Nuggets</th><th>Los Angeles Lakers</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">18-13</td><td>25-9</td></tr>
+          <tr><th>Against the spread</th><td class="bl">11-16</td><td>16-15</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">10-17</td><td>16-15</td></tr>
+          <tr><th>Points scored</th><td class="bl">116.1 <span class="gm">31 gm</span></td><td>115.8 <span class="gm">34 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">115.1 <span class="gm">31 gm</span></td><td>111.7 <span class="gm">34 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Los Angeles Lakers -4.5 at ? (-107); Denver Nuggets +4.5 at ? (-101); Over +233 at ? (-107); Under +234.5 at ? (-115).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Los Angeles Lakers &middot; 57% of handle &middot; 56% of tickets &middot; <b>divergence +1</b>. <b>total</b> &middot; money on Over &middot; 55% of handle &middot; 56% of tickets &middot; <b>divergence -1</b>. <b>ML</b> &middot; money on Los Angeles Lakers &middot; 82% of handle &middot; 86% of tickets &middot; <b>divergence -4</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Los Angeles Lakers ML</b> &mdash; COVERAGE, conviction 65. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">10:00pm ET</span>
+      <h3>Dallas Mavericks <span class="at">at</span> Sacramento Kings</h3>
+    </header>
+
+    <p class="mkt"><b>Dallas Mavericks -6.5</b> (Sacramento Kings +6.5). has not moved off 6.5. Total is 225.5.</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Dallas Mavericks<span class="q2">away</span></th>
+            <th>Sacramento Kings<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td class="win">0.539</td><td>0.513</td><td class="who">Dallas Mavericks <span class="gm">gap 0.026</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td class="win">0.54</td><td>0.557</td><td class="who">Dallas Mavericks <span class="gm">gap 0.017</span></td></tr>
+            <tr><th>Free-throw rate</th><td class="win">0.217</td><td>0.192</td><td class="who">Dallas Mavericks <span class="gm">gap 0.025</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td class="win">0.133</td><td>0.145</td><td class="who">Dallas Mavericks <span class="gm">gap 0.012</span></td></tr>
+            <tr><th>Turnovers forced</th><td class="win">0.144</td><td>0.123</td><td class="who">Dallas Mavericks <span class="gm">gap 0.021</span></td></tr>
+            <tr><th>Offensive rebound%</th><td class="win">0.295</td><td>0.258</td><td class="who">Dallas Mavericks <span class="gm">gap 0.037</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td class="win">113.8</td><td>106.1</td><td class="who">Dallas Mavericks <span class="gm">gap 7.7</span></td></tr>
+            <tr><th>Defensive rating</th><td class="win">112.9</td><td>118.6</td><td class="who">Dallas Mavericks <span class="gm">gap 5.7</span></td></tr>
+            <tr><th>Net rating</th><td class="win">0.9</td><td>-12.5</td><td class="who">Dallas Mavericks <span class="gm">gap 13.4</span></td></tr>
+            <tr><th>Pace</th><td>98</td><td>99.2</td><td class="who"><span class="gm">gap 1.2</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>1</td><td class="win">2</td><td class="who">Sacramento Kings <span class="gm">gap 1</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td>56</td><td class="win">14.7</td><td class="who">Sacramento Kings <span class="gm">gap 41.3</span></td></tr>
+            <tr><th>Strength of schedule</th><td>0.383</td><td class="win">1.316</td><td class="who">Sacramento Kings <span class="gm">gap 0.933</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>yes</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Dallas Mavericks -238 &nbsp;&middot;&nbsp; Sacramento Kings +196</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>2.6 points toward Sacramento Kings</b> versus the market.</p>
+        <p class="ours">We project <b>230.5</b> total against a market 225.5 &mdash; 5.0 toward the <b>over</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Dallas Mavericks</th><th>Sacramento Kings</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">18-14</td><td>4-29</td></tr>
+          <tr><th>Against the spread</th><td class="bl">19-11</td><td>12-16</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">15-15</td><td>14-14</td></tr>
+          <tr><th>Points scored</th><td class="bl">114.2 <span class="gm">32 gm</span></td><td>106.1 <span class="gm">33 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">113.1 <span class="gm">32 gm</span></td><td>118.6 <span class="gm">33 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">Sacramento Kings +6.5 at ? (-110); Dallas Mavericks -5.5 at ? (-117); Over +225.5 at ? (-110); Under +226.5 at ? (-110).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on Dallas Mavericks &middot; 82% of handle &middot; 84% of tickets &middot; <b>divergence -2</b>. <b>total</b> &middot; money on Over &middot; 69% of handle &middot; 66% of tickets &middot; <b>divergence +3</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>Sacramento Kings ML</b> &mdash; COVERAGE, conviction 70. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+  <article class="game">
+    <header>
+      <span class="tip">10:30pm ET</span>
+      <h3>Golden State Warriors <span class="at">at</span> LA Clippers</h3>
+    </header>
+
+    <p class="mkt"><b>Golden State Warriors -4.5</b> (LA Clippers +4.5). has not moved off 4.5. Total is 227.5.</p>
+
+    <div class="cols">
+      <div class="statwrap">
+        <table class="st">
+          <thead><tr><th></th>
+            <th>Golden State Warriors<span class="q2">away</span></th>
+            <th>LA Clippers<span class="q2">home</span></th>
+            <th>better</th></tr></thead>
+          <tbody>
+            <tr class="sec"><td colspan="4">SHOOTING</td></tr>
+            <tr><th>Effective FG%</th><td class="win">0.545</td><td>0.528</td><td class="who">Golden State Warriors <span class="gm">gap 0.017</span></td></tr>
+            <tr><th>Opponent eFG% allowed</th><td class="win">0.544</td><td>0.558</td><td class="who">Golden State Warriors <span class="gm">gap 0.014</span></td></tr>
+            <tr><th>Free-throw rate</th><td class="win">0.217</td><td>0.21</td><td class="who">Golden State Warriors <span class="gm">gap 0.007</span></td></tr>
+            <tr class="sec"><td colspan="4">BALL CONTROL AND THE GLASS</td></tr>
+            <tr><th>Turnover rate</th><td>0.149</td><td class="win">0.146</td><td class="who">LA Clippers <span class="gm">gap 0.003</span></td></tr>
+            <tr><th>Turnovers forced</th><td class="win">0.138</td><td>0.133</td><td class="who">Golden State Warriors <span class="gm">gap 0.005</span></td></tr>
+            <tr><th>Offensive rebound%</th><td class="win">0.296</td><td>0.233</td><td class="who">Golden State Warriors <span class="gm">gap 0.063</span></td></tr>
+            <tr class="sec"><td colspan="4">EFFICIENCY AND PACE</td></tr>
+            <tr><th>Offensive rating</th><td class="win">113.7</td><td>108.5</td><td class="who">Golden State Warriors <span class="gm">gap 5.2</span></td></tr>
+            <tr><th>Defensive rating</th><td class="win">112.2</td><td>115.8</td><td class="who">Golden State Warriors <span class="gm">gap 3.6</span></td></tr>
+            <tr><th>Net rating</th><td class="win">1.5</td><td>-7.3</td><td class="who">Golden State Warriors <span class="gm">gap 8.8</span></td></tr>
+            <tr><th>Pace</th><td>98</td><td>98.3</td><td class="who"><span class="gm">gap 0.3</span></td></tr>
+            <tr class="sec"><td colspan="4">SITUATION</td></tr>
+            <tr><th>Days rest</th><td>1</td><td class="win">2</td><td class="who">LA Clippers <span class="gm">gap 1</span></td></tr>
+            <tr><th>Injury impact (lower better)</th><td>92.1</td><td class="win">18.5</td><td class="who">LA Clippers <span class="gm">gap 73.6</span></td></tr>
+            <tr><th>Strength of schedule</th><td>0.242</td><td class="win">0.963</td><td class="who">LA Clippers <span class="gm">gap 0.721</span></td></tr>
+            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>
+            <tr><th>Back-to-back</th><td>yes</td><td>no</td><td class="who"></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="side">
+        <p class="cap">Moneyline</p>
+        <p class="ml">Golden State Warriors -181 &nbsp;&middot;&nbsp; LA Clippers +151</p>
+        <p class="cap">Our own number</p>
+        <p class="ours">Our number is <b>4.9 points toward LA Clippers</b> versus the market.</p>
+        <p class="ours">We project <b>224.8</b> total against a market 227.5 &mdash; 2.7 toward the <b>under</b>.</p>
+        <p class="cap">Form, from final scores only</p>
+        <table class="bn">
+          <thead><tr><th></th><th class="bl">Golden State Warriors</th><th>LA Clippers</th></tr></thead>
+          <tbody>
+          <tr><th>Won-lost</th><td class="bl">19-15</td><td>6-24</td></tr>
+          <tr><th>Against the spread</th><td class="bl">16-15</td><td>14-14</td></tr>
+          <tr><th>Overs and unders</th><td class="bl">16-15</td><td>15-13</td></tr>
+          <tr><th>Points scored</th><td class="bl">113.8 <span class="gm">34 gm</span></td><td>108.5 <span class="gm">30 gm</span></td></tr>
+          <tr><th>Points allowed</th><td class="bl">112.7 <span class="gm">34 gm</span></td><td>115.8 <span class="gm">30 gm</span></td></tr>
+          </tbody>
+        </table>
+        <p class="cap">Best number, and where</p>
+        <p class="oline">LA Clippers +5 at ? (-103); Golden State Warriors -4.5 at ? (-110); Over +226.5 at ? (-110); Under +227.5 at ? (-113).</p>
+        <p class="cap">Money flow</p>
+      <p class="flow">Money flow: <b>spread</b> &middot; money on LA Clippers &middot; 58% of handle &middot; 46% of tickets &middot; <b>divergence +12</b>. <b>total</b> &middot; money on Over &middot; 72% of handle &middot; 65% of tickets &middot; <b>divergence +7</b>. <b>ML</b> &middot; money on Golden State Warriors &middot; 90% of handle &middot; 85% of tickets &middot; <b>divergence +5</b>. <span class="gm">Captured 13:11 UTC.</span></p>
+        <p class="cap">The engine</p>
+        <p class="eng">Engine says <b>LA Clippers +4.5</b> &mdash; COVERAGE, conviction 78. <span class="gm">NBA game reads are 202-202 (50.0%) at stored prices on n=404, -7.24% ROI.</span></p>
+      </div>
+    </div>
+  </article>
+<footer>
+  <p>Built by build_nba_snapshot_page.py. Every figure is queried at
+ build time; none of it is stored prose. Form and record
+ splits are rebuilt from final scores strictly before the
+ slate date, so they cannot contain the game they
+ describe.</p>
+</footer>
+</div>
+</body>
+</html>

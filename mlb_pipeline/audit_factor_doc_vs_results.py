@@ -19,9 +19,14 @@ comparable):
 
 Traps this file is built around -- all of them measured, none hypothetical:
 
-* **Two key spaces.** `ncaab_game_context.game_id` is an md5 and
-  `ncaab_game_results.game_id` is composed (`ncaab_YYYYMMDD_Away_Home`), so
-  a game_id join returns ZERO -- not "no settled games".  NFL and NCAAF
+* **Two key spaces.** `ncaab_game_context.game_id` is the ODDS API event id
+  (32 hex chars -- it looks like an md5 and is not one: `ncaab_odds_pull.py`
+  takes `event.get('id')` and patches context on it, 55 of 55 priced on
+  2026-12-29) while `ncaab_game_results.game_id` is composed
+  (`ncaab_YYYYMMDD_Away_Home`), so a game_id join returns ZERO -- not "no
+  settled games". `line_history` uses the composed form too, giving NCAAB
+  three id spaces in total; measured overlap between the context ids and the
+  line_history ids for one slate is 0 of 55.  NFL and NCAAF
   carry a `results_game_id` bridge; NBA and NHL share the key directly.
   Every join asserts a non-zero match count, because an empty join beside a
   zero finding reads exactly like a real null result.

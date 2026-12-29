@@ -12041,6 +12041,188 @@ setJerryHistory(prev => {
               );
             }
 
+            // ══ 2026-12-29 · THE FACTOR DOC IS THE STANDARD ══════════════════
+            // Andy: "how the doc factor presents data thats how jerry game
+            // read should be plus engine and lens outputs. NCAAB dic factor
+            // is the stabndard and i want people to see it like thatg in app"
+            //
+            // `factor_view` is built by ncaab_factor_view.py, which imports
+            // every threshold and the `better` rule from the doc generator,
+            // and test_ncaab_factor_view_matches_doc.py asserts against the
+            // BUILT html that all 1,210 rows agree. So what renders here is
+            // the doc, not a second opinion of it.
+            //
+            // This REPLACES the read for sports that ship a factor_view --
+            // the old label/value list is sport-forked two ways (isNBA/MLB)
+            // and had no NCAAB branch at all, so NCAAB was being rendered by
+            // the MLB layout. The dense toggle survives only for the lens
+            // drivers, which are genuinely too much for a first screen.
+            //
+            // Caveats are shown, not buried: Andy chose "keep, but shorter"
+            // over an info tap. A section whose factors have no proven hit
+            // rate says so on the section itself.
+            const fv = s.factor_view;
+            if (fv && Array.isArray(fv.sections) && fv.sections.length > 0) {
+              const awayT = stripMascot(String(fv.away_team || ''));
+              const homeT = stripMascot(String(fv.home_team || ''));
+              const dash = '\u2014';
+              const Cell = ({v, n, qual, win}: {v:any, n?:any, qual?:any, win:boolean}) => (
+                <View style={{flex:1,alignItems:'flex-end'}}>
+                  <Text style={{color: win ? THEME.sharp : THEME.textDim, fontSize:12.5,
+                                fontWeight: win ? '800' : '600'}}>
+                    {v === null || v === undefined || v === '' ? dash : String(v)}
+                  </Text>
+                  {(n || qual) ? (
+                    <Text style={{color:THEME.textMuted,fontSize:9.5}}>
+                      {qual ? String(qual) : `${n} gm`}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+              const FactorRow = ({r}: {r:any}) => {
+                const aWin = r.better && r.better === fv.away_team;
+                const hWin = r.better && r.better === fv.home_team;
+                return (
+                  <View style={{flexDirection:'row',alignItems:'flex-start',
+                                paddingVertical:4,borderBottomWidth:1,
+                                borderBottomColor:'rgba(255,255,255,0.04)'}}>
+                    <View style={{flex:1.65}}>
+                      <Text style={{color:THEME.textDim,fontSize:11.5,lineHeight:15}}>{r.label}</Text>
+                      {r.rank_of && (r.away_rank || r.home_rank) ? (
+                        <Text style={{color:THEME.textMuted,fontSize:9.5}}>
+                          {`rank of ${r.rank_of}: ${awayT} #${r.away_rank ?? '?'} · ${homeT} #${r.home_rank ?? '?'}`}
+                        </Text>
+                      ) : null}
+                      {r.note ? (
+                        <Text style={{color:THEME.textMuted,fontSize:9.5}}>{r.note}</Text>
+                      ) : null}
+                    </View>
+                    <Cell v={r.away} n={r.away_n} qual={r.away_qual} win={!!aWin}/>
+                    <Cell v={r.home} n={r.home_n} qual={r.home_qual} win={!!hWin}/>
+                  </View>
+                );
+              };
+              const lensBlock = (mkt: string, seg: any) => {
+                if (!seg || !Array.isArray(seg.reads) || seg.reads.length === 0) return null;
+                return (
+                  <View key={mkt} style={{marginBottom:8}}>
+                    <Text style={{color:THEME.textDim,fontSize:10.5,fontWeight:'700',marginBottom:3}}>
+                      {mkt.toUpperCase()}
+                    </Text>
+                    {seg.reads.map((rd: any, i: number) => (
+                      <View key={i} style={{marginBottom:5}}>
+                        <Text style={{color:THEME.textDim,fontSize:12}}>
+                          <Text style={{fontWeight:'700'}}>{rd.label || rd.name}</Text>
+                          {rd.side ? ` · ${rd.side}` : ''}
+                          {rd.projection != null ? ` · projects ${rd.projection}` : ''}
+                          {rd.edge_vs_market != null
+                            ? ` · ${rd.edge_vs_market > 0 ? '+' : ''}${rd.edge_vs_market} vs the line` : ''}
+                        </Text>
+                        {rd.holdout_mae != null ? (
+                          <Text style={{color:THEME.textMuted,fontSize:9.5}}>
+                            {`misses by ${rd.holdout_mae} on average over ${rd.holdout_n ?? '?'} graded games${rd.what ? ` · ${rd.what}` : ''}`}
+                          </Text>
+                        ) : null}
+                        {numbersExpanded && Array.isArray(rd.drivers) && rd.drivers.length > 0 ? (
+                          <View style={{marginTop:3,marginLeft:8}}>
+                            {rd.drivers.map((d: any, j: number) => (
+                              <Text key={j} style={{color:THEME.textMuted,fontSize:9.5}}>
+                                {`${d.is_baseline ? 'baseline' : d.feature}${d.input != null ? ` (${d.input})` : ''}: ${d.points > 0 ? '+' : ''}${d.points}`}
+                              </Text>
+                            ))}
+                          </View>
+                        ) : null}
+                      </View>
+                    ))}
+                  </View>
+                );
+              };
+              const eng = fv.engine || null;
+              return (
+                <View style={{marginHorizontal:16,marginBottom:12,backgroundColor:'rgba(74,158,255,0.05)',borderRadius:14,padding:14,borderWidth:1,borderColor:'rgba(74,158,255,0.18)'}}>
+                  <Text style={{color:THEME.sharp,fontWeight:'800',fontSize:12,marginBottom:10}}>📊 THE NUMBERS{s.is_potd ? '  ·  ⭐ PLAY OF THE DAY' : ''}</Text>
+
+                  {headlines.length > 0 && (
+                    <View style={{marginBottom:8}}>
+                      {headlines.map((h: string, i: number) => (
+                        <Text key={i} style={{color:THEME.textDim,fontSize:13,lineHeight:19,marginBottom:4}}>{h}</Text>
+                      ))}
+                    </View>
+                  )}
+                  {bottomLine ? (
+                    <View style={{paddingTop:8,marginBottom:8,borderTopWidth:1,borderTopColor:'rgba(74,158,255,0.15)'}}>
+                      <Text style={{color:THEME.sharp,fontSize:13,fontWeight:'700',lineHeight:18}}>{bottomLine}</Text>
+                    </View>
+                  ) : null}
+
+                  {/* column header — away on the left, home on the right, as the doc has it */}
+                  <View style={{flexDirection:'row',paddingBottom:4,borderBottomWidth:1,
+                                borderBottomColor:'rgba(74,158,255,0.18)'}}>
+                    <View style={{flex:1.65}}/>
+                    <View style={{flex:1,alignItems:'flex-end'}}>
+                      <Text style={{color:THEME.text,fontSize:11,fontWeight:'800'}}>{awayT}</Text>
+                      <Text style={{color:THEME.textMuted,fontSize:9}}>away</Text>
+                    </View>
+                    <View style={{flex:1,alignItems:'flex-end'}}>
+                      <Text style={{color:THEME.text,fontSize:11,fontWeight:'800'}}>{homeT}</Text>
+                      <Text style={{color:THEME.textMuted,fontSize:9}}>home</Text>
+                    </View>
+                  </View>
+
+                  {fv.sections.map((sec: any) => (
+                    <View key={sec.title} style={{marginTop:9}}>
+                      <Text style={{color:THEME.textDim,fontSize:10,fontWeight:'700',letterSpacing:0.5,marginBottom:4}}>
+                        {sec.title}
+                      </Text>
+                      {(sec.rows || []).map((r: any, i: number) => <FactorRow key={i} r={r}/>)}
+                      {sec.note ? (
+                        <Text style={{color:THEME.textMuted,fontSize:10,fontStyle:'italic',marginTop:4,lineHeight:14}}>
+                          {sec.note}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ))}
+
+                  {eng && eng.label ? (
+                    <View style={{marginTop:12,paddingTop:9,borderTopWidth:1,borderTopColor:'rgba(74,158,255,0.15)'}}>
+                      <Text style={{color:THEME.textDim,fontSize:10,fontWeight:'700',letterSpacing:0.5,marginBottom:4}}>
+                        WHAT THE ENGINE SAYS
+                      </Text>
+                      <Text style={{color:THEME.textDim,fontSize:12.5,fontWeight:'700'}}>
+                        {`${eng.label}${eng.tier ? `  ·  ${eng.tier}` : ''}${eng.conviction != null ? ` ${eng.conviction}` : ''}`}
+                      </Text>
+                      {eng.note ? (
+                        <Text style={{color:THEME.textMuted,fontSize:10,marginTop:3,lineHeight:14}}>{eng.note}</Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  {fv.lens ? (
+                    <View style={{marginTop:12,paddingTop:9,borderTopWidth:1,borderTopColor:'rgba(74,158,255,0.15)'}}>
+                      <Text style={{color:THEME.textDim,fontSize:10,fontWeight:'700',letterSpacing:0.5,marginBottom:5}}>
+                        THE LENSES, AND THEIR RECORD
+                      </Text>
+                      {Object.keys(fv.lens).map((mkt: string) => lensBlock(mkt, fv.lens[mkt]))}
+                    </View>
+                  ) : null}
+
+                  <TouchableOpacity
+                    onPress={() => setNumbersExpanded(!numbersExpanded)}
+                    style={{alignSelf:'flex-start',paddingVertical:6}}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={{color:THEME.textDim,fontSize:11,fontWeight:'600'}}>
+                      {numbersExpanded ? 'Hide what drives each lens ▴' : 'Show what drives each lens ▾'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <Text style={{color:THEME.textMuted,fontSize:10,marginTop:4,fontStyle:'italic'}}>
+                    Pre-game snapshot — tendencies, not predictions. Single-game variance applies.
+                  </Text>
+                </View>
+              );
+            }
+
             return (
               <View style={{marginHorizontal:16,marginBottom:12,backgroundColor:'rgba(74,158,255,0.05)',borderRadius:14,padding:14,borderWidth:1,borderColor:'rgba(74,158,255,0.18)'}}>
                 <Text style={{color:THEME.sharp,fontWeight:'800',fontSize:12,marginBottom:10}}>📊 THE NUMBERS{s.is_potd ? '  ·  ⭐ PLAY OF THE DAY' : ''}</Text>

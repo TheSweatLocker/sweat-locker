@@ -245,9 +245,19 @@ def owner_overlay(game_date: str) -> dict:
         r = requests.get(
             f'{SUPABASE_URL}/rest/v1/public_receipts',
             headers=SB_READ,
+            # 2026-12-29: was surface='eq.sweat_card'. log_owner_card writes
+            # each declared play to BOTH sweat_card and sharp_card, so one
+            # surface sufficed -- until the engine published the same (game,
+            # market, side) first and the owner's sweat_card copy was
+            # correctly deduped away. On 12-29 that left Andy's POTD, Florida
+            # St. +2.5, with only a sharp_card receipt, so this lookup could
+            # not see it and the read for the POTD itself would have argued
+            # the engine's Florida St. +1.5 instead -- the exact badge-over-
+            # contrary-prose contradiction the docstring above warns about.
+            # Read both owner surfaces; the dedupe below prefers sweat_card.
             params={'game_date': f'eq.{game_date}', 'sport': 'eq.NCAAB',
-                    'surface': 'eq.sweat_card',
-                    'select': 'game_id,pick_label,market,pick_line,'
+                    'surface': 'in.(sweat_card,sharp_card)',
+                    'select': 'game_id,surface,pick_label,market,pick_line,'
                               'pick_side,pick_odds,audit'},
             timeout=20)
         if r.status_code != 200:
@@ -267,6 +277,11 @@ def owner_overlay(game_date: str) -> dict:
         gid = x.get('game_id')
         if not gid:
             continue
+        # Both owner surfaces are read now, so the same play can arrive
+        # twice with identical content. Prefer sweat_card so the result is
+        # deterministic rather than row-order dependent.
+        if gid in out and x.get('surface') != 'sweat_card':
+            continue
         out[gid] = {
             'sub': aud.get('why'),
             'line': x.get('pick_line'),
@@ -281,7 +296,57 @@ def owner_overlay(game_date: str) -> dict:
     return out
 
 
-def build_struct(ctx):
+_FORMS_CACHE: dict = {}
+
+
+def _forms_for(date: str) -> dict:
+    """Team form for `date`, built exactly the way the factor doc builds it.
+
+    2026-12-29: Andy asked for the app's game read to present data the way
+    the NCAAB factor doc does. Four of the doc's rows -- the home/road
+    scoring splits, the records, the ATS-in-tonight's-role line and the
+    over/under line -- are not columns at all; the doc rebuilds them from
+    FINAL SCORES of games already played. So the read generator has to do
+    the same, and it does it by calling the doc's own `build_forms` rather
+    than reimplementing a walk over results: a second implementation of a
+    prior-games-only window is exactly where a leak gets introduced.
+
+    Cached per date because it is one scan of every result in the season
+    and the loop below runs it once per game otherwise.
+    """
+    if date in _FORMS_CACHE:
+        return _FORMS_CACHE[date]
+    try:
+        import build_game_snapshot_page as _DOC
+        results = _DOC.page(
+            'ncaab_game_results',
+            [('select', 'game_id,game_date,season,home_team,away_team,'
+                        'home_score,away_score,close_spread,close_total,'
+                        'total_points')], key='game_id')
+        season = ''
+        for r in results:
+            if str(r.get('game_date') or '') == date:
+                season = str(r.get('season') or '')
+                break
+        if not season:
+            seasons = [str(r.get('season') or '') for r in results
+                       if str(r.get('game_date') or '') < date]
+            season = max(seasons) if seasons else ''
+        di = _DOC.di_teams(results, season)
+        forms = _DOC.build_forms(results, date, season, di)
+        print(f'  team form rebuilt from results: {len(forms)} team(s), '
+              f'season {season or "?"}')
+    except Exception as e:
+        # A missing form set must not take the whole read down -- the
+        # factor_view simply ships without the two form-fed sections.
+        print(f'  team form unavailable ({type(e).__name__}: {e}); '
+              f'factor_view will omit the form-fed sections')
+        forms = {}
+    _FORMS_CACHE[date] = forms
+    return forms
+
+
+def build_struct(ctx, forms=None):
     home = ctx.get('home_team'); away = ctx.get('away_team')
     struct = {
         'matchup': f'{away} @ {home}',
@@ -359,6 +424,23 @@ def build_struct(ctx):
         },
     }
     struct['casual_summary'] = _build_casual_summary(ctx)
+    # ── 2026-12-29 · THE DOC'S PRESENTATION, AS DATA ──────────────────
+    # `factor_view` is the NCAAB factor doc's own section/row layout plus
+    # the engine and lens blocks the doc does not carry. The app renders
+    # this instead of its old label/value list.
+    # test_ncaab_factor_view_matches_doc.py asserts, against the BUILT doc,
+    # that every row and every `better` call here equals the doc's.
+    try:
+        import ncaab_factor_view as _FV
+        from build_game_snapshot_page import Form as _Form
+        _forms = forms if forms is not None else {}
+        _fa = _forms.get(ctx.get('away_team'), _Form())
+        _fh = _forms.get(ctx.get('home_team'), _Form())
+        struct['factor_view'] = _FV.build_view(ctx, _fa, _fh)
+    except Exception as e:
+        print(f'  ⚠ factor_view not built for {ctx.get("game_id")}: '
+              f'{type(e).__name__}: {e}')
+
     return struct
 
 
@@ -543,7 +625,7 @@ def run(force: bool = False, limit: Optional[int] = None,
         if _has_started(ctx):
             started += 1
             continue
-        struct = build_struct(ctx)
+        struct = build_struct(ctx, _forms_for(str(ctx.get('game_date') or '')))
         prompt = render_prompt(templates, struct)
         narrative = call_claude(prompt)
         if narrative is None:
