@@ -145,3 +145,14 @@ mlb_pipeline/.*_ckpt.json
 
 # supabase CLI local state (can contain pooler connection strings)
 supabase/.temp/
+
+# 2026-12-29: the generated factor-doc boards. The rules above covered
+# `mlb_pipeline/ncaab_board_*.html` (no leading underscore) and
+# `mlb_pipeline/_board_*.html`, but the name the daily runbook actually
+# writes is `_<sport>_board_<date>.html` -- which matched NEITHER, so 20 of
+# them (19,500 lines of generated HTML, one of them 439 KB) went into commit
+# 8e4b36b6 on a `git add -A`. The deliverable is the published artifact; the
+# local file is scratch. Still not a blanket `mlb_pipeline/_*`, per the note
+# above about legitimately tracked underscore files.
+mlb_pipeline/_*_board_*.html
+mlb_pipeline/_probe_*.html
