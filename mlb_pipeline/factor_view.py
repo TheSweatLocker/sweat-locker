@@ -65,18 +65,53 @@ from ncaab_factor_view import (
 VIEW_VERSION = 'factor_view_v1_2026-12-29'
 
 
-def R(label, stem, thr, hi, mult=1.0, dp=1, sfx=''):
-    """A comparable row. `mult` converts stored scale to displayed scale."""
+def R(label, stem, thr, hi, mult=1.0, dp=1, sfx='', rev=False):
+    """A comparable row. `mult` converts stored scale to displayed scale.
+
+    `rev` means the columns are `<stem>_home` / `<stem>_away` instead of
+    `home_<stem>` / `away_<stem>`. Measured 2026-12-29: `elo` is spelled
+    that way in BOTH nba_game_context and nhl_game_context, and nothing
+    else in those two tables is -- which is exactly why a coverage grep for
+    `home_*` missed the NHL doc's Elo row and nearly dropped it from the
+    port. nfl has `madden_off_gap_home` and ncaaf `ol_dl_weight_gap_home`
+    on the same pattern; neither is a stat row today.
+    """
     return {'label': label, 'stem': stem, 'thr': thr, 'hi': hi,
-            'mult': mult, 'dp': dp, 'sfx': sfx}
+            'mult': mult, 'dp': dp, 'sfx': sfx, 'rev': rev}
+
+
+def _keys(r):
+    """(away_key, home_key) for a spec row, honouring `rev`."""
+    st = r['stem']
+    if r.get('rev'):
+        return f'{st}_away', f'{st}_home'
+    return f'away_{st}', f'home_{st}'
 
 
 def S(label, stem, thr, note, mult=1.0, dp=1, sfx=''):
     """A style row: shows both numbers, never names a winner."""
     return {'label': label, 'stem': stem, 'thr': thr, 'hi': None,
-            'mult': mult, 'dp': dp, 'sfx': sfx, 'style_note': note}
+            'mult': mult, 'dp': dp, 'sfx': sfx, 'rev': False,
+            'style_note': note}
 
 
+def B(label, stem, note=None):
+    """A FLAG row: yes/no, never a winner.
+
+    NBA's back-to-back is the case. The doc renders it yes/no and marks no
+    side, because a flag is not a quantity -- a team on no rest is not
+    "better" at rest, it is in a described situation.
+    """
+    return {'label': label, 'stem': stem, 'thr': None, 'hi': None,
+            'mult': 1.0, 'dp': 0, 'sfx': '', 'flag': True, 'rev': False,
+            'style_note': note}
+
+
+# Every threshold below is about the MEDIAN home-away gap on that metric,
+# measured over the last 200 context rows per sport on 2026-12-29, so a
+# `better` call marks an above-typical edge rather than noise. They are NOT
+# win-rate-validated -- same standing as the doc's own tracked factors,
+# which say plainly they have no proven hit rate yet.
 SPORT_SPECS = {
     'NBA': {
         'scoring_title': 'POINTS SCORED AND ALLOWED',
@@ -86,10 +121,10 @@ SPORT_SPECS = {
                   100.0, 1, '%'),
                 R('What its defence allows, eFG%', 'opp_efg_pct', 1.0, False,
                   100.0, 1, '%'),
-            ]),
-            ('THE REST OF HOW THEY PLAY', None, [
                 R('Free throws drawn, per shot', 'ft_rate', 2.0, True,
                   100.0, 1, '%'),
+            ]),
+            ('THE REST OF HOW THEY PLAY', None, [
                 R('Turnovers given away', 'tov_pct', 1.0, False,
                   100.0, 1, '%'),
                 R('Turnovers it forces', 'opp_tov_pct', 1.0, True,
@@ -98,12 +133,16 @@ SPORT_SPECS = {
                   100.0, 1, '%'),
                 R('Offence rating, points per 100', 'off_rating', 3.0, True),
                 R('Defence rating, lower is better', 'def_rating', 3.0, False),
+                R('The two ratings together, net', 'net_rating', 6.1, True),
                 S('Pace, possessions per game', 'pace', 2.0,
                   'wants it faster'),
             ]),
         ],
         'records_extra': [
             R('Days rest', 'rest_days', 1.0, True, 1.0, 0, ' days'),
+            B('Playing a second night in a row', 'is_b2b'),
+            R('Minutes lost to injury, lower is better', 'injury_impact',
+              22.5, False, 1.0, 1),
         ],
         'ranked': [('Schedule faced so far', 'sos', 0.6),
                    ('Resume quality, SoR', 'sor', 3.0)],
@@ -121,20 +160,32 @@ SPORT_SPECS = {
                   1.0, 0),
                 R('High-danger chances against', 'high_danger_against', 10.0,
                   False, 1.0, 0),
-            ]),
-            ('THE REST OF HOW THEY PLAY', None, [
                 R('Share of 5-on-5 shot attempts', '5v5_cf', 2.0, True,
                   100.0, 1, '%'),
+            ]),
+            ('THE REST OF HOW THEY PLAY', None, [
                 R('Goals a game, last 10', 'l10_goals_per_game', 0.60, True,
                   1.0, 2),
                 R('Goals allowed a game, last 10',
                   'l10_goals_against_per_game', 0.60, False, 1.0, 2),
+                R('Power play, scores on', 'pp_pct', 3.4, True, 1.0, 1, '%'),
+                R('Penalty kill, kills off', 'pk_pct', 3.6, True,
+                  1.0, 1, '%'),
+                R('Goalie save %, season', 'goalie_sv_pct', 1.8, True,
+                  100.0, 1, '%'),
                 R('Goalie save %, last 5', 'goalie_last5_sv_pct', 2.0, True,
                   100.0, 1, '%'),
+                R('Goals its goalie saves above average', 'goalie_gsaa',
+                  7.2, True, 1.0, 1),
+                R('Elo rating', 'elo', 47.0, True, 1.0, 0, rev=True),
             ]),
         ],
         'records_extra': [
             R('Days rest', 'rest_days', 1.0, True, 1.0, 0, ' days'),
+            R('Covers when favoured', 'covers_as_fav_pct', 12.1, True,
+              1.0, 1, '%'),
+            R('Covers as the underdog', 'covers_as_dog_pct', 9.4, True,
+              1.0, 1, '%'),
         ],
         'ranked': [('Schedule faced so far', 'sos', 0.06),
                    ('Resume quality, SoR', 'sor', 0.40)],
@@ -154,18 +205,36 @@ SPORT_SPECS = {
             ]),
             ('THE REST OF HOW THEY PLAY', None, [
                 R('Points allowed a game', 'def_ppg', 4.0, False),
+                R('Yards allowed a game', 'def_ypg', 9.7, False, 1.0, 0),
                 R('Passing yards a game', 'pass_yds_pg', 30.0, True, 1.0, 0),
                 R('Rushing yards a game', 'rush_yds_pg', 20.0, True, 1.0, 0),
+                R('Passing yards it allows', 'def_pass_ypg', 7.5, False,
+                  1.0, 0),
+                R('Rushing yards it allows', 'def_rush_ypg', 4.6, False,
+                  1.0, 0),
                 R('Sacks it makes a game', 'def_sacks_pg', 0.50, True, 1.0, 2),
                 R('Sacks it gives up a game', 'sacks_suffered_pg', 0.60,
                   False, 1.0, 2),
+                R('Interceptions it throws a game', 'pass_ints_pg', 0.30,
+                  False, 1.0, 2),
+                R('Interceptions it takes a game', 'def_ints_pg', 0.28, True,
+                  1.0, 2),
+                R('Fumbles it forces a game', 'def_fumbles_pg', 0.25, True,
+                  1.0, 2),
                 R('Penalties a game', 'penalties_pg', 0.90, False, 1.0, 2),
-                # Never "Madden" on a user-facing label. CLAUDE.md rule 5.
-                R('Sweat Stats team rating', 'madden_ovr', 4.0, True, 1.0, 0),
+                R('Penalty yards a game', 'penalty_yds_pg', 9.3, False,
+                  1.0, 1),
+                R('Completions over expected', 'pass_cpoe', 3.3, True,
+                  1.0, 1, '%'),
             ]),
         ],
         'records_extra': [
             R('Days rest', 'rest', 1.0, True, 1.0, 0, ' days'),
+            # Never "Madden" on a user-facing label. CLAUDE.md rule 5.
+            R('Sweat Stats team rating', 'madden_ovr', 4.0, True, 1.0, 0),
+            R('Sweat Stats offence', 'madden_off', 5.5, True, 1.0, 0),
+            R('Sweat Stats defence', 'madden_def', 4.0, True, 1.0, 0),
+            R('Players in the top 100', 'top100_count', 2.0, True, 1.0, 0),
         ],
         'ranked': [('Schedule faced so far', 'sos', 0.66),
                    ('Resume quality, SoR', 'sor', 4.0)],
@@ -178,20 +247,49 @@ SPORT_SPECS = {
                 R('Offence EPA a play', 'off_epa_pp', 0.09, True, 1.0, 2),
                 R('Defence EPA a play allowed', 'def_epa_pp', 0.07, False,
                   1.0, 2),
+                R('Passing EPA its defence allows', 'def_pass_epa_allowed',
+                  0.04, False, 1.0, 2),
+                R('Rushing EPA its defence allows', 'def_rush_epa_allowed',
+                  0.02, False, 1.0, 2),
+                R('SP+ overall', 'sp_plus_overall', 8.7, True),
                 R('SP+ offence', 'sp_plus_off', 5.5, True),
                 R('SP+ defence, lower is better', 'sp_plus_def', 4.4, False),
             ]),
             ('THE REST OF HOW THEY PLAY', None, [
                 R('Third downs converted', 'third_down_pct', 6.0, True,
                   1.0, 1, '%'),
+                R('Touchdowns from the red zone', 'rz_td_rate', 9.4, True,
+                  100.0, 1, '%'),
+                R('Red-zone touchdowns it allows', 'opp_rz_td_rate', 7.2,
+                  False, 100.0, 1, '%'),
                 R('Success rate its defence allows',
                   'def_success_rate_allowed', 1.0, False, 100.0, 1, '%'),
                 R('Explosiveness its defence allows',
                   'def_explosiveness_allowed', 0.02, False, 1.0, 2),
+                R('Points allowed a game', 'def_ppg', 4.0, False),
+                R('Passing yards a game', 'pass_yds_pg', 30.0, True, 1.0, 0),
+                R('Rushing yards a game', 'rush_yds_pg', 20.0, True, 1.0, 0),
+                R('Passing yards it allows', 'def_pass_ypg', 13.6, False,
+                  1.0, 0),
+                R('Rushing yards it allows', 'def_rush_ypg', 10.2, False,
+                  1.0, 0),
                 R('Turnovers a game', 'turnovers_pg', 0.30, False, 1.0, 2),
                 R('Turnover margin, season', 'to_margin', 6.0, True, 1.0, 0),
+                R('Interceptions it takes a game', 'def_ints_pg', 0.26, True,
+                  1.0, 2),
+                R('Sacks it makes a game', 'def_sacks_pg', 0.50, True, 1.0, 2),
                 R('Penalties a game', 'penalties_pg', 1.10, False, 1.0, 2),
+                R('Penalty yards a game', 'penalty_yds_pg', 10.4, False,
+                  1.0, 1),
                 R('Time of possession, minutes', 'top_min', 2.0, True),
+                R('Offensive line, average weight', 'ol_avg_wt', 6.1, True,
+                  1.0, 0, ' lb'),
+                R('Defensive line, average weight', 'dl_avg_wt', 10.9, True,
+                  1.0, 0, ' lb'),
+                R('Recruiting talent, composite', 'talent', 67.1, True,
+                  1.0, 0),
+                R('Production returning from last year',
+                  'returning_production', 23.0, True, 100.0, 0, '%'),
             ]),
         ],
         'records_extra': [],
@@ -199,6 +297,23 @@ SPORT_SPECS = {
                    ('Resume quality, SoR', 'sor', 3.24)],
         'rank_of': 136,
     },
+}
+
+#: Stems measured BELOW the 80% fill bar on 2026-12-29 and shown anyway,
+#: because the sport's doc already showed them and dropping a row to make a
+#: gate green is the wrong trade. Listed with the fill so `--verify-columns`
+#: still FAILS on any new thin column rather than shrugging at all of them.
+KNOWN_THIN = {
+    ('NHL', 'pp_pct'): 35.0,
+    ('NHL', 'pk_pct'): 35.0,
+    ('NHL', 'goalie_sv_pct'): 67.0,
+    ('NHL', 'goalie_gsaa'): 67.0,
+    ('NHL', 'goalie_last5_sv_pct'): 83.0,
+    ('NHL', 'covers_as_fav_pct'): 78.0,
+    ('NHL', 'covers_as_dog_pct'): 78.0,
+    ('NCAAF', 'talent'): 59.5,
+    ('NCAAF', 'rz_td_rate'): 59.5,
+    ('NCAAF', 'opp_rz_td_rate'): 59.5,
 }
 
 NOTE_SCALE = ('These gaps mark an above-typical edge on each measure, '
@@ -239,14 +354,29 @@ def _mean(xs):
     return (sum(xs) / len(xs)) if xs else None
 
 
+def _flag_row(r, av, hv):
+    """yes / no, and never a side.
+
+    A flag is not a quantity: a team on no rest is not "better" at rest, it
+    is in a described situation. The doc marks no winner on back-to-back
+    for exactly that reason, so neither does this.
+    """
+    def t(v):
+        return None if v is None else ('yes' if v else 'no')
+    return _row(r['label'], t(av), t(hv), None, r.get('style_note'))
+
+
 def build_sections(sport, c, fa, fh, at, ht):
     spec = SPORT_SPECS[sport]
     out = []
     for title, note, rows in spec['sections']:
         built = []
         for r in rows:
-            av = c.get(f"away_{r['stem']}")
-            hv = c.get(f"home_{r['stem']}")
+            _ak, _hk = _keys(r)
+            av, hv = c.get(_ak), c.get(_hk)
+            if r.get('flag'):
+                built.append(_flag_row(r, av, hv))
+                continue
             s = _pick(av, hv, r['thr'], r['hi'], r['mult'])
             a_txt = _fmt(av, r['mult'], r['dp'], r['sfx'])
             h_txt = _fmt(hv, r['mult'], r['dp'], r['sfx'])
@@ -273,6 +403,12 @@ def build_sections(sport, c, fa, fh, at, ht):
              _mean(fh.a_ag), len(fh.a_ag))):
         r = _row(lbl, _fmt(av, 1.0, 1, ''), _fmt(hv, 1.0, 1, ''), None)
         r['away_n'], r['home_n'] = ac, hc
+        # `tonight` is the doc's own marker on the four home/road
+        # split rows -- `tr.tonight th` darkens the label, because
+        # these four describe the venue THIS game is played at.
+        # Carried in the spec so factor_doc_table reproduces the
+        # doc byte-for-byte instead of approximating it.
+        r['tonight'] = True
         rows.append(r)
     for lbl, av, hv, hi in (
             ('Scored, all games', _mean(fa.all_for()), _mean(fh.all_for()),
@@ -308,8 +444,11 @@ def build_sections(sport, c, fa, fh, at, ht):
     rows.append(_row('Overs and unders', f'{fa.ov}-{fa.un}',
                      f'{fh.ov}-{fh.un}', _named(s, at, ht)))
     for r in spec['records_extra']:
-        av = c.get(f"away_{r['stem']}")
-        hv = c.get(f"home_{r['stem']}")
+        _ak, _hk = _keys(r)
+        av, hv = c.get(_ak), c.get(_hk)
+        if r.get('flag'):
+            rows.append(_flag_row(r, av, hv))
+            continue
         s = _pick(av, hv, r['thr'], r['hi'], r['mult'])
         rows.append(_row(r['label'], _fmt(av, r['mult'], r['dp'], r['sfx']),
                          _fmt(hv, r['mult'], r['dp'], r['sfx']),
@@ -372,11 +511,12 @@ def ctx_columns(sport):
     """
     sport = sport.upper()
     spec = SPORT_SPECS[sport]
-    stems = [r['stem'] for _t, _n, rs in spec['sections'] for r in rs]
-    stems += [r['stem'] for r in spec['records_extra']]
+    srows = [r for _t, _n, rs in spec['sections'] for r in rs]
+    srows += list(spec['records_extra'])
     cols = []
-    for stem in stems:
-        cols += [f'home_{stem}', f'away_{stem}']
+    for r in srows:
+        ak, hk = _keys(r)
+        cols += [hk, ak]
     for _l, stem, _t in spec['ranked']:
         cols += [f'home_{stem}', f'away_{stem}',
                  f'home_{stem}_rank', f'away_{stem}_rank']
@@ -442,26 +582,34 @@ def verify_columns():
             rows = json.loads(fh_.read().decode())
         cols = set(rows[0].keys()) if rows else set()
         spec = SPORT_SPECS[sport]
-        stems = [r['stem'] for _t, _n, rs in spec['sections'] for r in rs]
-        stems += [r['stem'] for r in spec['records_extra']]
+        srows = [r for _t, _n, rs in spec['sections'] for r in rs]
+        srows += list(spec['records_extra'])
+        srows += [R(l, st, t, True) for l, st, t in spec['ranked']]
         ranked = [s for _l, s, _t in spec['ranked']]
         print(f'\n=== {sport} ({tbl}, {len(rows)} rows read)')
-        for stem in stems + ranked:
-            miss = [s for s in (f'home_{stem}', f'away_{stem}')
-                    if s not in cols]
+        for _r in srows:
+            stem = _r['stem']
+            _ak, _hk = _keys(_r)
+            miss = [s for s in (_hk, _ak) if s not in cols]
             if miss:
                 print(f'   MISSING  {stem}: {miss}')
                 bad += 1
                 continue
             filled = sum(1 for r in rows
-                         if r.get(f'home_{stem}') is not None
-                         and r.get(f'away_{stem}') is not None)
+                         if r.get(_hk) is not None
+                         and r.get(_ak) is not None)
             pc = 100.0 * filled / len(rows) if rows else 0.0
-            if pc < 80:
-                bad += 1
-                print(f'   {pc:5.1f}%  {stem}   <-- THIN')
-            else:
+            if pc >= 80:
                 print(f'   {pc:5.1f}%  {stem}')
+            elif (sport, stem) in KNOWN_THIN:
+                # Declared sparse and shown anyway, because the sport's doc
+                # already showed it. Dropping a row to make a gate green is
+                # the wrong trade; declaring it keeps the gate meaningful
+                # for every column that is NOT declared.
+                print(f'   {pc:5.1f}%  {stem}   (thin, declared)')
+            else:
+                bad += 1
+                print(f'   {pc:5.1f}%  {stem}   <-- THIN AND UNDECLARED')
         for stem in ranked:
             for rc in (f'home_{stem}_rank', f'away_{stem}_rank'):
                 if rc not in cols:
@@ -515,6 +663,20 @@ def _nhl_ctx():
 def self_test():
     ok = fail = 0
 
+    def allrows(v):
+        """Every row by label, regardless of which section holds it.
+
+        The tests used to index a section then a label, so moving a row
+        between sections broke six assertions that were testing nothing
+        about sections. What the tests actually assert is the VALUE and the
+        `better` call, so they look the row up by label alone.
+        """
+        out = {}
+        for sec in v['sections']:
+            for r in sec['rows']:
+                out[r['label']] = r
+        return out
+
     def chk(name, got, want):
         nonlocal ok, fail
         if got == want:
@@ -549,13 +711,15 @@ def self_test():
     chk('nba section order', [s['title'] for s in v['sections']],
         ['SHOOTING', 'THE REST OF HOW THEY PLAY',
          'POINTS SCORED AND ALLOWED', 'RECORDS AND SITUATIONS'])
-    sh = secs['SHOOTING']['rows']
+    R_ = allrows(v)
     # 0.561 must display as 56.1%, not 0.6%
-    chk('nba efg displayed as percent', sh[0]['away'], '56.1%')
-    chk('nba efg better', sh[0]['better'], 'Celtics')
+    chk('nba efg displayed as percent',
+        R_['Its own shooting, eFG%']['away'], '56.1%')
+    chk('nba efg better', R_['Its own shooting, eFG%']['better'], 'Celtics')
     # opp efg 54.0 vs 55.1, gap 1.1 clears 1.0, LOWER better -> away
-    chk('nba opp efg better', sh[1]['better'], 'Celtics')
-    rest = {r['label']: r for r in secs['THE REST OF HOW THEY PLAY']['rows']}
+    chk('nba opp efg better',
+        R_['What its defence allows, eFG%']['better'], 'Celtics')
+    rest = R_
     chk('nba ft rate value', rest['Free throws drawn, per shot']['home'],
         '26.0%')
     chk('nba ft rate better', rest['Free throws drawn, per shot']['better'],
@@ -569,7 +733,7 @@ def self_test():
         None)
     chk('nba pace note', rest['Pace, possessions per game']['note'],
         'Lakers wants it faster')
-    recs = {r['label']: r for r in secs['RECORDS AND SITUATIONS']['rows']}
+    recs = allrows(v)
     chk('nba has ats row', 'Against the spread, all games' in recs, True)
     chk('nba rank_of', recs['Resume quality, SoR']['rank_of'], 30)
     chk('nba rank value', recs['Resume quality, SoR']['away_rank'], '3')
@@ -594,33 +758,49 @@ def self_test():
     nv = build_view('NHL', _nhl_ctx(), nfa, nfh)
     nsecs = {s['title']: s for s in nv['sections']}
     chk('nhl scoring title', 'GOALS FOR AND AGAINST' in nsecs, True)
-    nrecs = {r['label']: r for r in nsecs['RECORDS AND SITUATIONS']['rows']}
+    nrecs = allrows(nv)
     chk('nhl omits ats', 'Against the spread, all games' in nrecs, False)
     chk('nhl omits ats role',
         'Against the spread, in tonight’s role' in nrecs, False)
     chk('nhl keeps won-lost', nrecs['Won-lost']['away'], '4-3')
     chk('nhl keeps ou', 'Overs and unders' in nrecs, True)
-    nch = {r['label']: r for r in
-           nsecs['THE CHANCES IT CREATES AND GIVES UP']['rows']}
+    nch = allrows(nv)
     chk('nhl xgf 2dp', nch['Expected goals for, per 60']['away'], '2.91')
     chk('nhl xgf better', nch['Expected goals for, per 60']['better'],
         'Bruins')
     chk('nhl xga lower better',
         nch['Expected goals against, per 60']['better'], 'Bruins')
-    nrest = {r['label']: r for r in nsecs['THE REST OF HOW THEY PLAY']['rows']}
+    nrest = allrows(nv)
     chk('nhl sv% scaled', nrest['Goalie save %, last 5']['away'], '92.4%')
 
     # ---- NFL: the brand rule, and the other rank denominator
-    labels = [r['label'] for _t, _n, rs in SPORT_SPECS['NFL']['sections']
-              for r in rs]
+    def spec_labels(sp):
+        """EVERY label in a spec, sections and records_extra and ranked.
+
+        The brand assertion used to scan `sections` only, and when the
+        Sweat Stats rows moved into records_extra it went on passing while
+        checking a set that no longer contained them. A rule that can only
+        see part of the thing it guards is not a guard.
+        """
+        sp = SPORT_SPECS[sp]
+        out = [r['label'] for _t, _n, rs in sp['sections'] for r in rs]
+        out += [r['label'] for r in sp['records_extra']]
+        out += [l for l, _s, _t in sp['ranked']]
+        return out
+
+    labels = spec_labels('NFL')
     chk('nfl never says madden',
         any('madden' in l.lower() for l in labels), False)
     chk('nfl says sweat stats',
         any('Sweat Stats' in l for l in labels), True)
+    # no sport may leak the forbidden name, on any row of any kind
+    for _sp in SPORT_SPECS:
+        chk(f'{_sp} never says madden',
+            any('madden' in l.lower() for l in spec_labels(_sp)), False)
     nflv = build_view('NFL', {'away_team': 'Lions', 'home_team': 'Bears',
                               'away_madden_ovr': 88, 'home_madden_ovr': 79},
                       fa, fh)
-    nflrest = {r['label']: r for r in nflv['sections'][1]['rows']}
+    nflrest = allrows(nflv)
     chk('nfl rating better', nflrest['Sweat Stats team rating']['better'],
         'Lions')
     chk('nfl rank_of', [r for r in nflv['sections'][3]['rows']
@@ -672,6 +852,24 @@ def self_test():
     chk('thr scaled: lower-better flips', _pick(0.561, 0.528, 1.0, False,
                                                 100.0), 'H')
 
+    # ---- reversed column names. `elo` is `elo_home`/`elo_away` in both NBA
+    #      and NHL and nothing else in those tables is, which is how a
+    #      coverage grep for home_* missed the NHL doc's Elo row.
+    chk('rev keys flip', _keys(R('L', 'elo', 1, True, rev=True)),
+        ('elo_away', 'elo_home'))
+    chk('normal keys', _keys(R('L', 'pace', 1, True)),
+        ('away_pace', 'home_pace'))
+    chk('flag rows have rev', _keys(B('L', 'is_b2b')),
+        ('away_is_b2b', 'home_is_b2b'))
+    chk('style rows have rev', _keys(S('L', 'pace', 1, 'n')),
+        ('away_pace', 'home_pace'))
+    _elo = build_view('NHL', {'away_team': 'A', 'home_team': 'H',
+                              'elo_away': 1400, 'elo_home': 1460}, 
+                      factor_forms.Form(False), factor_forms.Form(False))
+    _er = {r['label']: r for s_ in _elo['sections'] for r in s_['rows']}
+    chk('rev row reads its own columns', _er['Elo rating']['home'], '1460')
+    chk('rev row picks a side', _er['Elo rating']['better'], 'H')
+
     # ---- every spec names a start column we can actually read
     for sp in SPORT_SPECS:
         chk(f'{sp} has start col', sp in START_COL, True)
@@ -681,11 +879,11 @@ def self_test():
     for sp in SPORT_SPECS:
         cols = set(ctx_columns(sp))
         spec = SPORT_SPECS[sp]
-        stems = [r['stem'] for _t, _n, rs in spec['sections'] for r in rs]
-        stems += [r['stem'] for r in spec['records_extra']]
-        stems += [st for _l, st, _t in spec['ranked']]
-        missing = [st for st in stems
-                   if f'home_{st}' not in cols or f'away_{st}' not in cols]
+        srows = [r for _t, _n, rs in spec['sections'] for r in rs]
+        srows += list(spec['records_extra'])
+        srows += [R(l, st, t, True) for l, st, t in spec['ranked']]
+        missing = [r['stem'] for r in srows
+                   if _keys(r)[0] not in cols or _keys(r)[1] not in cols]
         chk(f'{sp} ctx_columns covers spec', missing, [])
         chk(f'{sp} ctx_columns has start', START_COL[sp] in cols, True)
         chk(f'{sp} ctx_columns has primary_play', 'primary_play' in cols,

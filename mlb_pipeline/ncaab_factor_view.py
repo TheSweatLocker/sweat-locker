@@ -147,6 +147,12 @@ def build_sections(c, fa, fh, at, ht):
         # The sample size belongs BESIDE the number, not in a footnote: a
         # 92.3 on 3 games and a 92.3 on 15 are different claims.
         r['away_n'], r['home_n'] = ac, hc
+        # `tonight` is the doc's own marker on the four home/road
+        # split rows -- `tr.tonight th` darkens the label, because
+        # these four describe the venue THIS game is played at.
+        # Carried in the spec so factor_doc_table reproduces the
+        # doc byte-for-byte instead of approximating it.
+        r['tonight'] = True
         rows.append(r)
     for lbl, av, hv, hi in (
             ('Scored, all games', mean(fa.all_for()), mean(fh.all_for()),

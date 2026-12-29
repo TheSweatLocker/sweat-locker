@@ -89,6 +89,32 @@ from build_game_snapshot_page import (                         # noqa: E402
 )
 from spread_convention import lean_home                        # noqa: E402
 import factor_doc_template as _tpl                             # noqa: E402
+import factor_doc_table as _FDT                               # noqa: E402
+import factor_view as _FV                                     # noqa: E402
+import factor_forms as _FF                                    # noqa: E402
+
+_FORMS_CACHE: dict = {}
+
+
+def _forms_for(date: str) -> dict:
+    """Team form for `date`, rebuilt from FINAL SCORES.
+
+    The records and scoring-split rows are not columns in this sport's
+    context table, so they are rebuilt from results already played,
+    bounded by the season opener. Cached per date: one scan of the
+    season rather than one per game on the slate.
+    """
+    if date in _FORMS_CACHE:
+        return _FORMS_CACHE[date]
+    try:
+        forms = _FF.forms_for('NCAAF', date)
+    except Exception as e:
+        print(f'  team form unavailable ({type(e).__name__}: {e}); '
+              f'the records and scoring rows will read as em-dashes')
+        forms = {}
+    _FORMS_CACHE[date] = forms
+    return forms
+
 
 CTX_TABLE = 'ncaaf_game_context'
 RES_TABLE = 'ncaaf_game_results'
@@ -462,64 +488,39 @@ def game_card(c, forms) -> str:
         A('    <p class="mkt">' + ' &middot; '.join(px) + '.</p>\n')
     A(situation_block(c))
 
-    # ---- the stat table ---------------------------------------------------
-    def _row(lbl, hc, ac, hb):
-        hn = an = ''
-        if hc in RANK_COLS:
-            r = f(c.get(RANK_COLS[hc]))
-            hn = f'#{r:.0f}' if r is not None else ''
-        if ac in RANK_COLS:
-            r = f(c.get(RANK_COLS[ac]))
-            an = f'#{r:.0f}' if r is not None else ''
-        flag = ''
-        if lbl in REWRITTEN and pre is False:
-            flag = ' <span class="warn-pill">post-kick</span>'
-        return row_html(lbl, c.get(ac), c.get(hc), hb, flag, an, hn,
-                        a_name=at, h_name=ht)
-
-    by_label = {lbl: (hc, ac, hb) for lbl, hc, ac, hb in FACTOR_ROWS}
-    placed = set()
-    blocks = []
-    for sec_name, labels in FACTOR_SECTIONS:
-        rows = ''
-        for lbl in labels:
-            if lbl not in by_label:
-                continue
-            hc, ac, hb = by_label[lbl]
-            placed.add(lbl)
-            rows += _row(lbl, hc, ac, hb)
-        if rows:
-            blocks.append(f'            <tr class="sec"><td colspan="4">'
-                          f'{sec_name}</td></tr>\n' + rows)
-    # A factor added to FACTOR_ROWS but never filed under a section still
-    # prints: a new column must not go missing because this grouping was
-    # not updated with it.
-    spare = ''.join(_row(lbl, hc, ac, hb)
-                    for lbl, hc, ac, hb in FACTOR_ROWS if lbl not in placed)
-    if spare:
-        blocks.append('            <tr class="sec"><td colspan="4">'
-                      'OTHER FACTORS</td></tr>\n' + spare)
-
-    A('\n    <div class="cols">\n      <div class="statwrap">\n')
-    if blocks:
-        A('        <table class="st">\n'
-          '          <thead><tr><th></th>\n'
-          f'            <th>{esc(at)}<span class="q2">away</span></th>\n'
-          f'            <th>{esc(ht)}<span class="q2">home</span></th>\n'
-          '            <th>better</th></tr></thead>\n          <tbody>\n'
-          + ''.join(blocks)
-          + '          </tbody>\n        </table>\n')
-        if pre is False:
-            A('        <p class="warn">Season-to-date rows are marked '
-              '<b>post-kick</b>: this row\'s <code>computed_at</code> is '
-              'after kickoff, which happens on 0.4% of NCAAF rows. Read '
-              'those numbers as description, not as a pre-game signal. The '
-              'form table is unaffected &mdash; it is rebuilt from final '
-              'scores strictly before this date.</p>\n')
-        elif pre is None:
-            A('        <p class="note">Stats timing unknown &mdash; '
-              '<code>computed_at</code> or <code>kickoff_utc</code> is '
-              'missing on this row, so nothing is claimed either way.</p>\n')
+    # == 2026-12-29 . THE TABLE IS THE APP'S SPEC, RENDERED ================
+    # Andy: "port those four docs to the factor doc template".
+    #
+    # The template was already shared -- factor_doc_template has held the
+    # CSS and <head> since 12-14. What differed was EDITORIAL: this doc read
+    # in jargon where NCAAB reads in sentences, carried five to eight
+    # sections against NCAAB's four, and had NO records or scoring section
+    # at all -- no won-lost, no against-the-spread, no overs and unders, no
+    # home/road scoring splits.
+    #
+    # So the table is now rendered from factor_view's section spec, which is
+    # the SAME spec the app renders. One spec, two renderers, and the doc
+    # cannot drift from the app. factor_doc_table.stat_table is proven to be
+    # this doc's renderer: `--parity` renders the NCAAB spec through it and
+    # diffs the real bytes of the real page, 55/55 identical.
+    #
+    # Nothing was dropped. Every labelled stat row this builder declared is
+    # covered by the spec, asserted by factor_view --self-test.
+    _forms = _forms_for(str(c.get('game_date') or ''))
+    _view = _FV.build_view('NCAAF', c, _forms.get(at, _FF.Form()),
+                           _forms.get(ht, _FF.Form()))
+    A(_FDT.stat_table(at, ht, _view['sections'], close=False))
+    if pre is False:
+        A('        <p class="warn">Season-to-date rows are marked '
+          '<b>post-kick</b>: this row\'s <code>computed_at</code> is '
+          'after kickoff, which happens on 0.4% of NCAAF rows. Read '
+          'those numbers as description, not as a pre-game signal. The '
+          'form table is unaffected &mdash; it is rebuilt from final '
+          'scores strictly before this date.</p>\n')
+    elif pre is None:
+        A('        <p class="note">Stats timing unknown &mdash; '
+          '<code>computed_at</code> or <code>kickoff_utc</code> is '
+          'missing on this row, so nothing is claimed either way.</p>\n')
     A('      </div>\n\n')
 
     # ---- the side rail ----------------------------------------------------

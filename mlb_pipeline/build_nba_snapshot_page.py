@@ -70,6 +70,32 @@ from build_game_snapshot_page import (                         # noqa: E402
 )
 from spread_convention import lean_home                        # noqa: E402
 import factor_doc_template as _tpl                            # noqa: E402
+import factor_doc_table as _FDT                               # noqa: E402
+import factor_view as _FV                                     # noqa: E402
+import factor_forms as _FF                                    # noqa: E402
+
+_FORMS_CACHE: dict = {}
+
+
+def _forms_for(date: str) -> dict:
+    """Team form for `date`, rebuilt from FINAL SCORES.
+
+    The records and scoring-split rows are not columns -- this sport's
+    context table has no points-per-game pair at all -- so they are
+    rebuilt from results already played, bounded by the season opener.
+    Cached per date: one scan of the season, not one per game.
+    """
+    if date in _FORMS_CACHE:
+        return _FORMS_CACHE[date]
+    try:
+        forms = _FF.forms_for('NBA', date)
+    except Exception as e:
+        print(f'  team form unavailable ({type(e).__name__}: {e}); '
+              f'the records and scoring rows will read as em-dashes')
+        forms = {}
+    _FORMS_CACHE[date] = forms
+    return forms
+
 
 CTX_TABLE = 'nba_game_context'
 RES_TABLE = 'nba_game_results'
@@ -385,53 +411,29 @@ def game_card(c, forms, bd, rec) -> str:
                          else f' (opened {ot:.1f})'))
         A(f'    <p class="mkt">{". ".join(mk)}.</p>\n')
 
-    # -- the stat table, sectioned like the NCAAB doc -----------------------
-    A('\n    <div class="cols">\n      <div class="statwrap">\n'
-      '        <table class="st">\n'
-      '          <thead><tr><th></th>\n'
-      f'            <th>{esc(at)}<span class="q2">away</span></th>\n'
-      f'            <th>{esc(ht)}<span class="q2">home</span></th>\n'
-      '            <th>better</th></tr></thead>\n          <tbody>\n')
-    by_label = {lbl: (hk, ak, hb) for lbl, hk, ak, hb in FACTOR_ROWS}
-    placed = set()
-    for sec_name, labels in FACTOR_SECTIONS:
-        rows = []
-        for lbl in labels:
-            if lbl not in by_label:
-                continue
-            hk, ak, hb = by_label[lbl]
-            placed.add(lbl)
-            rows.append(row_html(lbl, c.get(ak), c.get(hk), hb,
-                                 a_name=at, h_name=ht))
-        rows = [r for r in rows if r]
-        if rows:
-            A(f'            <tr class="sec"><td colspan="4">{sec_name}'
-              '</td></tr>\n')
-            A(''.join(rows))
-    # Any factor added to FACTOR_ROWS without being filed under a section
-    # still prints -- a new column must never go missing just because this
-    # grouping was not updated with it.
-    spare = [lbl for lbl, _h, _a, _b in FACTOR_ROWS if lbl not in placed]
-    if spare:
-        rows = []
-        for lbl in spare:
-            hk, ak, hb = by_label[lbl]
-            rows.append(row_html(lbl, c.get(ak), c.get(hk), hb,
-                                 a_name=at, h_name=ht))
-        rows = [r for r in rows if r]
-        if rows:
-            A('            <tr class="sec"><td colspan="4">OTHER FACTORS'
-              '</td></tr>\n')
-            A(''.join(rows))
-    hb2, ab2 = c.get('home_is_b2b'), c.get('away_is_b2b')
-    if hb2 is not None or ab2 is not None:
-        # back-to-back is a flag, not a quantity, so no winner is marked
-        A('            <tr class="sec"><td colspan="4">SCHEDULE</td></tr>\n'
-          f'            <tr><th>Back-to-back</th>'
-          f'<td>{"yes" if ab2 else "no"}</td>'
-          f'<td>{"yes" if hb2 else "no"}</td>'
-          f'<td class="who"></td></tr>\n')
-    A('          </tbody>\n        </table>\n      </div>\n\n')
+    # == 2026-12-29 . THE TABLE IS THE APP'S SPEC, RENDERED ================
+    # Andy: "port those four docs to the factor doc template".
+    #
+    # The template was already shared -- factor_doc_template has held the
+    # CSS and <head> since 12-14. What differed was EDITORIAL: this doc read
+    # in jargon where NCAAB reads in sentences, carried five to eight
+    # sections against NCAAB's four, and had NO records or scoring section
+    # at all -- no won-lost, no against-the-spread, no overs and unders, no
+    # home/road scoring splits.
+    #
+    # So the table is now rendered from factor_view's section spec, which is
+    # the SAME spec the app renders. One spec, two renderers, and the doc
+    # cannot drift from the app. factor_doc_table.stat_table is proven to be
+    # this doc's renderer: `--parity` renders the NCAAB spec through it and
+    # diffs the real bytes of the real page, 55/55 identical.
+    #
+    # Nothing was dropped. Every labelled stat row this builder declared is
+    # covered by the spec, asserted by --self-test.
+    _forms = _forms_for(str(c.get('game_date') or ''))
+    _fa = _forms.get(at, _FF.Form())
+    _fh = _forms.get(ht, _FF.Form())
+    _view = _FV.build_view('NBA', c, _fa, _fh)
+    A(_FDT.stat_table(at, ht, _view['sections']))
 
     # -- the side rail ------------------------------------------------------
     A('      <div class="side">\n')
