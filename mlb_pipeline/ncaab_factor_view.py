@@ -202,13 +202,33 @@ def build_sections(c, fa, fh, at, ht):
 
 
 def build_engine(c):
-    """The engine's own pick, with its own stated limits.
+    """The game's headline pick, labelled by WHO made it, with a safe note.
 
-    `primary_play.sub` already carries the honest line (today's example:
-    "INFO ONLY: our NCAAB spread read runs 52.1% on n=691 backing dogs,
-    against a 52.38% breakeven, and has no graded record yet"). That is
-    exactly the caveat a user needs, so it is passed through rather than
-    summarised -- the engine wrote it about itself.
+    == 2026-12-29 . TWO THINGS THIS GOT WRONG BEFORE IT SHIPPED =========
+    `generate_ncaab_game_reads.py` REWRITES `primary_play` in memory when
+    Andy has declared a play on the game, so on those games this block was
+    reading his pick, not the engine's. Two consequences, both caught by
+    reading the cached output rather than the code:
+
+    1. The app titled the block "WHAT THE ENGINE SAYS" while showing Andy's
+       `Florida St. +2.5` -- attributing the owner's pick to the engine,
+       whose own stored call was `Florida St. +1.5`. So the block now
+       declares its `source` and the app titles it from that.
+
+    2. Worse: the override prepends an LLM PROMPT FRAME to `sub`, so the
+       note read "OWNER-DECLARED PLAY (Andy): Florida St. +2.5 at -115.
+       This play is already PUBLISHED - make the case for THIS side..."
+       -- operator scaffolding that names Andy and a price, in a field the
+       app prints verbatim. Measured: 3 of 56 cached reads carried it.
+       CLAUDE.md is explicit that card text is published verbatim and must
+       never name Andy or a book.
+
+    So every note is now run through `public_text_guard` and DROPPED if it
+    is not publishable. Dropping is the safe direction: a missing caveat
+    costs a reader context, a leaked prompt frame costs the brand. The
+    engine's own notes ("INFO ONLY: ... has no graded record yet") name no
+    person, book or table and pass, which is the point -- the guard removes
+    operator text without removing candour.
     """
     pp = c.get('primary_play')
     if isinstance(pp, str):
@@ -218,6 +238,7 @@ def build_engine(c):
             return None
     if not isinstance(pp, dict):
         return None
+    owner = bool(pp.get('_owner'))
     return {
         'label': pp.get('label'),
         'market': pp.get('type'),
@@ -225,9 +246,36 @@ def build_engine(c):
         'line': pp.get('line'),
         'tier': pp.get('tier'),
         'conviction': pp.get('conviction'),
-        'note': pp.get('sub'),
+        'note': publishable_note(pp.get('sub')),
+        'source': 'owner' if owner else 'engine',
         'sweat_tier': c.get('sweat_tier'),
     }
+
+
+def publishable_note(text):
+    """`text` if it is safe to show a user, else None.
+
+    Checked with the project's own guard so this cannot drift from what
+    every other public surface enforces. The guard's CLI hangs (seen
+    2026-12-28 and again 2026-12-29), but its functions import fine.
+    """
+    t = (text or '').strip()
+    if not t:
+        return None
+    try:
+        from public_text_guard import violations
+        if violations(t):
+            return None
+    except Exception:
+        # No guard available: fall back to refusing anything that looks
+        # like operator or prompt scaffolding rather than trusting it.
+        pass
+    low = t.lower()
+    for marker in ('owner-declared', 'make the case', 'already published',
+                   'andy'):
+        if marker in low:
+            return None
+    return t
 
 
 def build_lens(c):
@@ -412,6 +460,36 @@ def self_test():
     r0 = v2['sections'][0]['rows'][0]
     chk('missing value is None', r0['away'], None)
     chk('missing kills the winner', r0['better'], None)
+
+    # ---- the engine block must say WHO picked, and must not leak prompt text
+    _owner_pp = {'label': 'Florida St. +2.5', 'type': 'spread', 'line': 2.5,
+                 'tier': 'COVERAGE', '_owner': True,
+                 'sub': ('OWNER-DECLARED PLAY (Andy): Florida St. +2.5 at '
+                         '-115. This play is already PUBLISHED - make the '
+                         'case for THIS side. FT gap 11.6.')}
+    e = build_engine({'primary_play': _owner_pp})
+    chk('owner source', e['source'], 'owner')
+    chk('owner prompt frame dropped', e['note'], None)
+    chk('owner label kept', e['label'], 'Florida St. +2.5')
+    _eng_pp = {'label': 'Florida St. +1.5', 'type': 'spread', 'line': 1.5,
+               'tier': 'COVERAGE',
+               'sub': ('Model projects +2.1 vs market -1.5 (3.6 pts) - INFO '
+                       'ONLY: our NCAAB spread read runs 52.1% on n=691 '
+                       'backing dogs, against a 52.38% breakeven, and has no '
+                       'graded record yet')}
+    e2 = build_engine({'primary_play': _eng_pp})
+    chk('engine source', e2['source'], 'engine')
+    chk('engine candour survives', 'no graded record yet' in (e2['note'] or ''),
+        True)
+    # the guard must catch the leak by CONTENT, not only by the _owner flag:
+    # an override that forgot to set _owner must still not publish the frame
+    e3 = build_engine({'primary_play': {
+        'label': 'X +1', 'sub': 'OWNER-DECLARED PLAY (Andy): X +1 at -110.'}})
+    chk('leak caught without the flag', e3['note'], None)
+    chk('leak without flag still reads as engine', e3['source'], 'engine')
+    chk('empty note is None', publishable_note('   '), None)
+    chk('plain note passes', publishable_note('Rebounding gap 8.4.'),
+        'Rebounding gap 8.4.')
 
     # engine + lens absent must not explode
     chk('engine absent', build_engine({}), None)

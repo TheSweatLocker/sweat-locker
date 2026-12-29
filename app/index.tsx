@@ -12183,10 +12183,16 @@ setJerryHistory(prev => {
                     </View>
                   ))}
 
+                  {/* Titled by `source`, not hardcoded: the read generator
+                      rewrites primary_play to the owner's pick on games he
+                      has declared, so a fixed "WHAT THE ENGINE SAYS" would
+                      attribute his play to the engine. `note` is already
+                      guarded server-side -- on owner games it carried an LLM
+                      prompt frame naming Andy and a price. */}
                   {eng && eng.label ? (
                     <View style={{marginTop:12,paddingTop:9,borderTopWidth:1,borderTopColor:'rgba(74,158,255,0.15)'}}>
                       <Text style={{color:THEME.textDim,fontSize:10,fontWeight:'700',letterSpacing:0.5,marginBottom:4}}>
-                        WHAT THE ENGINE SAYS
+                        {eng.source === 'owner' ? 'THE DECLARED PLAY' : 'WHAT THE ENGINE SAYS'}
                       </Text>
                       <Text style={{color:THEME.textDim,fontSize:12.5,fontWeight:'700'}}>
                         {`${eng.label}${eng.tier ? `  ·  ${eng.tier}` : ''}${eng.conviction != null ? ` ${eng.conviction}` : ''}`}
