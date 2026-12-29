@@ -224,14 +224,45 @@ def _public_or_drop(text, field):
 
 def build(date: str, potd_label: str | None):
     """(top_8, potd, stats) from the receipts already written for `date`."""
+    # ══ 2026-12-29 · A DEDUPED SWEAT_CARD RECEIPT HID A PLAY ENTIRELY ═══
+    # This asked for surface='eq.sweat_card' only. log_owner_card writes each
+    # declared play to BOTH sweat_card and sharp_card, so one surface was
+    # enough -- until the engine happened to publish the same (game, market,
+    # side) first. On 12-29 generate_sweat_card ran at 13:56 and published
+    # 'Florida St. +2.5' on sweat_card; the owner card at 14:30 then declared
+    # the SAME side, log_owner_card correctly refused to duplicate it
+    # ("already in the record"), and the only owner-declared receipt for that
+    # play was the sharp_card one. This query could not see it, so the POTD
+    # step refused Andy's own POTD as "NOT AMONG THE OWNER PLAYS" -- while
+    # the other two plays, which the engine had not touched, went through.
+    #
+    # The deduping is right and so is the refusal; the bug is reading one
+    # surface and calling it the set of declared plays. Read both owner
+    # surfaces and dedupe on the PLAY, preferring the sweat_card row so the
+    # ordinary two-receipt case behaves exactly as before.
     rec = get('public_receipts',
               select='id,sport,surface,market,pick_label,pick_side,pick_line,'
                      'pick_odds,matchup,audit,game_id',
-              game_date=f'eq.{date}', surface='eq.sweat_card',
-              order='id.asc', limit='200')
-    own = [x for x in rec
-           if isinstance(x.get('audit'), dict)
-           and x['audit'].get('declared_by') == 'Andy']
+              game_date=f'eq.{date}', surface='in.(sweat_card,sharp_card)',
+              order='id.asc', limit='400')
+    own_all = [x for x in rec
+               if isinstance(x.get('audit'), dict)
+               and x['audit'].get('declared_by') == 'Andy']
+    _by_play: dict[tuple, dict] = {}
+    for x in own_all:
+        k = (x.get('sport'), x.get('game_id'), x.get('market'),
+             x.get('pick_side'), x.get('pick_line'))
+        cur = _by_play.get(k)
+        if cur is None or (cur.get('surface') != 'sweat_card'
+                           and x.get('surface') == 'sweat_card'):
+            _by_play[k] = x
+    own = sorted(_by_play.values(), key=lambda x: x['id'])
+    _recovered = [x['pick_label'] for x in own
+                  if x.get('surface') != 'sweat_card']
+    if _recovered:
+        print(f'  note: {len(_recovered)} play(s) carried only a sharp_card '
+              f'receipt (the engine published the same side first, so the '
+              f'sweat_card copy was deduped): {", ".join(_recovered)}')
     if not own:
         return None, None, {'reason': 'no owner receipts for that date'}
     # context rows, per sport, for matchup/venue/commence_time

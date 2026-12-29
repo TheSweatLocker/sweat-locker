@@ -645,11 +645,27 @@ def build_alignment(c: dict, ext_rows: list, lens_fields: dict,
             'key': f'extreme_public_{_mkt_key}',
             'label': f'FADE PUBLIC · {_mkt_pretty}',
             'value': f"{_xp.get('money', 0)}% $ · {_xp.get('bets', 0)}% bets on {_side_label}",
+            # 2026-12-29 THE EDGE CLAIM IS GONE, THE READING STAYS.
+            # This tooltip asserted "Historical fade edge fires when one side
+            # crosses 90/90 with no sharp counter-signal" as a statement of
+            # fact, and it renders verbatim to users. Graded against results
+            # by audit_factor_doc_vs_results.py, the one chip instance that
+            # clears n>=30 -- NCAAF moneyline -- went 6-24 FADING, i.e. 20.00%
+            # (n=30), with the extreme-public side winning 80% of the time.
+            # Every other sport has n<30 for the chip, so that is the only
+            # testable case and it runs the other way.
+            #
+            # The chip still earns its place: it was added 2026-09-13 because
+            # a 100%-money/99%-bets game showed no cue at all on the card, and
+            # knowing where the crowd is remains worth seeing. So keep the
+            # position reading and the cross-reference, and stop telling the
+            # reader an edge fires.
             'tooltip': (
                 f"{_side_label} sits at {_xp.get('money', 0)}% money and "
                 f"{_xp.get('bets', 0)}% of bets — extreme public bias. "
-                'Historical fade edge fires when one side crosses 90/90 with '
-                'no sharp counter-signal. Cross-reference the sharp side + RLM.'
+                'This shows where the crowd is, not which way to bet: graded '
+                'on settled games the fade has not paid. Cross-reference the '
+                'sharp side + RLM.'
             ),
             'kind': 'warn',
             'priority': 82,
