@@ -522,9 +522,31 @@ def esc(s) -> str:
     return html.escape(str(s if s is not None else ''), quote=False)
 
 
+def unit(text, suffix):
+    """`suffix` with its trailing 's' dropped when the number reads exactly 1.
+
+    2026-12-30, Andy: "fix the 1 days plural in both." Deliberately narrow.
+    It keys off the ALREADY-FORMATTED text, not the stored value, so:
+      - '0 days' keeps its 's' (0 is plural in English, '0 day' is wrong),
+      - '1.0 days' keeps its 's' (a decimal is plural), only a bare '1' loses
+        it, which is why the test pins the dp=1 form,
+      - a suffix that does not end in 's' ('%', ' lb', the inch mark) is
+        returned untouched, so this cannot reach any other row.
+    The only pluralised suffix anywhere in the five docs is ' days'; the one
+    other rest string, `generate_nba_game_reads._rest_edge`, is guarded by
+    `abs(d) < 2` and so can never print a 1.
+    """
+    if suffix and suffix.endswith('s') and text == '1':
+        return suffix[:-1]
+    return suffix
+
+
 def num(x, d=1, suffix=''):
     v = f(x)
-    return '&mdash;' if v is None else f'{v:.{d}f}{suffix}'
+    if v is None:
+        return '&mdash;'
+    t = f'{v:.{d}f}'
+    return f'{t}{unit(t, suffix)}'
 
 
 def row(label, a_val, h_val, winner, note=''):

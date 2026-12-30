@@ -60,6 +60,7 @@ import sys
 import factor_forms
 from ncaab_factor_view import (
     NOTE_SOR, NOTE_THIN, publishable_note, build_lens, _f, _row, _named,
+    unit,
 )
 
 VIEW_VERSION = 'factor_view_v1_2026-12-29'
@@ -341,8 +342,12 @@ def _pick(a, h, thr, higher, mult=1.0):
 
 
 def _fmt(v, mult, dp, sfx):
+    """Displayed value. The suffix depluralises through the doc's `unit`."""
     v = _f(v)
-    return None if v is None else f'{v * mult:.{dp}f}{sfx}'
+    if v is None:
+        return None
+    t = f'{v * mult:.{dp}f}'
+    return f'{t}{unit(t, sfx)}'
 
 
 def _pct(w, l):
@@ -733,6 +738,9 @@ def self_test():
         None)
     chk('nba pace note', rest['Pace, possessions per game']['note'],
         'Lakers wants it faster')
+    # fixture rest is away 1 / home 3 -> the singular case reaches a real row
+    chk('nba rest singular', rest['Days rest']['away'], '1 day')
+    chk('nba rest plural', rest['Days rest']['home'], '3 days')
     recs = allrows(v)
     chk('nba has ats row', 'Against the spread, all games' in recs, True)
     chk('nba rank_of', recs['Resume quality, SoR']['rank_of'], 30)

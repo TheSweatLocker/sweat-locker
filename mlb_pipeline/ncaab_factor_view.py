@@ -45,7 +45,7 @@ import json
 import sys
 
 from build_game_snapshot_page import (
-    pick_side, mean, pct,
+    pick_side, mean, pct, unit,
     T_EFG, T_FTR, T_HT, T_ORB, T_PCT, T_PTS, T_RATING, T_SOR, T_SOS,
     T_TEMPO, T_TOV,
 )
@@ -68,9 +68,16 @@ def _f(x):
 
 
 def _n(x, d=1, suffix=''):
-    """Plain-text number. Mirrors the doc's `num` without HTML entities."""
+    """Plain-text number. Mirrors the doc's `num` without HTML entities.
+
+    The suffix goes through the doc's own `unit`, so '1 day' depluralises
+    identically on both sides of the parity test rather than in two copies.
+    """
     v = _f(x)
-    return None if v is None else f'{v:.{d}f}{suffix}'
+    if v is None:
+        return None
+    t = f'{v:.{d}f}'
+    return f'{t}{unit(t, suffix)}'
 
 
 def _row(label, a_val, h_val, better, note=None):
@@ -450,6 +457,13 @@ def self_test():
     # rest equal -> nobody
     chk('rest no winner', recs['Days rest']['better'], None)
     chk('rest value', recs['Days rest']['away'], '7 days')
+    # 2026-12-30 depluralisation, pinned on BOTH sides of the boundary so a
+    # blanket s-strip cannot pass: only a bare '1' loses the s.
+    chk('unit 1 singular', _n(1, 0, ' days'), '1 day')
+    chk('unit 0 stays plural', _n(0, 0, ' days'), '0 days')
+    chk('unit 2 stays plural', _n(2, 0, ' days'), '2 days')
+    chk('unit decimal stays plural', _n(1, 1, ' days'), '1.0 days')
+    chk('unit leaves pct alone', _n(1, 0, '%'), '1%')
     # sos gap 0.2 < T_SOS 2.0 -> nobody, but ranks still carried
     chk('sos no winner', recs['Schedule faced so far']['better'], None)
     chk('sos rank', recs['Schedule faced so far']['away_rank'], '85')
