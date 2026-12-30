@@ -500,10 +500,27 @@ def best_board(rows: list, flipped: bool, now: dt.datetime) -> dict:
                 else max(lines)
             if bl is not None:
                 gain = abs(bl - worst)
-        newest = max(t for (_r, _b, t) in items)
+        # ══ 2026-12-30 · THE PILL BELONGS TO THE QUOTE, NOT THE GROUP ══
+        # This was `max(t for ... in items)` -- the newest capture across
+        # EVERY book in the group -- so a lagging book's price was stamped
+        # with a rival's freshness. The shown quote is disproportionately
+        # the lagging one: a book that stopped updating keeps an off-market
+        # number, and an off-market number is exactly what wins `better()`.
+        # So the bug selected for the quotes most likely to be gone.
+        # Measured on the 12-30 NCAAB slate: 28 of 208 spread groups
+        # (13.5%) read "fresh" over a quote whose own book was 60+ min
+        # stale, the worst 1,064 min. Two of them were on the owner card --
+        # Little Rock -7.5 at +100 (615 min old against a 28-min group,
+        # carried as "even money helps") and Detroit Mercy +4.5 at -125.
+        # Age is the newest capture among the books TIED at the shown
+        # quote, because the price is gettable if any of them still posts
+        # it -- the same set `tops` is built from.
         try:
+            own = max(t for (_r, _b, t) in items
+                      if f(_r.get('line')) == f(top[0].get('line'))
+                      and f(_r.get('price')) == f(top[0].get('price')))
             age = (now - dt.datetime.fromisoformat(
-                newest.replace('Z', '+00:00'))).total_seconds() / 60.0
+                own.replace('Z', '+00:00'))).total_seconds() / 60.0
         except (ValueError, AttributeError):
             age = None
         key = (mkt, side)
@@ -1788,6 +1805,20 @@ def self_test() -> int:
               f'the LOWER total is the better over ({ov["line"]})'))
     c.append((abs(ov['age_min'] - 30.0) < 1e-6,
               f'freshness is measured in minutes ({ov["age_min"]})'))
+    # 2026-12-30: the pill must age the SHOWN quote, not the group. Here the
+    # best number is the stale book's, and a rival refreshed a minute ago.
+    lag = [
+        {'market': 'spread', 'side': 'home', 'book': 'hr', 'line': -6.5,
+         'price': -110, 'captured_at': '2026-12-07T02:00:00Z'},
+        {'market': 'spread', 'side': 'home', 'book': 'dk', 'line': -7.5,
+         'price': -110, 'captured_at': '2026-12-07T12:29:00Z'},
+    ]
+    lb = best_board(lag, False, now)[('spread', 'home')]
+    c.append((lb['books'] == ['hr'],
+              f'the stale book still owns the best number ({lb["books"]})'))
+    c.append((abs(lb['age_min'] - 630.0) < 1e-6,
+              f'and it is aged at ITS OWN capture, not the group\'s 1 min '
+              f'({lb["age_min"]})'))
     bf = best_board(rows, True, now)
     c.append((bf[('spread', 'away')]['line'] == -6.5
               and ('spread', 'home') not in bf,
