@@ -79,7 +79,8 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 
 from build_game_snapshot_page import (                         # noqa: E402
-    SB, H, best_board, esc, f, gm, num, page, pct, plain, ts,
+    SB, H, best_board, conviction_phrase, esc, f, gm, num, page, pct,
+    plain, ts,
 )
 import factor_doc_template as _tpl                            # noqa: E402
 import factor_doc_table as _FDT                               # noqa: E402
@@ -655,7 +656,7 @@ def game_card(c, forms, bd=None, rec=None) -> str:
     pp = c.get('primary_play') or {}
     if isinstance(pp, dict) and (pp.get('side') or pp.get('label')):
         _tier = esc(pp.get('tier') or c.get('sweat_tier') or '?')
-        _conv = c.get('sweat_score')
+        _conv = conviction_phrase(pp)
         _label = pp.get('label') or f'{pp.get("side")} {pp.get("type") or ""}'
         # The engine's record at real prices, or nothing. A conviction
         # number is the model scoring itself, which is not evidence that it
@@ -680,7 +681,7 @@ def game_card(c, forms, bd=None, rec=None) -> str:
                     'to quote beside this. Conviction is the model scoring '
                     'itself, not evidence.</span>')
         A(f'        <p class="eng">Engine says <b>{esc(_label)}</b> &mdash; '
-          f'{_tier}, conviction {esc(_conv)}. {_ctx}</p>\n')
+          f'{_tier}, {_conv}. {_ctx}</p>\n')
     else:
         # Say it out loud. A game the engine declined rendering nothing
         # leaves the reader unable to tell "engine passed" from "the

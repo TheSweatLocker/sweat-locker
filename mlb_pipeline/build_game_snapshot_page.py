@@ -558,6 +558,48 @@ def unit(text, suffix):
     return suffix
 
 
+def pick_conviction(pp):
+    """The PICK's own conviction, or None when it was never scored.
+
+    2026-12-31 - THE SCORE OF THE GAME IS NOT THE SCORE OF THE PICK, AND
+    AN ABSENT CONVICTION IS A STATEMENT, NOT A HOLE.
+
+    All four doc sites that printed conviction read `sweat_score`, the
+    GAME's composite, while taking `tier` from `primary_play` -- the
+    comment beside the tier line spells out why the game's value must not
+    be printed beside a capped pick, and the next line printed it anyway.
+    Measured over 12-29/12-30 the two disagree on 92 of 96 NCAAB picks,
+    15 of 15 NBA and 2 of 2 NFL; the worst shape is a pick the engine
+    tiered PASS at conviction 0 rendering as "conviction 73", a strong
+    call on a game the engine declined.
+
+    There is deliberately NO fallback to the game score. The resolver
+    REMOVES `conviction` when a pick is unpriced
+    (ncaab_resolve_primary_play:1772) because there is no honest
+    probability without a price, and every consumer is built to fail
+    closed on the missing key. Defaulting it here would re-commit the
+    `|| 55` bug that shipped a LEAN at "55% confidence" onto 58 live
+    cards ([[feedback_falsy_zero_invented_a_tier_and_a_confidence]]).
+    The same absence also marks the context builder's PRELIMINARY blob,
+    which carries a cap/floor shape and no conviction at all -- on the
+    12-31 NCAAB board that is 12 of 41 picks, 6 unpriced moneylines and
+    6 totals/spreads the resolver never stamped.
+
+    Callers render the absence with `conviction_phrase`, which says "not
+    scored" rather than omitting the clause, because a read with no
+    conviction still has a TAKE and must not collapse into "declined"
+    (test_unscored_read_is_not_a_pass.py).
+    """
+    if isinstance(pp, dict) and pp.get('conviction') is not None:
+        return pp.get('conviction')
+    return None
+
+
+def conviction_phrase(pp):
+    """`conviction 57`, or `conviction not scored` when it has none."""
+    v = pick_conviction(pp)
+    return 'conviction not scored' if v is None else f'conviction {esc(v)}'
+
 def num(x, d=1, suffix=''):
     v = f(x)
     if v is None:
@@ -1539,10 +1581,11 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi, mv_obs=None) -> str:
         # advertises a tier the gate already took away
         # ([[feedback_a_display_label_became_a_gating_tier]]).
         tier = esc(pp.get('tier') or c.get('sweat_tier') or '?')
-        conv = c.get('sweat_score')
+        # ...and the PICK's own conviction, for the very same reason.
+        conv = conviction_phrase(pp)
         label = pp.get('label') or f'{pp.get("side")} {pp.get("type") or ""}'
         A(f'        <p class="eng">Engine says <b>{esc(label)}</b> &mdash; '
-          f'{tier}, conviction {esc(conv)}. <span class="gm">Our NCAAB read '
+          f'{tier}, {conv}. <span class="gm">Our NCAAB read '
           f'is {rw}-{rl} ({r_hit:.1f}%) on real prices at n={r_n}, '
           f'{r_roi:+.2f}% ROI &mdash; under the 52.4% you need, so it is not '
           f'a recommendation.</span></p>\n')
@@ -1664,8 +1707,8 @@ def other_card(sp, r) -> str:
     if isinstance(pp, dict) and (pp.get('side') or pp.get('label')):
         label = pp.get('label') or f'{pp.get("side")} {pp.get("type") or ""}'
         L.append(f'    <p class="opick">Engine: <b>{esc(label)}</b> '
-                 f'&mdash; {esc(tier or "?")}, conviction '
-                 f'{esc(r.get("sweat_score"))}</p>\n')
+                 f'&mdash; {esc(tier or "?")}, '
+                 f'{conviction_phrase(pp)}</p>\n')
     else:
         L.append('    <p class="onote">No engine pick on this game.</p>\n')
     L.append('  </div>\n')
@@ -1825,6 +1868,28 @@ def self_test() -> int:
               'a FLIPPED match swaps the spread sides'))
     c.append((bf[('total', 'over')]['line'] == 139.5,
               'and never swaps over/under'))
+
+    # 2026-12-31: conviction belongs to the PICK, not to the game. The
+    # PASS/0 shape is the real 12-30 Toronto row that rendered as 73.
+    c.append((pick_conviction({'label': 'Toronto Raptors -7.5',
+                               'tier': 'PASS', 'conviction': 0}) == 0,
+              'a PASS pick at conviction 0 keeps its 0'))
+    c.append((conviction_phrase({'label': 'x', 'conviction': 50})
+              == 'conviction 50',
+              'a capped pick prints its own conviction'))
+    # The resolver POPS conviction on an unpriced pick on purpose. Falling
+    # back to the game score here is the `|| 55` bug; saying "not scored"
+    # is the contract test_unscored_read_is_not_a_pass.py pins.
+    c.append((pick_conviction({'label': 'x', 'tier': 'COVERAGE'}) is None,
+              'an unpriced pick has NO conviction, not the game score'))
+    c.append((conviction_phrase({'label': 'x', 'tier': 'COVERAGE'})
+              == 'conviction not scored',
+              'and it renders as "not scored", not as a number'))
+    c.append((conviction_phrase({'label': 'x', 'conviction': 0})
+              == 'conviction 0',
+              'a real 0 is still printed -- falsy is not missing'))
+    c.append((pick_conviction(None) is None,
+              'a missing pick dict does not raise'))
 
     bad = [m for ok, m in c if not ok]
     for ok, m in c:

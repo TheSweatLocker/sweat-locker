@@ -65,8 +65,8 @@ sys.path.insert(0, str(_HERE))
 # Shared helpers — imported, not copied. A second copy of spread_cover or of
 # the pager is a second thing to keep in step.
 from build_game_snapshot_page import (                         # noqa: E402
-    SB, H, best_board, esc, et_clock, f, gm, mean, num, page, pct, plain,
-    spread_cover, ts,
+    SB, H, best_board, esc, et_clock, f, gm, mean, num, page, pct,
+    conviction_phrase, plain, spread_cover, ts,
 )
 from spread_convention import lean_home                        # noqa: E402
 import factor_doc_template as _tpl                            # noqa: E402
@@ -517,8 +517,8 @@ def game_card(c, forms, bd, rec) -> str:
                 ' <span class="gm">No priced NBA read record yet.</span>')
         A('        <p class="cap">The engine</p>\n'
           f'        <p class="eng">Engine says <b>{esc(pp.get("label"))}</b> '
-          f'&mdash; {esc(pp.get("tier"))}, conviction '
-          f'{esc(c.get("sweat_score"))}.{tail}</p>\n')
+          f'&mdash; {esc(pp.get("tier"))}, '
+          f'{conviction_phrase(pp)}.{tail}</p>\n')
     A('      </div>\n    </div>\n  </article>\n')
     return ''.join(L)
 
