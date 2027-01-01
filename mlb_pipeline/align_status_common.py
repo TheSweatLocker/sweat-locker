@@ -211,19 +211,32 @@ def load_public_splits_snapshot(sb_url: str, sb_key: str, sport_code: str,
     # so averaging them would invent a consensus that neither source has.
     from datetime import datetime, timedelta, timezone
     ts_cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
+    PAGE_CEILING = 120000
     # 2026-08-28: paginate — client `limit=10000` is capped server-side
     # at 1000. Prior version silently dropped later snapshots for late-
     # slate games, then combined with unsorted iteration (also fixed)
     # to serve stale morning splits downstream.
+    #
+    # 2027-01-01: that pagination read `snapshot_ts.asc` and stopped at
+    # offset 50,000, so once the 14-day window outgrew the ceiling the
+    # rows it discarded were the NEWEST ones — the whole of today. The
+    # window held 53,351 NCAAB rows; offset 50,000 landed on 12-31T22:45
+    # and every game on the 01-01 slate read `no_data` while
+    # public_splits_v2 held 626 rows for those 12 game_ids. Nothing
+    # downstream could see it: the loader returned 427 games, so the
+    # count looked healthy and only the current slate was missing.
+    # Now ordered DESC, so the first page is the newest and the ceiling
+    # can only drop stale rows. The de-dup below is inverted to match:
+    # newest-first means FIRST write wins, not last.
     rows = []
-    for off in range(0, 50000, 1000):
+    for off in range(0, PAGE_CEILING, 1000):
         r = requests.get(
             f'{sb_url}/rest/v1/public_splits_v2',
             params={'sport': f'eq.{sport_code}', 'source': 'in.(so,fr)',
                     'snapshot_ts': f'gte.{ts_cutoff}',
                     'select': 'game_id,source,market,side,metric,value,'
                               'snapshot_ts',
-                    'order': 'snapshot_ts.asc',
+                    'order': 'snapshot_ts.desc',
                     'limit': 1000, 'offset': off},
             headers=h, timeout=30,
         )
@@ -231,11 +244,20 @@ def load_public_splits_snapshot(sb_url: str, sb_key: str, sport_code: str,
         if not isinstance(chunk, list): return {}
         rows.extend(chunk)
         if len(chunk) < 1000: break
+    else:
+        # Ordered desc, so hitting the ceiling drops only the oldest rows
+        # — but say so rather than letting it pass unremarked.
+        print(f'  !! public_splits_v2 {sport_code}: hit the '
+              f'{PAGE_CEILING}-row page ceiling; oldest snapshots in the '
+              f'14-day window were not read (newest are, order is desc)')
 
     # (game_id, source) → market → side → {bets_pct, money_pct}. Keyed by
     # source as well, because a newer `fr` row must NOT overwrite an `so`
     # reading of the same side -- these are two independent feeds, and the
     # snapshot_ts.asc ordering means last-write-wins within a key.
+    # Rows arrive newest-first, so the FIRST value seen for a
+    # (game, source, market, side, metric) key is the current one and
+    # later rows are history. Do not overwrite.
     per_src = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     latest_ts = defaultdict(str)
     for row in rows:
@@ -248,7 +270,9 @@ def load_public_splits_snapshot(sb_url: str, sb_key: str, sport_code: str,
         ts = row.get('snapshot_ts') or ''
         if not (gid and src and mkt and side and metric and val is not None):
             continue
-        per_src[(gid, src)][mkt][side][metric] = float(val)
+        _cell = per_src[(gid, src)][mkt][side]
+        if metric not in _cell:           # newest-first: first write wins
+            _cell[metric] = float(val)
         if ts > latest_ts[(gid, src)]: latest_ts[(gid, src)] = ts
 
     # Per-game fallback: ScoresAndOdds where it exists, FadeReport otherwise.

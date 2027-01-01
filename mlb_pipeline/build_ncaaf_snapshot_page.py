@@ -595,11 +595,68 @@ def game_card(c, forms) -> str:
     return ''.join(L)
 
 
+def drop_phantom_duplicates(ctx: list, date: str, market_rows) -> list:
+    """Drop context rows for fixtures the market does not list.
+
+    A team cannot host two games on one date, but `ncaaf_game_context`
+    can hold two rows that say it does: bowl/CFP brackets are seeded
+    with projected matchups, and when the real pairing is set the
+    projected row is never retired. Both rows carry prices, so neither
+    looks empty -- the phantom's are simply stale.
+
+    The market settles it. `market_rows(game_id)` returns how many
+    `line_history` rows that fixture has drawn today; a fixture no book
+    lists draws none. Keep the priced rows of each duplicate group and
+    drop the rest. If the market has seen NONE of a group, keep them all
+    and say so -- an unpriced group means the clock or the puller, and
+    emptying the board would be worse than printing too much.
+    """
+    import collections as _c
+    by_home: dict = _c.defaultdict(list)
+    for c in ctx:
+        by_home[c.get('home_team')].append(c)
+    dupes = {h: g for h, g in by_home.items() if len(g) > 1}
+    if not dupes:
+        return ctx
+
+    drop: set = set()
+    for home, grp in sorted(dupes.items(), key=lambda kv: str(kv[0])):
+        counts = {c.get('game_id'): market_rows(c.get('game_id'))
+                  for c in grp}
+        print(f'  !! {home} is listed as hosting {len(grp)} fixtures on '
+              f'{date}; line_history rows today: '
+              + ', '.join(f'{g}={n}' for g, n in counts.items()))
+        if not any(counts.values()):
+            print('     none of them is priced -- keeping all; this is the '
+                  'puller or the clock, not a phantom')
+            continue
+        for gid, n in counts.items():
+            if not n:
+                drop.add(gid)
+                print(f'     dropping {gid} -- no book lists it, its prices '
+                      f'are stale')
+    return [c for c in ctx if c.get('game_id') not in drop]
+
+
 def build(date: str, out_path: Path) -> int:
     print(f'=== NCAAF factor board - {date} ===')
     ctx = plain(CTX_TABLE, {'select': '*', 'game_date': f'eq.{date}',
                             'order': f'{TIP_COL}.asc', 'limit': '100'})
     print(f'  {CTX_TABLE} {date}: {len(ctx)} game(s)')
+
+    def _market_rows(gid: str) -> int:
+        # One id per request, never in.(): a '&' in a composed key such as
+        # ncaaf_..._Texas A&M ends the query param and silently kills the
+        # whole in.() chunk.
+        return len(plain('line_history', {
+            'select': 'id', 'sport': 'eq.NCAAF', 'game_id': f'eq.{gid}',
+            'captured_at': f'gte.{date}', 'limit': '1'}))
+
+    n0 = len(ctx)
+    ctx = drop_phantom_duplicates(ctx, date, _market_rows)
+    if len(ctx) != n0:
+        print(f'  {len(ctx)} game(s) after dropping {n0 - len(ctx)} '
+              f'unpriced phantom fixture(s)')
 
     season = season_of(date)
     floor = f'{season}-07-01'
@@ -841,6 +898,29 @@ def self_test() -> int:
     _known = {l for l, *_ in FACTOR_ROWS}
     chk(_filed <= _known,
         'every label in FACTOR_SECTIONS exists in FACTOR_ROWS')
+
+    # ---- phantom bracket fixtures ---------------------------------------
+    _g = [{'game_id': 'a', 'home_team': 'Notre Dame', 'away_team': 'Iowa'},
+          {'game_id': 'b', 'home_team': 'Notre Dame',
+           'away_team': 'Tennessee'},
+          {'game_id': 'c', 'home_team': 'Georgia', 'away_team': 'BYU'}]
+    _kept = drop_phantom_duplicates(_g, '2027-01-01',
+                                    lambda g: {'a': 313, 'b': 0,
+                                               'c': 181}[g])
+    chk([c['game_id'] for c in _kept] == ['a', 'c'],
+        'an unpriced duplicate home fixture is dropped, the priced one kept')
+    _kept2 = drop_phantom_duplicates(_g, '2027-01-01', lambda g: 0)
+    chk(len(_kept2) == 3,
+        'when NO fixture in the group is priced, all are kept -- an empty '
+        'market is the clock, not a phantom')
+    _solo = [{'game_id': 'x', 'home_team': 'Utah', 'away_team': 'Iowa'}]
+    chk(drop_phantom_duplicates(_solo, '2027-01-01', lambda g: 0) == _solo,
+        'a lone unpriced fixture is NOT dropped -- only duplicates are '
+        'judged by the market')
+    chk(len(drop_phantom_duplicates(_g, '2027-01-01',
+                                    lambda g: 1)) == 3,
+        'two priced rows for one home team are both kept rather than '
+        'guessed between')
 
     print(f'\n{"ALL PASS" if bad == 0 else "FAILURES"} ({ok}/{ok + bad})')
     return 0 if bad == 0 else 1
