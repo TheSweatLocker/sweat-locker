@@ -262,6 +262,97 @@ def _potd_game_ids() -> set:
     return out
 
 
+# Sports whose context game_id shares a key space with line_history.game_id
+# (the composed `<sport>_<date>_<away>_<home>` form). NCAAB/NBA/NHL context
+# ids are md5 hashes, so a line_history join on them matches NOTHING and a
+# market-activity test there would drop every leg.
+_COMPOSED_KEY_SPORTS = {'NCAAF', 'NFL'}
+
+
+def drop_unpriced_duplicate_fixtures(sport: str, game_date: str,
+                                     rows: list) -> list:
+    """Drop context rows for bracket fixtures no book lists.
+
+    2027-01-01. A team cannot host two games on one date, but
+    `ncaaf_game_context` held six rows for the CFP quarterfinals showing
+    Notre Dame, Georgia and Wake Forest each hosting twice: the bracket is
+    seeded with PROJECTED matchups and the projected row is never retired
+    once the real pairing is set. Both rows carry prices -- the phantom's
+    are simply stale -- so `fetch_chalk_candidates` could not tell them
+    apart and the ledger published two chalk_parlay receipts with legs on
+    `ncaaf_20270101_Tennessee_Notre Dame`, a fixture no book has ever
+    priced. Receipt 5554338 carried Notre Dame ML TWICE, once per
+    game_id, and priced them as independent legs (+106).
+
+    The market settles it: the real fixture draws line_history rows today,
+    the phantom draws none. Only duplicate-home groups are judged, and
+    only for sports whose ids can actually join line_history. If NO row in
+    a group is priced, all are kept -- that means the puller or the clock,
+    and dropping the slate would be worse.
+    """
+    import collections as _c
+    by_home = _c.defaultdict(list)
+    for row in rows:
+        by_home[row.get('home_team')].append(row)
+    dupes = {h: g for h, g in by_home.items() if len(g) > 1}
+    if not dupes:
+        return rows
+    if sport not in _COMPOSED_KEY_SPORTS:
+        for home, grp in sorted(dupes.items(), key=lambda kv: str(kv[0])):
+            print(f'  ! {sport}: {home} listed as hosting {len(grp)} '
+                  f'fixtures on {game_date}; cannot market-test ({sport} '
+                  f'ids do not join line_history) -- keeping all')
+        return rows
+
+    drop = set()
+    for home, grp in sorted(dupes.items(), key=lambda kv: str(kv[0])):
+        counts = {}
+        for row in grp:
+            gid = row.get('game_id')
+            n = 0
+            try:
+                # One id per request, never in.(): a '&' in a composed key
+                # such as ncaaf_..._Texas A&M ends the query param and kills
+                # the whole in.() chunk.
+                rr = requests.get(
+                    f'{SB}/rest/v1/line_history', headers=H_READ,
+                    params={'select': 'id', 'sport': f'eq.{sport}',
+                            'game_id': f'eq.{gid}',
+                            'captured_at': f'gte.{game_date}',
+                            'limit': '1'}, timeout=15)
+                if rr.status_code == 200 and isinstance(rr.json(), list):
+                    n = len(rr.json())
+                else:
+                    # Could not test -> do not drop anything in this group.
+                    print(f'  ! {sport}: market test for {gid} returned '
+                          f'{rr.status_code}; keeping the whole group')
+                    counts = {}
+                    break
+            except Exception as e:                             # noqa: BLE001
+                print(f'  ! {sport}: market test for {gid} raised {e}; '
+                      f'keeping the whole group')
+                counts = {}
+                break
+            counts[gid] = n
+        if not counts:
+            continue
+        print(f'  ! {sport}: {home} listed as hosting {len(grp)} fixtures '
+              f'on {game_date}; line_history rows today: '
+              + ', '.join(f'{g}={n}' for g, n in counts.items()))
+        if not any(counts.values()):
+            print('    none priced -- keeping all (puller or clock, '
+                  'not a phantom)')
+            continue
+        for gid, n in counts.items():
+            if not n:
+                drop.add(gid)
+                print(f'    dropping {gid} -- no book lists it, its prices '
+                      f'are stale')
+    if not drop:
+        return rows
+    return [r for r in rows if r.get('game_id') not in drop]
+
+
 def fetch_chalk_candidates(game_date: str, sports: list[str]) -> list[dict]:
     """Pull every game's chalk favorite ML (regardless of ensemble pick side).
     Feeds build_chalk_parlay so we can compose chalk trios even when the
@@ -315,6 +406,7 @@ def fetch_chalk_candidates(game_date: str, sports: list[str]) -> list[dict]:
         except Exception as e:                                 # noqa: BLE001
             print(f'  ! {sport} {table} chalk read raised: {e}')
             continue
+        rows = drop_unpriced_duplicate_fixtures(sport, game_date, rows)
         for row in rows:
             # 2026-08-22: fall back to live ml_odds when close hasn't
             # snapshotted yet (close only populates at game start; pre-game
