@@ -1399,10 +1399,28 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi, mv_obs=None) -> str:
             # cover base rate lands on 48.54%, matching the independently
             # measured season figure.
             #
-            #   |gap|>=10  favourite covers  48.26%  n=1,554  z=-0.22
-            #   |gap|>=10  OVER              51.21%  n=1,574  z=+0.93
-            #   gap>=+10   dog covers        52.14%  n=1,124  z=+0.45
+            #   |gap|>=10  favourite covers  48.30%  n=1,555  z=-0.20
+            #   |gap|>=10  OVER              51.05%  n=1,575  z=+0.81
+            #   gap>=+10   dog covers        52.18%  n=1,125  z=+0.49
             #              -- that is break-even (52.38%) MINUS the juice
+            #
+            # Those are the v2 figures. v1 of the replay folded each game
+            # into the running splits immediately, so a game late in a
+            # date's ordering saw games played EARLIER THE SAME DAY, while
+            # build_forms bounds on `d < before` with before = the slate
+            # date and excludes the whole day. Fixing it moved 1.6% of
+            # projections, 0.6% by >=1 point, and 0.1% across the >=10
+            # boundary -- a real defect that changed no conclusion.
+            # Two further things were checked rather than assumed: the doc
+            # reads its line from ncaab_game_context (open_* fallback),
+            # which exists only for 2026-27, and on the 2,223 games where
+            # both stores carry a total it differs from
+            # ncaab_game_results.close_total on 0.2% (mean -0.000, sd
+            # 0.122), so results is a faithful proxy worth two extra
+            # seasons; and close_spread really is a home handicap in all
+            # three seasons (cs<=-10 -> home wins outright 93.3% n=3,056,
+            # cs>=+10 -> 8.4% n=332), so the favourite/dog grade is not
+            # inverted.
             #
             # 36 side cells at n>=30: ZERO reached |z|>=2, against 1.8
             # expected by chance. Continuous, which needs no bucketing:
