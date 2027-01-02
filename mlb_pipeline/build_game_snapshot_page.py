@@ -1387,6 +1387,43 @@ def game_card(c, forms, bd, r_hit, rw, rl, r_n, r_roi, mv_obs=None) -> str:
             # tempo correlates +0.394 with the actual total while this
             # formula ignores matchup pace entirely, and tempo correlates
             # -0.145 with its error. See B331.
+            #
+            # ══ 2027-01-01 · AND IT DOES NOT POINT AT A SIDE EITHER ═══════
+            # Andy asked the obvious next question: when the blend is
+            # GROSSLY off the line (>=10), does the favourite cover, does
+            # the dog, or is there an over/under bias? Graded walk-forward
+            # over THREE seasons -- 11,746 projections, 10,896 ATS-gradable
+            # (pushes and pick'ems dropped). Validation: the replay
+            # reproduces this page's printed sentence exactly (Fairfield/
+            # Rider 12-31 -> 132 vs 138.5, "6 below"), and the favourite
+            # cover base rate lands on 48.54%, matching the independently
+            # measured season figure.
+            #
+            #   |gap|>=10  favourite covers  48.26%  n=1,554  z=-0.22
+            #   |gap|>=10  OVER              51.21%  n=1,574  z=+0.93
+            #   gap>=+10   dog covers        52.14%  n=1,124  z=+0.45
+            #              -- that is break-even (52.38%) MINUS the juice
+            #
+            # 36 side cells at n>=30: ZERO reached |z|>=2, against 1.8
+            # expected by chance. Continuous, which needs no bucketing:
+            # gap -> favourite cover margin slope -0.028 pts/pt (t=-1.81),
+            # and gap -> (actual total - line) r=+0.016 (t=+1.67). That
+            # second one is NOT a contradiction of the r=+0.350 above: that
+            # figure is proj vs the actual total in LEVELS, this is the gap
+            # vs the line's RESIDUAL, and them differing is precisely the
+            # "partial r=+0.04, the market has it already" result restated.
+            #
+            # The one cell that tempts you is THIS season alone: gap>=+10
+            # -> dog 57.03% (n=263, z=+1.81). The prior two seasons were
+            # 52.08% and 49.34%. It does not replicate; do not bet it.
+            #
+            # Why a big gap is mostly noise rather than a read: |gap|>=10
+            # fires on 32.7% of games where a side has ONE venue game, and
+            # on 8.5% where it has 11+. The magnitude of the miss is mostly
+            # the thinness of the split, which is why the >=10 bucket is
+            # 52.6% thin against 31.3% of the board. Everything above
+            # weakens, not strengthens, under the sample gate.
+            # Reproduce: _venue_side_backtest.py + _venue_side_an{,2,3}.py
             _gap = abs(proj - ct)
             v += (f' Put together, those splits average <b>{proj:.0f}</b> '
                   f'against a line of {ct:.1f}'
